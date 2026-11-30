@@ -306,20 +306,74 @@ async function alignTagNaturalKey(
   }
 }
 
+/** 该聚合根是否仍有未确认（pending/inflight）的发件箱操作。 */
+async function hasPendingOperations(
+  tx: WriteTransaction,
+  entity: string,
+  entityId: SqlValue,
+): Promise<boolean> {
+  const [pending] = await tx.query<{ id: string }>(
+    `SELECT "id" FROM "${SYNC_OUTBOX_TABLE}"
+      WHERE "entity" = ? AND "entityId" = ? AND "state" IN ('pending','inflight') LIMIT 1`,
+    [entity, entityId],
+  );
+  return Boolean(pending);
+}
+
+/**
+ * 槽位阻塞判定：同一 `(planDate, mealType)`、`deletedAt IS NULL` 的槽位上存在
+ * 另一个本地排餐，且它仍有 pending/inflight 发件箱操作（无论是否本地新建）。
+ *
+ * 云端权威行此时不得占据该槽位：本地排餐还没推送，先让它落地再删会在冲突收敛前
+ * 误删用户数据；等对方推送失败、由 409 权威集合与增量拉取统一收敛。
+ */
+async function planSlotBlocked(
+  tx: WriteTransaction,
+  row: Record<string, unknown>,
+  canonicalId: SqlValue,
+): Promise<boolean> {
+  if (row.deletedAt !== null && row.deletedAt !== undefined) return false;
+  if (typeof row.planDate !== 'string' || typeof row.mealType !== 'string') return false;
+  const holders = await tx.query<{ id: string }>(
+    `SELECT "id" FROM "MealPlan"
+      WHERE "planDate" = ? AND "mealType" = ? AND "deletedAt" IS NULL AND "id" <> ?`,
+    [row.planDate, row.mealType, canonicalId],
+  );
+  for (const holder of holders) {
+    if (await hasPendingOperations(tx, 'MealPlan', holder.id)) return true;
+  }
+  return false;
+}
+
+/** 批量收集一批变更命中的被阻塞槽位（`MealPlan` id）。 */
+export async function collectBlockedPlans(
+  tx: WriteTransaction,
+  changes: readonly SyncRowChange[],
+): Promise<Set<string>> {
+  const blocked = new Set<string>();
+  for (const change of changes) {
+    if (change.table !== 'MealPlan' || change.row === null) continue;
+    if (await planSlotBlocked(tx, change.row, normalizeValue(change.id))) {
+      blocked.add(String(change.id));
+    }
+  }
+  return blocked;
+}
+
 /**
  * `MealPlan(planDate,mealType) WHERE deletedAt IS NULL` 部分唯一索引：云端权威行
  * 要占用同一槽位时，本地不同 ID 的排餐必须先让位。
  *
- * - 本地占位行没有待推操作：服务端已判定槽位归属，直接物理删除本地占位行；
- * - 本地占位行仍是未上云的新建（`baseVersion` 全为 null）：同样让位并丢弃其操作链；
- * - 本地占位行是既有排餐的改期（`baseVersion` 非 null）：不能在这里猜原槽位，
- *   跳过权威行，留给该计划自身的冲突收敛与权威恢复。
+ * 只有完全没有待推操作的占位行才允许被删除（父行与子行一起删；没有待推操作时
+ * 本来也没有发件箱行需要清理）。只要占位行还有 pending/inflight 操作，无论它是
+ * 本地新建还是既有排餐改期，都返回 `false`，由调用方跳过权威行并记为阻塞。
  */
 async function clearPlanSlot(
   tx: WriteTransaction,
   row: Record<string, unknown>,
   canonicalId: SqlValue,
 ): Promise<boolean> {
+  if (await planSlotBlocked(tx, row, canonicalId)) return false;
   if (row.deletedAt !== null && row.deletedAt !== undefined) return true;
   if (typeof row.planDate !== 'string' || typeof row.mealType !== 'string') return true;
   const holders = await tx.query<{ id: string }>(
@@ -328,15 +382,6 @@ async function clearPlanSlot(
     [row.planDate, row.mealType, canonicalId],
   );
   for (const holder of holders) {
-    const pending = await tx.query<{ baseVersion: number | null; opId: string }>(
-      `SELECT "baseVersion","opId" FROM "${SYNC_OUTBOX_TABLE}"
-        WHERE "entity" = 'MealPlan' AND "entityId" = ?`,
-      [holder.id],
-    );
-    if (pending.some((operation) => operation.baseVersion !== null)) return false;
-    for (const operation of pending) {
-      await tx.run(`DELETE FROM "${SYNC_OUTBOX_TABLE}" WHERE "opId" = ?`, [operation.opId]);
-    }
     await tx.run('DELETE FROM "MealPlanItem" WHERE "mealPlanId" = ?', [holder.id]);
     await tx.run('DELETE FROM "MealPlanDiner" WHERE "mealPlanId" = ?', [holder.id]);
     await tx.run('DELETE FROM "MealPlan" WHERE "id" = ?', [holder.id]);
@@ -353,58 +398,73 @@ async function clearPlanSlot(
  * 注意：事务内的一切查询必须走 `tx`；`DatabaseClient.query` 会排队等待同一把写锁，
  * 在事务回调里调用会自我死锁。
  */
+export interface ApplyRowChangesOptions {
+  /** 已判定被阻塞的排餐（槽位被本地待推排餐占据）：本批对应行与子行一律跳过。 */
+  readonly blockedPlans?: ReadonlySet<string>;
+}
+
+/**
+ * 在已打开的事务内按行应用云端数据。
+ *
+ * - `row === null`：物理删除；软删由服务端下发完整行表达，绝不在此推断。
+ * - 其余：先对齐本地同自然键旧行（主键可能不同），再按主键原地更新，保留外键引用。
+ * - 被阻塞槽位上的排餐与其子行跳过；引用阻塞排餐的 `MealRecord`/`InventoryLog`
+ *   关联列本轮暂置 NULL，下一次拉取再回放完整关联。返回本轮全部被阻塞的排餐 id。
+ *
+ * 注意：事务内的一切查询必须走 `tx`；`DatabaseClient.query` 会排队等待同一把写锁，
+ * 在事务回调里调用会自我死锁。
+ */
 export async function applyRowChanges(
   tx: WriteTransaction,
   cache: ColumnCache,
   changes: readonly SyncRowChange[],
-): Promise<void> {
-  if (changes.length === 0) return;
+  options: ApplyRowChangesOptions = {},
+): Promise<ReadonlySet<string>> {
+  const blockedPlans = new Set(options.blockedPlans ?? []);
+  if (changes.length === 0) return blockedPlans;
   await tx.exec('PRAGMA defer_foreign_keys = ON');
-  const skippedPlans = new Set<string>();
-  for (const change of changes) {
-    if (
-      change.table !== 'MealPlan' ||
-      !change.row ||
-      change.row.deletedAt ||
-      typeof change.row.planDate !== 'string' ||
-      typeof change.row.mealType !== 'string'
-    )
-      continue;
-    const [blockingPlan] = await tx.query<{ id: string }>(
-      `SELECT plan."id" FROM "MealPlan" AS plan
-        JOIN "${SYNC_OUTBOX_TABLE}" AS pending ON pending."entityId" = plan."id"
-        WHERE plan."planDate" = ? AND plan."mealType" = ? AND plan."deletedAt" IS NULL
-          AND plan."id" <> ? AND pending."entity" = 'MealPlan' AND pending."baseVersion" IS NOT NULL
-        LIMIT 1`,
-      [change.row.planDate, change.row.mealType, change.id],
-    );
-    if (blockingPlan) skippedPlans.add(String(change.id));
-  }
+  // 先合并本批次自身命中的阻塞槽位与待推来源计划占用的记录，父/子同进退。
+  for (const id of await collectBlockedPlans(tx, changes)) blockedPlans.add(id);
+  const skippedRecords = await prepareSourcePlanRecords(tx, changes);
   for (const change of changes) {
     const table = String(change.table);
     if (!SET_TABLES.has(table)) continue;
-    if (table === 'MealPlan' && skippedPlans.has(String(change.id))) continue;
-    if ((table === 'MealPlanItem' || table === 'MealPlanDiner') && skippedPlans.size) {
+    if (table === 'MealPlan' && blockedPlans.has(String(change.id))) continue;
+    if (table === 'MealRecord' && skippedRecords.has(String(change.id))) continue;
+    const childColumns: Record<string, readonly ['MealPlan' | 'MealRecord', string]> = {
+      MealPlanItem: ['MealPlan', 'mealPlanId'],
+      MealPlanDiner: ['MealPlan', 'mealPlanId'],
+      MealRecordItem: ['MealRecord', 'mealRecordId'],
+      MealRecordDiner: ['MealRecord', 'mealRecordId'],
+    };
+    const childColumn = childColumns[table];
+    if (childColumn && (blockedPlans.size > 0 || skippedRecords.size > 0)) {
+      const [parentTable, column] = childColumn;
       const parentId =
-        change.row?.mealPlanId ??
+        change.row?.[column] ??
         (
-          await tx.query<{ mealPlanId: string }>(
-            `SELECT "mealPlanId" FROM "${table}" WHERE "id" = ?`,
-            [change.id],
+          await tx.query<Record<string, unknown>>(
+            `SELECT "${column}" FROM "${table}" WHERE "id" = ?`,
+            [change.id as string | number],
           )
-        )[0]?.mealPlanId;
-      if (skippedPlans.has(String(parentId))) continue;
+        )[0]?.[column];
+      const parents = parentTable === 'MealPlan' ? blockedPlans : skippedRecords;
+      if (parents.has(String(parentId))) continue;
     }
     const columns = await tableColumns(tx, cache, table);
     if (change.row === null) {
       await tx.run(`DELETE FROM "${table}" WHERE "id" = ?`, [normalizeValue(change.id)]);
       continue;
     }
+    const row = detachBlockedPlanReference(change.row, table, blockedPlans);
     const id = normalizeValue(change.id);
-    if (table === 'Tag') await alignTagNaturalKey(tx, change.row, id);
-    else await clearNaturalKeyConflicts(tx, table, change.row, id);
-    if (table === 'MealPlan' && !(await clearPlanSlot(tx, change.row, id))) continue;
-    const entries = Object.entries(change.row).filter(
+    if (table === 'Tag') await alignTagNaturalKey(tx, row, id);
+    else await clearNaturalKeyConflicts(tx, table, row, id);
+    if (table === 'MealPlan' && !(await clearPlanSlot(tx, row, id))) {
+      blockedPlans.add(String(change.id));
+      continue;
+    }
+    const entries = Object.entries(row).filter(
       ([column]) => columns.has(column) && column !== undefined,
     );
     if (entries.length === 0) continue;
@@ -419,6 +479,110 @@ export async function applyRowChanges(
       entries.map(([, value]) => normalizeValue(value)),
     );
   }
+  return blockedPlans;
+}
+
+/**
+ * 引用被阻塞排餐的关联列本轮暂置 NULL：该计划尚未上云，权威行不能把新行指过去，
+ * 否则会留下悬空或错误归属。游标不前进，下一次 pull 会重新回放完整关联。
+ */
+function detachBlockedPlanReference(
+  row: Record<string, unknown>,
+  table: string,
+  blockedPlans: ReadonlySet<string>,
+): Record<string, unknown> {
+  if (blockedPlans.size === 0) return row;
+  const columns =
+    table === 'MealRecord'
+      ? (['sourceMealPlanId', 'relatedPlanId'] as const)
+      : table === 'InventoryLog'
+        ? (['relatedPlanId'] as const)
+        : null;
+  if (!columns) return row;
+  let next: Record<string, unknown> | null = null;
+  for (const column of columns) {
+    const value = row[column];
+    if (typeof value !== 'string' || !blockedPlans.has(value)) continue;
+    next ??= { ...row };
+    next[column] = null;
+  }
+  return next ?? row;
+}
+
+/**
+ * `MealRecord.sourceMealPlanId` 唯一索引占用预判（只读）。
+ *
+ * 同一来源计划已被另一条记录占用，且该来源计划或其旧记录仍有未确认发件箱操作时，
+ * 新记录本轮必须整条跳过：先删旧记录会丢掉用户尚未推送的事实。
+ *
+ * 同批里还要写入/删除的旧记录也不在这里处理，留给正常循环按权威事实落地。
+ */
+export async function contendedRecords(
+  tx: WriteTransaction,
+  changes: readonly SyncRowChange[],
+): Promise<Set<string>> {
+  const skipped = new Set<string>();
+  const batchRecords = new Set(
+    changes
+      .filter((change) => change.table === 'MealRecord' && change.row !== null)
+      .map((change) => String(change.id)),
+  );
+  for (const change of changes) {
+    if (change.table !== 'MealRecord' || change.row === null) continue;
+    const source = change.row.sourceMealPlanId;
+    if (typeof source !== 'string' || source.length === 0) continue;
+    const stale = await tx.query<{ id: string }>(
+      `SELECT "id" FROM "MealRecord" WHERE "sourceMealPlanId" = ? AND "id" <> ? ORDER BY "id"`,
+      [source, normalizeValue(change.id)],
+    );
+    if (stale.length === 0) continue;
+    let blocked = await hasPendingOperations(tx, 'MealPlan', source);
+    if (!blocked) {
+      for (const record of stale) {
+        if (await hasPendingOperations(tx, 'MealRecord', record.id)) {
+          blocked = true;
+          break;
+        }
+      }
+    }
+    if (blocked || stale.some((record) => batchRecords.has(record.id))) {
+      skipped.add(String(change.id));
+    }
+  }
+  return skipped;
+}
+
+/**
+ * `MealRecord.sourceMealPlanId` 唯一索引的写入前预扫描与让位清理。
+ *
+ * 返回必须整条跳过的新记录 id；可以安全让位时，先按外键语义清理旧记录
+ * （子行、日志引用），再交给正常写入，避免 `UNIQUE constraint failed`。
+ */
+async function prepareSourcePlanRecords(
+  tx: WriteTransaction,
+  changes: readonly SyncRowChange[],
+): Promise<Set<string>> {
+  const skipped = await contendedRecords(tx, changes);
+  for (const change of changes) {
+    if (change.table !== 'MealRecord' || change.row === null) continue;
+    if (skipped.has(String(change.id))) continue;
+    const source = change.row.sourceMealPlanId;
+    if (typeof source !== 'string' || source.length === 0) continue;
+    const stale = await tx.query<{ id: string }>(
+      `SELECT "id" FROM "MealRecord" WHERE "sourceMealPlanId" = ? AND "id" <> ? ORDER BY "id"`,
+      [source, normalizeValue(change.id)],
+    );
+    for (const record of stale) {
+      await tx.run(`DELETE FROM "MealRecordItem" WHERE "mealRecordId" = ?`, [record.id]);
+      await tx.run(`DELETE FROM "MealRecordDiner" WHERE "mealRecordId" = ?`, [record.id]);
+      await tx.run(
+        `UPDATE "InventoryLog" SET "relatedRecordId" = NULL WHERE "relatedRecordId" = ?`,
+        [record.id],
+      );
+      await tx.run(`DELETE FROM "MealRecord" WHERE "id" = ?`, [record.id]);
+    }
+  }
+  return skipped;
 }
 
 /** 外键依赖排序：父表先于子表。 */
@@ -549,6 +713,30 @@ export async function pendingOutbox(
   );
 }
 
+/**
+ * 锚操作之后仍未确认的同根操作：本批之后留在发件箱里的同聚合根版本链后继。
+ *
+ * 这些操作会随本批被拒操作的版本链一起被丢弃，其载荷副根从未在云端发生过；
+ * 推送前把它们触及的根一并告知服务端，409 的权威集合才能覆盖跨批次副根。
+ */
+export async function pendingSuccessors(
+  database: Pick<DatabaseClient, 'query'>,
+  epoch: number,
+  root: { entity: string; entityId: string },
+  afterOpId: string,
+): Promise<OutboxRow[]> {
+  return database.query<OutboxRow>(
+    `SELECT "id","opId","entity","entityId","kind","commandType","baseVersion","payloadJson",
+            "payloadHash","epoch","state","attemptCount"
+       FROM "${SYNC_OUTBOX_TABLE}"
+      WHERE "epoch" = ? AND "state" IN ('pending','inflight')
+        AND "entity" = ? AND "entityId" = ?
+        AND rowid > (SELECT rowid FROM "${SYNC_OUTBOX_TABLE}" WHERE "opId" = ?)
+      ORDER BY rowid`,
+    [epoch, root.entity, root.entityId, afterOpId],
+  );
+}
+
 export async function outboxCount(
   database: Pick<DatabaseClient, 'query'>,
   epoch?: number,
@@ -586,34 +774,33 @@ export interface OutboxChainRow {
 }
 
 /**
- * 删除指定操作，以及同一实体的后继操作（版本链已断，后继必失败）。
+ * 删除指定操作，以及同一实体自该操作起（含）的全部后继操作：
+ * 版本链已断，后继操作必然失败，留在发件箱只会反复被拒。
  *
- * `onlyOpIds` 限定只删本次请求批次里实际被服务端连带回滚的后继操作：
- * 被拒批次只覆盖同批操作，超出批次的链上操作必须留到后续推送，
- * 由服务端针对它们各自的载荷副根下发权威行，才能完整收敛。
+ * 返回整条被丢弃操作链的明细：调用方据此把链上每个操作产生的本地副作用
+ * （新建批次/日志、草稿记录、入库食材等）在同一个事务内一并回滚。
  */
 export async function dropOperationChain(
   tx: WriteTransaction,
   target: { opId: string; entity: string; entityId: string },
-  options: { readonly onlyOpIds?: ReadonlySet<string> } = {},
 ): Promise<OutboxChainRow[]> {
   const [targetRow] = await tx.query<{ rowid: number }>(
     `SELECT rowid FROM "${SYNC_OUTBOX_TABLE}" WHERE "opId" = ?`,
     [target.opId],
   );
+  // 同批多个拒绝项时，前一条链可能已经删掉本条：此时没有「自该 rowid 起」的语义，
+  // 绝不能退回 rowid 0 把该聚合更早的未处理操作一起删掉。
+  if (!targetRow) return [];
   const rows = await tx.query<OutboxChainRow & { rowid: number }>(
     `SELECT "opId","entity","entityId","kind","commandType","baseVersion","payloadJson", rowid
        FROM "${SYNC_OUTBOX_TABLE}"
       WHERE "entity" = ? AND "entityId" = ? AND rowid >= ? ORDER BY rowid`,
-    [target.entity, target.entityId, targetRow?.rowid ?? 0],
+    [target.entity, target.entityId, targetRow.rowid],
   );
-  const dropped = options.onlyOpIds
-    ? rows.filter((row) => row.opId === target.opId || options.onlyOpIds?.has(row.opId))
-    : rows;
-  for (const row of dropped) {
+  for (const row of rows) {
     await tx.run(`DELETE FROM "${SYNC_OUTBOX_TABLE}" WHERE "opId" = ?`, [row.opId]);
   }
-  return dropped.map(({ opId, entity, entityId, kind, commandType, baseVersion, payloadJson }) => ({
+  return rows.map(({ opId, entity, entityId, kind, commandType, baseVersion, payloadJson }) => ({
     opId,
     entity,
     entityId,

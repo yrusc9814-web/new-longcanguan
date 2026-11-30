@@ -42,14 +42,17 @@ interface Clock {
 
 function capturingTimers() {
   const scheduled: { callback: () => void; ms: number }[] = [];
+  const cleared: unknown[] = [];
   return {
     scheduled,
+    cleared,
     setTimeout(callback: () => void, ms: number) {
       scheduled.push({ callback, ms });
       return scheduled.length;
     },
-    clearTimeout() {
-      // 测试只关心调度次数与延迟；清理由断言 covered 数决定。
+    clearTimeout(handle: unknown) {
+      // 记录清理句柄；测试用 cleared 断言停机/清队列确实取消了重试定时器。
+      cleared.push(handle);
     },
   };
 }
@@ -61,6 +64,41 @@ async function openMemoryDatabase(): Promise<DatabaseHandle> {
   });
   await handle.setEpoch(EPOCH);
   return handle;
+}
+
+/** 包装文件桥：统计 statFile 调用路径，用于断言已落盘图片不再被逐个探测。 */
+function countingFiles(inner: ReturnType<typeof createMemoryUploadsFiles>) {
+  const statCalls: string[] = [];
+  const files = {
+    ...inner,
+    async statFile(options: { path: string }) {
+      statCalls.push(options.path);
+      return inner.statFile(options);
+    },
+  };
+  return { files, statCalls };
+}
+
+async function insertUploadAsset(
+  database: DatabaseHandle,
+  input: { id: string; sha256: string; storagePath: string; thumbnailPath: string | null },
+): Promise<void> {
+  await database.withWriteTransaction(async (tx) => {
+    await tx.run(
+      `INSERT INTO "UploadAsset" ("id","filename","storagePath","thumbnailPath","mimeType","sizeBytes","sha256","updatedAt")
+       VALUES (?,?,?,?,?,?,?,?)`,
+      [
+        input.id,
+        `${input.id}.webp`,
+        input.storagePath,
+        input.thumbnailPath,
+        'image/webp',
+        4,
+        input.sha256,
+        NOW.toISOString(),
+      ],
+    );
+  });
 }
 
 async function bindRow(database: DatabaseHandle): Promise<void> {
@@ -144,7 +182,95 @@ describe('图片下载退避', () => {
     expect(queue.nextRetryDelay()).toBeNull();
     expect((await files.statFile({ path: 'main.webp' })).sha256).toBe(sha256);
   });
+
+  it('clear() 中止在途批次、丢弃退避任务，之后新入队任务照常处理', async () => {
+    const files = createMemoryUploadsFiles();
+    const first = new Uint8Array([1, 2, 3, 4]);
+    const second = new Uint8Array([5, 6, 7, 8]);
+    const later = new Uint8Array([9, 9, 9]);
+    const firstSha = await sha256Hex(first);
+    const secondSha = await sha256Hex(second);
+    const laterSha = await sha256Hex(later);
+    const requested: string[] = [];
+    let uploads = 0;
+    const uploadFails = true;
+    let releaseFirst: (() => void) | null = null;
+
+    const queue = createImageSyncQueue({
+      http: client(async (url, init) => {
+        const parsed = new URL(url);
+        const sha = parsed.pathname.split('/').pop() ?? '';
+        if (init?.method === 'PUT') {
+          uploads += 1;
+          if (uploadFails) return json(503, { code: 'UNAVAILABLE' });
+          return json(200, { ok: true });
+        }
+        requested.push(sha);
+        if (sha === firstSha) {
+          // 首个下载挂起：模拟 clear() 时仍在途的请求。
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+          return new Response(first);
+        }
+        if (sha === secondSha) return new Response(second);
+        if (sha === laterSha) return new Response(later);
+        return json(404, { code: 'NOT_FOUND' });
+      }),
+      files,
+    });
+
+    queue.enqueueDownload({ sha256: firstSha, storagePath: 'clear-a.webp', thumbnailPath: null });
+    queue.enqueueDownload({ sha256: secondSha, storagePath: 'clear-b.webp', thumbnailPath: null });
+    const running = queue.drain();
+    await waitFor(() => releaseFirst !== null, '首个下载请求进入在途');
+
+    queue.clear();
+    expect(queue.pending).toBe(0);
+    expect(queue.nextRetryDelay()).toBeNull();
+
+    releaseFirst!();
+    await running;
+    // 在途请求可以完成，但同批后续任务不再发起请求。
+    expect(requested).toEqual([firstSha]);
+    expect(queue.pending).toBe(0);
+
+    // clear 之后新入队的任务不受旧 run 的 finally 影响，可以立即处理。
+    queue.enqueueDownload({ sha256: laterSha, storagePath: 'clear-c.webp', thumbnailPath: null });
+    const resumed = await queue.drain();
+    expect(resumed).toMatchObject({ downloaded: 1, failed: 0 });
+    expect(requested).toEqual([firstSha, laterSha]);
+    expect(queue.pending).toBe(0);
+    expect((await files.readFile({ path: 'clear-c.webp' })).data).toEqual(later);
+
+    // 上传退避中的任务在 clear 后不得重新入队。
+    await files.writeFile({ path: 'clear-upload.webp', data: later });
+    queue.enqueueUpload({
+      sha256: laterSha,
+      storagePath: 'clear-upload.webp',
+      thumbnailPath: null,
+    });
+    const failed = await queue.drain();
+    expect(failed).toMatchObject({ failed: 1 });
+    expect(queue.pending).toBe(1);
+    expect(uploads).toBe(1);
+
+    queue.clear();
+    expect(queue.pending).toBe(0);
+    expect(queue.nextRetryDelay()).toBeNull();
+    await queue.drain();
+    expect(uploads).toBe(1);
+    expect(queue.pending).toBe(0);
+  });
 });
+
+async function waitFor(predicate: () => boolean, label: string): Promise<void> {
+  for (let attempt = 0; attempt < 400; attempt += 1) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error(`等待超时：${label}`);
+}
 
 interface HarnessOptions {
   readonly database: DatabaseHandle;
@@ -466,6 +592,234 @@ describe('引擎图片登记与重试', () => {
       await firstDatabase?.close();
       await secondDatabase?.close();
       temp.cleanup();
+    }
+  });
+
+  it('clear() 清空引擎图片队列，leave() 后不残留任务与重试定时器', async () => {
+    const database = await openMemoryDatabase();
+    await bindRow(database);
+    const files = createMemoryUploadsFiles();
+    const bytes = new Uint8Array([7, 7, 7]);
+    const sha256 = await sha256Hex(bytes);
+    const clock: Clock = { value: NOW.getTime() };
+    const timers = capturingTimers();
+    let gets = 0;
+
+    const { engine, security } = createHarness({
+      database,
+      files,
+      clock,
+      timers,
+      fetchImpl: async (url) => {
+        const parsed = new URL(url);
+        if (parsed.pathname === '/api/sync/pull') {
+          return json(200, { epoch: EPOCH, entries: [], nextSeq: 0, hasMore: false });
+        }
+        if (parsed.pathname.startsWith('/api/sync/images/')) {
+          gets += 1;
+          return json(503, { code: 'UNAVAILABLE' });
+        }
+        return json(404, { code: 'NOT_FOUND' });
+      },
+    });
+    await security.setMemberToken({ memberToken: 'tok' });
+    await insertUploadAsset(database, {
+      id: 'asset-leave',
+      sha256,
+      storagePath: 'leave-main.webp',
+      thumbnailPath: null,
+    });
+
+    try {
+      engine.start();
+      await engine.wake();
+      expect(gets).toBe(1);
+      expect(engine.images.pending).toBe(1);
+      expect(engine.images.nextRetryDelay()).toBe(1_000);
+      expect(timers.scheduled.map((entry) => entry.ms)).toEqual([1_000]);
+      const imageTimer = timers.scheduled[0];
+
+      await engine.leave();
+
+      expect(engine.images.pending).toBe(0);
+      expect(engine.images.nextRetryDelay()).toBeNull();
+      // 重试定时器被显式清理，旧回调也不会再拉起下载。
+      expect(timers.cleared).toContain(1);
+      imageTimer.callback();
+      await Promise.resolve();
+      expect(gets).toBe(1);
+      expect(engine.images.pending).toBe(0);
+      expect(engine.active).toBe(false);
+    } finally {
+      engine.stop();
+      await database.close();
+    }
+  });
+
+  it('handleEpochReset 先清空旧代际任务，再登记新快照里的缺失图片', async () => {
+    const database = await openMemoryDatabase();
+    await database.setEpoch(1);
+    await bindRow(database);
+    const inner = createMemoryUploadsFiles();
+    const { files, statCalls } = countingFiles(inner);
+    const next = new Uint8Array([6, 6, 6]);
+    const nextSha = await sha256Hex(next);
+    const stale = new Uint8Array([8, 8, 8]);
+    const staleSha = await sha256Hex(stale);
+    const clock: Clock = { value: NOW.getTime() };
+    const timers = capturingTimers();
+    const requested: string[] = [];
+
+    const { engine, security } = createHarness({
+      database,
+      files,
+      clock,
+      timers,
+      fetchImpl: async (url) => {
+        const parsed = new URL(url);
+        if (parsed.pathname === '/api/sync/snapshot') {
+          // 新代际快照里是新代际的图片：主图与缩略图都需下载。
+          return json(200, {
+            epoch: 2,
+            seq: 9,
+            rows: [
+              {
+                table: 'UploadAsset',
+                id: 'asset-next',
+                row: {
+                  id: 'asset-next',
+                  filename: 'next-main.webp',
+                  storagePath: 'next-main.webp',
+                  thumbnailPath: 'next-thumb.webp',
+                  mimeType: 'image/webp',
+                  sizeBytes: next.byteLength,
+                  sha256: nextSha,
+                  width: null,
+                  height: null,
+                  recipeId: null,
+                  storeId: null,
+                  mealRecordId: null,
+                  deletedAt: null,
+                  createdAt: NOW.toISOString(),
+                  updatedAt: NOW.toISOString(),
+                },
+              },
+            ],
+            nextCursor: null,
+            isEmpty: false,
+          });
+        }
+        if (parsed.pathname === '/api/sync/pull') {
+          return json(200, { epoch: 2, entries: [], nextSeq: 9, hasMore: false });
+        }
+        if (parsed.pathname.startsWith('/api/sync/images/')) {
+          const variant = parsed.searchParams.get('variant');
+          requested.push(`${parsed.pathname.split('/').pop()}:${variant}`);
+          if (variant === 'thumb') {
+            return new Response(next, { headers: { 'x-content-sha256': nextSha } });
+          }
+          return new Response(next);
+        }
+        return json(404, { code: 'NOT_FOUND' });
+      },
+    });
+    await security.setMemberToken({ memberToken: 'tok' });
+
+    // 旧代际残留的任务：切代际后必须消失，且不得再被请求。
+    engine.images.enqueueDownload({
+      sha256: staleSha,
+      storagePath: 'stale.webp',
+      thumbnailPath: null,
+    });
+    expect(engine.images.pending).toBe(1);
+    statCalls.length = 0;
+
+    try {
+      await engine.handleEpochReset(2);
+      // 只下载新代际快照里的未落盘图片（缩略图先于主图）。
+      await expect.poll(() => requested.length, { timeout: 5000 }).toBe(2);
+      expect(requested).toEqual([`${nextSha}:thumb`, `${nextSha}:main`]);
+      expect(requested).not.toContain(`${staleSha}:main`);
+      // 只对缺失任务 statFile，旧代际任务从未被探测。
+      expect(statCalls).toEqual(['next-thumb.webp', 'next-main.webp']);
+      expect(statCalls).not.toContain('stale.webp');
+      expect(engine.images.pending).toBe(0);
+      expect(engine.images.nextRetryDelay()).toBeNull();
+    } finally {
+      engine.stop();
+      await database.close();
+    }
+  });
+
+  it('增量检查只对缺失图片入队：已落盘图片零 statFile，重复同步计数不增长', async () => {
+    const database = await openMemoryDatabase();
+    await bindRow(database);
+    const inner = createMemoryUploadsFiles();
+    const { files, statCalls } = countingFiles(inner);
+    const kept = new Uint8Array([2, 2]);
+    const keptSha = await sha256Hex(kept);
+    const fetched = new Uint8Array([3, 3, 3]);
+    const fetchedSha = await sha256Hex(fetched);
+    const clock: Clock = { value: NOW.getTime() };
+    const timers = capturingTimers();
+    const requested: string[] = [];
+
+    await inner.writeFile({ path: 'kept-main.webp', data: kept });
+    await inner.writeFile({ path: 'kept-thumb.webp', data: kept });
+    await insertUploadAsset(database, {
+      id: 'asset-kept',
+      sha256: keptSha,
+      storagePath: 'kept-main.webp',
+      thumbnailPath: 'kept-thumb.webp',
+    });
+    await insertUploadAsset(database, {
+      id: 'asset-fetched',
+      sha256: fetchedSha,
+      storagePath: 'fetched-main.webp',
+      thumbnailPath: null,
+    });
+
+    const { engine, security } = createHarness({
+      database,
+      files,
+      clock,
+      timers,
+      fetchImpl: async (url, init) => {
+        const parsed = new URL(url);
+        if (parsed.pathname === '/api/sync/push') {
+          return json(200, { acceptedOperationIds: [], rejected: [], acknowledgements: [] });
+        }
+        if (parsed.pathname === '/api/sync/pull') {
+          return json(200, { epoch: EPOCH, entries: [], nextSeq: 0, hasMore: false });
+        }
+        if (parsed.pathname.startsWith('/api/sync/images/')) {
+          expect(init?.method ?? 'GET').toBe('GET');
+          requested.push(parsed.pathname.split('/').pop() ?? '');
+          return new Response(fetched);
+        }
+        return json(404, { code: 'NOT_FOUND' });
+      },
+    });
+    await security.setMemberToken({ memberToken: 'tok' });
+
+    try {
+      await engine.syncOnce();
+      expect(requested).toEqual([fetchedSha]);
+      expect(engine.images.pending).toBe(0);
+      expect(await files.readFile({ path: 'fetched-main.webp' })).toMatchObject({ data: fetched });
+      // statFile 只会来自缺失任务的下载路径，已落盘的主图/缩略图从未被探测。
+      expect(statCalls).toEqual(['fetched-main.webp']);
+      expect(statCalls).not.toContain('kept-main.webp');
+      expect(statCalls).not.toContain('kept-thumb.webp');
+
+      const before = statCalls.length;
+      await engine.syncOnce();
+      expect(statCalls.length).toBe(before);
+      expect(requested).toEqual([fetchedSha]);
+      expect(engine.images.pending).toBe(0);
+    } finally {
+      engine.stop();
+      await database.close();
     }
   });
 });

@@ -161,10 +161,13 @@ export class SyncEngine {
   private connectionId: string | null = null;
   private deviceIdCache: string | null = null;
   private listenerCleanup: (() => void)[] = [];
+  /** 图片落盘桥：增量检查与队列共用同一实现。 */
+  private readonly files: UploadsFilesBridge;
 
   constructor(private readonly options: CreateSyncEngineOptions) {
     this.events = createSyncEventSink(options.events);
     const files = options.files ?? uploadFiles;
+    this.files = files;
     this.http = createSyncHttpClient({
       fetch: options.fetch,
       context: () => this.context(),
@@ -362,6 +365,8 @@ export class SyncEngine {
     this.stop();
     const database = await this.options.getDatabase();
     await this.running;
+    // 旧家庭的待下载/待重试图片不得泄漏到之后的会话。
+    this.clearImageQueue();
     await clearBinding(database, () => this.options.now?.() ?? new Date());
     await database.withWriteTransaction(async (tx) => {
       await tx.run(`DELETE FROM "${SYNC_INIT_TABLE}"`);
@@ -377,6 +382,8 @@ export class SyncEngine {
     this.stop();
     try {
       await this.running;
+      // 旧家庭的积压图片与重试定时器随重启一并丢弃，避免污染恢复后的会话。
+      this.clearImageQueue();
       if (await readInitialUpload(database)) {
         throw new SyncHttpError(409, 'INITIAL_UPLOAD_PENDING', '请先完成首次账本上传');
       }
@@ -613,6 +620,8 @@ export class SyncEngine {
     const { epoch } = await readSyncState(database);
     if (serverEpoch === epoch || (await readInitialUpload(database))) return;
     try {
+      // 先丢弃旧代际的待下载/待重试任务，再登记新快照里的图片。
+      this.clearImageQueue();
       const latestSafetyBackup = await this.backupBeforeEpochSwitch(epoch, serverEpoch);
       const result = await downloadSnapshot({
         database,
@@ -712,6 +721,9 @@ export class SyncEngine {
   private async handleRevocation(evidence: RevocationEvidence): Promise<void> {
     const wipe = this.options.onRevoked?.(evidence);
     this.stop();
+    // 撤权由同步过程中的请求触发，不能等待 this.running（会造成自等待）；
+    // 代际自增后，在途批次不再处理后续任务也不回填。
+    this.clearImageQueue();
     this.phase = 'revoked';
     this.lastError = 'MEMBER_REVOKED';
     await wipe;
@@ -881,16 +893,33 @@ export class SyncEngine {
     this.imageRetryTimer = null;
   }
 
+  /** 丢弃全部待处理图片任务与重试定时器（换家庭/切代际/撤权时调用）。 */
+  private clearImageQueue(): void {
+    this.images.clear();
+    this.clearImageRetryTimer();
+  }
+
+  /**
+   * 账本补齐：先取一次本地文件清单，只对真正缺失的图片入队，
+   * 避免每次同步都为已落盘图片逐个 `statFile`。
+   */
   private async enqueueLedgerImages(database: DatabaseClient): Promise<void> {
     const rows = await database.query<UploadAssetRow>(
       `SELECT "sha256","storagePath","thumbnailPath" FROM "UploadAsset" WHERE "deletedAt" IS NULL`,
     );
+    if (rows.length === 0) return;
+    const { paths } = await this.files.listFiles({});
+    const existing = new Set(paths);
     for (const row of rows) {
       if (typeof row.sha256 !== 'string' || typeof row.storagePath !== 'string') continue;
+      const thumbnailPath = typeof row.thumbnailPath === 'string' ? row.thumbnailPath : null;
+      const missingMain = !existing.has(row.storagePath);
+      const missingThumb = thumbnailPath !== null && !existing.has(thumbnailPath);
+      if (!missingMain && !missingThumb) continue;
       this.images.enqueueDownload({
         sha256: row.sha256,
         storagePath: row.storagePath,
-        thumbnailPath: typeof row.thumbnailPath === 'string' ? row.thumbnailPath : null,
+        thumbnailPath,
       });
     }
   }

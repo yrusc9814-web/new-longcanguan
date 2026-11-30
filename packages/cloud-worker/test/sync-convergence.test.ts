@@ -41,7 +41,7 @@ beforeEach(async () => {
   owner = await initOwner(runtime);
 });
 
-function push(operations: unknown[]): Promise<Response> {
+function push(operations: unknown[], successorRoots?: unknown): Promise<Response> {
   return call(runtime, '/api/sync/push', {
     method: 'POST',
     headers: {
@@ -49,8 +49,20 @@ function push(operations: unknown[]): Promise<Response> {
       ...auth(owner.token),
       [HOUSEHOLD_EPOCH_HEADER]: String(owner.epoch),
     },
-    body: JSON.stringify({ deviceId: 'device-a', operations }),
+    body: JSON.stringify({
+      deviceId: 'device-a',
+      operations,
+      ...(successorRoots === undefined ? {} : { successorRoots }),
+    }),
   });
+}
+
+/** 命令载荷的 `payloadHash` 必须与 DO 计算口径一致：SHA-256(JSON.stringify(payload))。 */
+async function commandPayload(payload: Record<string, unknown>): Promise<{ payloadHash: string }> {
+  const { createHash } = await import('node:crypto');
+  return {
+    payloadHash: createHash('sha256').update(JSON.stringify(payload)).digest('hex'),
+  };
 }
 
 function plan(id: string, items: unknown[] = []): Record<string, unknown> {
@@ -193,6 +205,300 @@ describe('push 冲突响应携带权威聚合行', () => {
     const rejectedRow = units[0]!.rows[0];
     expect(rejectedRow?.row).toMatchObject({ id: 'plan-1' });
     expect(units[0]?.rows.map((change) => change.row?.id)).toEqual(['plan-1', 'mpi-1']);
+  });
+});
+
+describe('跨批次同根后继提示（successorRoots）', () => {
+  it('带 successorRoots 的 409 把提示根一并纳入权威集合', async () => {
+    const day = { planDate: '2026-12-05' };
+    expect(
+      (
+        await push([
+          {
+            id: 'op-plan-hint',
+            entity: 'MealPlan',
+            entityId: 'plan-hint',
+            kind: 'upsert',
+            baseVersion: null,
+            payload: { ...plan('plan-hint'), ...day },
+          },
+        ])
+      ).status,
+    ).toBe(200);
+    const completePayload = {
+      id: 'plan-hint',
+      baseVersion: 1,
+      plan: { ...plan('plan-hint'), ...day, status: 'COMPLETED', version: 2, completedAt: TS },
+      record: {
+        id: 'record-hint',
+        recordDate: day.planDate,
+        mealType: 'DINNER',
+        sourceType: 'PLAN',
+        status: 'DRAFT',
+        sourceMealPlanId: 'plan-hint',
+        relatedPlanId: 'plan-hint',
+        version: 1,
+        deletedAt: null,
+        confirmedAt: null,
+        createdAt: TS,
+        updatedAt: TS,
+        itemIds: [],
+        dinerRowIds: [],
+      },
+      recordCreated: true,
+      recordRevived: false,
+      executedAt: TS,
+    };
+    const completed = await push([
+      {
+        id: 'op-complete-hint',
+        entity: 'MealPlan',
+        entityId: 'plan-hint',
+        kind: 'command',
+        commandType: 'PLAN_COMPLETE',
+        baseVersion: 1,
+        payload: completePayload,
+        ...(await commandPayload(completePayload)),
+      },
+    ]);
+    expect(completed.status, await completed.clone().text()).toBe(200);
+
+    // 本批第一条基于旧版本被拒；本批之后还有同根操作（跨批次），由端侧提前告知副根。
+    const rejected = await push(
+      [
+        {
+          id: 'op-stale-hint',
+          entity: 'MealPlan',
+          entityId: 'plan-hint',
+          kind: 'upsert',
+          baseVersion: 1,
+          payload: { ...plan('plan-hint'), ...day, title: '端侧旧版' },
+        },
+      ],
+      [
+        {
+          entity: 'MealPlan',
+          entityId: 'plan-hint',
+          roots: [{ entity: 'MealRecord', entityId: 'record-hint' }],
+        },
+      ],
+    );
+    const body = (await rejected.json()) as {
+      rejected: {
+        code: string;
+        authoritative?: { entity: string; entityId: string; rows: unknown[] }[];
+      }[];
+    };
+    expect(rejected.status).toBe(409);
+    expect(body.rejected[0]?.code).toBe('VERSION_CONFLICT');
+    const units = body.rejected[0]?.authoritative ?? [];
+    expect(units.map((unit) => `${unit.entity}:${unit.entityId}`)).toEqual(
+      expect.arrayContaining(['MealPlan:plan-hint', 'MealRecord:record-hint']),
+    );
+    // 提示根在服务端确实存在，必须回传完整行。
+    expect(units.find((unit) => unit.entity === 'MealRecord')?.rows.length).toBeGreaterThan(0);
+  });
+
+  it('IDEMPOTENCY_CONFLICT 的 409 覆盖 chain 中同根后继触及的副根', async () => {
+    const day = { planDate: '2026-12-06' };
+    expect(
+      (
+        await push([
+          {
+            id: 'op-seed-other',
+            entity: 'MealPlan',
+            entityId: 'plan-other',
+            kind: 'upsert',
+            baseVersion: null,
+            payload: { ...plan('plan-other'), ...day },
+          },
+        ])
+      ).status,
+    ).toBe(200);
+    const seededPayload = {
+      id: 'plan-other',
+      baseVersion: 1,
+      plan: {
+        ...plan('plan-other'),
+        ...day,
+        status: 'COMPLETED',
+        version: 2,
+        completedAt: TS,
+      },
+      record: {
+        id: 'record-other',
+        recordDate: day.planDate,
+        mealType: 'DINNER',
+        sourceType: 'PLAN',
+        status: 'DRAFT',
+        sourceMealPlanId: 'plan-other',
+        relatedPlanId: 'plan-other',
+        version: 1,
+        deletedAt: null,
+        confirmedAt: null,
+        createdAt: TS,
+        updatedAt: TS,
+        itemIds: [],
+        dinerRowIds: [],
+      },
+      recordCreated: true,
+      recordRevived: false,
+      executedAt: TS,
+    };
+    const seeded = await push([
+      {
+        id: 'op-complete-other',
+        entity: 'MealPlan',
+        entityId: 'plan-other',
+        kind: 'command',
+        commandType: 'PLAN_COMPLETE',
+        baseVersion: 1,
+        payload: seededPayload,
+        ...(await commandPayload(seededPayload)),
+      },
+    ]);
+    expect(seeded.status, await seeded.clone().text()).toBe(200);
+
+    const first = await push([
+      {
+        id: 'op-idem',
+        entity: 'MealPlan',
+        entityId: 'plan-idem',
+        kind: 'upsert',
+        baseVersion: null,
+        payload: { ...plan('plan-idem'), ...day, planDate: '2026-12-07' },
+      },
+    ]);
+    expect(first.status, await first.clone().text()).toBe(200);
+
+    // 同 deviceId + opId 但载荷不同 → IDEMPOTENCY_CONFLICT；同批后继触及既有记录根。
+    const conflictingPayload = {
+      id: 'plan-idem',
+      baseVersion: 1,
+      plan: {
+        ...plan('plan-idem'),
+        ...day,
+        planDate: '2026-12-07',
+        status: 'COMPLETED',
+        version: 2,
+        completedAt: TS,
+      },
+      record: {
+        id: 'record-other',
+        recordDate: day.planDate,
+        mealType: 'DINNER',
+        sourceType: 'PLAN',
+        status: 'DRAFT',
+        sourceMealPlanId: 'plan-other',
+        relatedPlanId: 'plan-other',
+        version: 1,
+        deletedAt: null,
+        confirmedAt: null,
+        createdAt: TS,
+        updatedAt: TS,
+        itemIds: [],
+        dinerRowIds: [],
+      },
+      recordCreated: false,
+      recordRevived: false,
+      executedAt: TS,
+    };
+    const conflicting = await push([
+      {
+        id: 'op-idem',
+        entity: 'MealPlan',
+        entityId: 'plan-idem',
+        kind: 'upsert',
+        baseVersion: null,
+        payload: { ...plan('plan-idem'), ...day, planDate: '2026-12-08', title: '不同载荷' },
+      },
+      {
+        id: 'op-idem-complete',
+        entity: 'MealPlan',
+        entityId: 'plan-idem',
+        kind: 'command',
+        commandType: 'PLAN_COMPLETE',
+        baseVersion: 1,
+        payload: conflictingPayload,
+        ...(await commandPayload(conflictingPayload)),
+      },
+    ]);
+    const body = (await conflicting.json()) as {
+      rejected: { code: string; authoritative?: { entity: string; entityId: string }[] }[];
+    };
+    expect(conflicting.status).toBe(409);
+    expect(body.rejected[0]?.code).toBe('IDEMPOTENCY_CONFLICT');
+    const units = body.rejected[0]?.authoritative ?? [];
+    expect(units.map((unit) => `${unit.entity}:${unit.entityId}`)).toEqual(
+      expect.arrayContaining(['MealPlan:plan-idem', 'MealRecord:record-other']),
+    );
+  });
+
+  it('successorRoots 不合法一律 400', async () => {
+    const operation = {
+      id: 'op-validate',
+      entity: 'MealPlan',
+      entityId: 'plan-validate',
+      kind: 'upsert',
+      baseVersion: null,
+      payload: plan('plan-validate'),
+    };
+    for (const successorRoots of [
+      'nope',
+      [{ entity: 'MealPlan', entityId: 'plan-validate', roots: 'nope' }],
+      [{ entity: 'Nope', entityId: 'plan-validate', roots: [] }],
+      [{ entity: 'MealPlan', entityId: '', roots: [] }],
+      [{ entity: 'MealPlan', entityId: 'plan-validate', roots: [{ entity: 'Nope' }] }],
+      [
+        {
+          entity: 'MealPlan',
+          entityId: 'plan-validate',
+          roots: [{ entity: 'Recipe', entityId: '' }],
+        },
+      ],
+      Array.from({ length: 257 }, (_, index) => ({
+        entity: 'MealPlan',
+        entityId: `plan-${index}`,
+        roots: [],
+      })),
+      [
+        {
+          entity: 'MealPlan',
+          entityId: 'plan-validate',
+          roots: Array.from({ length: 1025 }, (_, index) => ({
+            entity: 'Recipe',
+            entityId: `recipe-${index}`,
+          })),
+        },
+      ],
+    ]) {
+      const response = await push([operation], successorRoots as never);
+      expect(response.status, JSON.stringify(successorRoots)).toBe(400);
+    }
+  });
+
+  it('successorRoots 允许合法的多片大量副根，不再因 16 条上限整批 400', async () => {
+    const operation = {
+      id: 'op-many-roots',
+      entity: 'MealPlan',
+      entityId: 'plan-many-roots',
+      kind: 'upsert',
+      baseVersion: null,
+      payload: { ...plan('plan-many-roots'), planDate: '2026-12-31' },
+    };
+    const roots = Array.from({ length: 300 }, (_, index) => ({
+      entity: 'Recipe',
+      entityId: `recipe-many-${index}`,
+    }));
+    // 端侧按 256 分片：两片同根提示应由服务端合并，正常接收而不是 400。
+    const response = await push(
+      [operation],
+      [
+        { entity: 'MealPlan', entityId: 'plan-roots', roots: roots.slice(0, 256) },
+        { entity: 'MealPlan', entityId: 'plan-roots', roots: roots.slice(256) },
+      ],
+    );
+    expect(response.status, await response.clone().text()).toBe(200);
   });
 });
 

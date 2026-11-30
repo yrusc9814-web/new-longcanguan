@@ -57,10 +57,33 @@ export type SyncOperation =
         readonly payloadHash: string;
       });
 
+/** 权威聚合根：`entity` + `entityId` 唯一定位一行。 */
+export interface SyncAuthorityRoot {
+  readonly entity: SyncEntityName;
+  readonly entityId: string;
+}
+
+/**
+ * 跨批次同根后继提示：本批之后仍有同聚合根操作待推送时，
+ * 由端侧把它们触及的根（自身根 + 命令载荷副根）一并告知服务端。
+ *
+ * 服务端拒绝本批操作后整条链在端侧被丢弃，这些副根从未在云端发生过，
+ * 必须随 409 的权威集合一起交回端侧，否则跨批次那条操作造成的本地脏状态无法收敛。
+ */
+export interface SyncPushSuccessor {
+  /** 后继操作自身的聚合根。 */
+  readonly entity: SyncEntityName;
+  readonly entityId: string;
+  /** 后继操作触及的权威根（自身根 + 命令载荷副根，已去重）。 */
+  readonly roots: readonly SyncAuthorityRoot[];
+}
+
 export interface SyncPushRequest {
   readonly deviceId: string;
   readonly wsConnectionId?: string;
   readonly operations: readonly SyncOperation[];
+  /** 无跨批次后继时请求体不带该字段。 */
+  readonly successorRoots?: readonly SyncPushSuccessor[];
 }
 
 export interface SyncRejection {

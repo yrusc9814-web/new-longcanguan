@@ -16,6 +16,10 @@
  *   推迟 `nextAttemptAt`，不设次数上限；单次 drain 每个任务最多尝试一次。其余 4xx
  *   视为业务拒绝，移除任务并回调 `onError`。
  * - 上传：保持原语义（可立即重试、5 次上限、最终失败由调用方抛出）。
+ *
+ * 清理语义（`clear()`）：换家庭、切代际、回滚备份、撤权时整体作废队列。
+ * 队列带代际，清空后在途的一轮 drain 不会继续处理旧任务，也不会把失败任务回填；
+ * 清空后新入队的任务可以立即开始新一轮 drain。
  */
 import { IMAGE_CONTENT_SHA256_HEADER, IMAGE_MIME_TYPE } from '@dafan/shared/sync';
 
@@ -39,6 +43,8 @@ interface QueueTask {
   readonly direction: Direction;
   readonly variant: Variant;
   readonly asset: ImageAssetRef;
+  /** 入队时的队列代际；`clear()` 后旧代际任务一律不再执行/回填。 */
+  readonly generation: number;
   attempts: number;
   /** 最早可再次处理的时间戳（毫秒）；上传恒为 0，下载失败后按退避推迟。 */
   nextAttemptAt: number;
@@ -73,6 +79,11 @@ export interface ImageQueueResult {
 export class ImageSyncQueue {
   private readonly tasks = new Map<string, QueueTask>();
   private running: Promise<ImageQueueResult> | null = null;
+  /**
+   * 队列代际：`clear()` 自增。每个任务记录入队时的代际，drain 只处理同代际任务，
+   * 因此清空后仍在途的一轮 drain 不会继续处理旧任务，也不会把旧任务回填。
+   */
+  private generation = 0;
 
   constructor(private readonly options: ImageQueueOptions) {}
 
@@ -92,12 +103,33 @@ export class ImageSyncQueue {
     if (!/^[0-9a-f]{64}$/.test(asset.sha256)) return;
     const key = `${direction}:${asset.sha256}:${variant}`;
     if (this.tasks.has(key)) return;
-    this.tasks.set(key, { key, direction, variant, asset, attempts: 0, nextAttemptAt: 0 });
+    this.tasks.set(key, {
+      key,
+      direction,
+      variant,
+      asset,
+      generation: this.generation,
+      attempts: 0,
+      nextAttemptAt: 0,
+    });
   }
 
   /** 队列任务总数（含等待重试的任务）。 */
   get pending(): number {
     return this.tasks.size;
+  }
+
+  /**
+   * 清空全部待处理/待重试任务并作废在途的一轮 drain（换家庭、回滚备份、撤权时使用）。
+   *
+   * 代际自增保证：本轮已在处理的任务结束后，同轮的其余任务不再执行，失败任务也不会
+   * 被回填；`running` 置空让 clear 之后新入队的任务立刻能开始新一轮 drain，
+   * 旧 run 的 finally 用 identity guard 避免误清新一轮的 `running`。
+   */
+  clear(): void {
+    this.generation += 1;
+    this.tasks.clear();
+    this.running = null;
   }
 
   /** 当前时刻可处理的任务数。 */
@@ -126,10 +158,12 @@ export class ImageSyncQueue {
   /** 串行处理队列；并发调用复用同一次处理。 */
   drain(): Promise<ImageQueueResult> {
     if (this.running) return this.running;
-    this.running = this.run().finally(() => {
-      this.running = null;
+    const running = this.run().finally(() => {
+      // 只有仍是本次 run 时才清空：`clear()` 可能已经开了新一轮。
+      if (this.running === running) this.running = null;
     });
-    return this.running;
+    this.running = running;
+    return running;
   }
 
   private async run(): Promise<ImageQueueResult> {
@@ -138,6 +172,8 @@ export class ImageSyncQueue {
       downloaded: 0,
       failed: 0,
     };
+    // 本轮开始时锁定代际：clear() 之后不再处理旧任务，也不回填。
+    const generation = this.generation;
     // 只处理本轮开始时已到期的任务；每个任务本轮最多尝试一次。
     const now = this.now();
     const limit = this.options.batchSize ?? 32;
@@ -148,6 +184,8 @@ export class ImageSyncQueue {
       if (batch.length >= limit) break;
     }
     for (const task of batch) {
+      if (generation !== this.generation) break;
+      if (task.generation !== generation) continue;
       if (this.tasks.get(task.key) !== task) continue;
       this.tasks.delete(task.key);
       try {
@@ -156,6 +194,8 @@ export class ImageSyncQueue {
         if (task.direction === 'upload') result.uploaded += 1;
         else result.downloaded += 1;
       } catch (error) {
+        // 清理后旧批次的失败不再计入，也不回到结果里误导调用方。
+        if (generation !== this.generation) break;
         result.failed += 1;
         result.error ??= error;
         task.attempts += 1;
@@ -179,6 +219,8 @@ export class ImageSyncQueue {
   }
 
   private retain(task: QueueTask): void {
+    // 清空后（代际已变）绝不把旧任务放回队列。
+    if (task.generation !== this.generation) return;
     if (!this.tasks.has(task.key)) this.tasks.set(task.key, task);
   }
 

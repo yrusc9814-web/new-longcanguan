@@ -3,6 +3,7 @@ import {
   SYNC_COMMAND_ENTITIES,
   type CloudServerFrame,
   type SyncAcknowledgement,
+  type SyncAuthorityRoot,
   type SyncJournalEntry,
   type SyncOperation,
   type SyncPullPage,
@@ -167,10 +168,47 @@ interface PushBody {
   deviceId: string;
   wsConnectionId?: string;
   prepared: { operation: SyncOperation; fingerprint: string }[];
+  /** key=`${entity}\u0000${entityId}` → 该根的同根后继提示副根。 */
+  successorRoots: Map<string, SyncAuthorityRoot[]>;
+}
+
+const MAX_SUCCESSORS = 256;
+/**
+ * 单项提示的副根上限。端侧按 256 一组分片发送，同一根的多片由服务端合并，
+ * 因此合法链路（例如一次性入库几十种食材的 `SHOPPING_CHECKIN`）不会撞到上限。
+ */
+const MAX_SUCCESSOR_ROOTS = 1024;
+
+const rootKey = (entity: string, entityId: string): string => `${entity}\u0000${entityId}`;
+
+function parseSuccessorRoots(raw: unknown): Map<string, SyncAuthorityRoot[]> {
+  const hints = new Map<string, SyncAuthorityRoot[]>();
+  if (raw === undefined) return hints;
+  if (!Array.isArray(raw) || raw.length > MAX_SUCCESSORS) throw new InvalidSyncData();
+  for (const value of raw) {
+    if (!isObject(value) || !isSyncTable(value.entity) || !validId(value.entityId)) {
+      throw new InvalidSyncData();
+    }
+    if (!Array.isArray(value.roots) || value.roots.length > MAX_SUCCESSOR_ROOTS) {
+      throw new InvalidSyncData();
+    }
+    const roots: SyncAuthorityRoot[] = [];
+    for (const entry of value.roots) {
+      if (!isObject(entry) || !isSyncTable(entry.entity) || !validId(entry.entityId)) {
+        throw new InvalidSyncData();
+      }
+      roots.push({ entity: entry.entity, entityId: entry.entityId });
+    }
+    const key = rootKey(value.entity, value.entityId);
+    const existing = hints.get(key);
+    if (existing) existing.push(...roots);
+    else hints.set(key, roots);
+  }
+  return hints;
 }
 
 async function preparePush(data: Record<string, unknown>): Promise<PushBody> {
-  const { deviceId, wsConnectionId, operations } = data;
+  const { deviceId, wsConnectionId, operations, successorRoots } = data;
   if (
     !validId(deviceId) ||
     (wsConnectionId !== undefined && !validId(wsConnectionId)) ||
@@ -180,6 +218,7 @@ async function preparePush(data: Record<string, unknown>): Promise<PushBody> {
   ) {
     throw new InvalidSyncData();
   }
+  const hints = parseSuccessorRoots(successorRoots);
   const prepared = await Promise.all(
     operations.map(async (value: unknown) => {
       const operation = asOperation(value);
@@ -202,7 +241,7 @@ async function preparePush(data: Record<string, unknown>): Promise<PushBody> {
       return { operation, fingerprint };
     }),
   );
-  return { deviceId, wsConnectionId, prepared };
+  return { deviceId, wsConnectionId, prepared, successorRoots: hints };
 }
 
 function push(sql: SqlStorage, epoch: number, memberId: string, body: PushBody) {
@@ -220,7 +259,7 @@ function push(sql: SqlStorage, epoch: number, memberId: string, body: PushBody) 
       .toArray()[0];
     if (previous) {
       if (previous.member_id !== memberId || previous.fingerprint !== fingerprint) {
-        throw new ReplayConflict(
+        const conflict = new ReplayConflict(
           {
             operationId: operation.id,
             code: 'IDEMPOTENCY_CONFLICT',
@@ -229,6 +268,16 @@ function push(sql: SqlStorage, epoch: number, memberId: string, body: PushBody) 
           undefined,
           operation,
         );
+        // 与重放冲突分支同口径：本批后续同根操作同样不会被服务端执行，
+        // 它们触及的副根必须随权威集合交回端侧，避免端侧只回滚本条。
+        conflict.chain = body.prepared
+          .slice(index + 1)
+          .map((entry) => entry.operation)
+          .filter(
+            (successor) =>
+              successor.entity === operation.entity && successor.entityId === operation.entityId,
+          );
+        throw conflict;
       }
       acknowledgements.push({
         operationId: operation.id,
@@ -350,6 +399,9 @@ export async function serveSync(
     requestedEpoch === String(currentEpoch - 1);
   if (requestedEpoch !== String(epoch) && !retryOfReset(epoch)) return mismatch(epoch);
 
+  /** 供 catch 里的 409 组装使用：preparePush 抛错前不会有值。 */
+  let successorRoots: Map<string, SyncAuthorityRoot[]> | undefined;
+
   try {
     if (route === '/api/sync/pull') {
       const after = readInteger(url.searchParams.get('after'), 0, 0, Number.MAX_SAFE_INTEGER);
@@ -368,6 +420,7 @@ export async function serveSync(
 
     const data = await readSyncJson(request);
     const prepared = route === '/api/sync/push' ? await preparePush(data) : undefined;
+    successorRoots = prepared?.successorRoots;
     const upload = prepared ? undefined : asUpload(data);
     const fingerprint = upload ? await hashCredential(JSON.stringify(upload)) : '';
     // The read/hash above can yield to revocation or a restore. Commit only under a fresh admission.
@@ -419,9 +472,13 @@ export async function serveSync(
   } catch (error) {
     if (error instanceof ReplayConflict) {
       // 批事务已回滚：此刻读到的就是「本条操作从未发生」的权威状态。
+      const hint =
+        error.operation === undefined
+          ? []
+          : (successorRoots?.get(rootKey(error.operation.entity, error.operation.entityId)) ?? []);
       const rejection =
         error.operation !== undefined
-          ? authoritativeRejection(sql, error.operation, error.rejection, error.chain ?? [])
+          ? authoritativeRejection(sql, error.operation, error.rejection, error.chain ?? [], hint)
           : error.rejection;
       return Response.json(
         {

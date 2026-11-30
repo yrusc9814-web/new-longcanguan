@@ -10,9 +10,11 @@
  * 崩溃或超时后原样重推不会重复扣库存。
  */
 import type {
+  SyncAuthorityRoot,
   SyncEntityName,
   SyncOperation,
   SyncPushResult,
+  SyncPushSuccessor,
   SyncRowChange,
 } from '@dafan/shared/sync';
 
@@ -23,10 +25,14 @@ import {
   dropOperation,
   dropOperationChain,
   pendingOutbox,
+  pendingSuccessors,
   type OutboxChainRow,
   type OutboxRow,
 } from './ledger.js';
 import { applyPushConflicts, type ConvergeOutcome } from './pull.js';
+
+/** 单条 successorRoots 提示的副根分片大小；服务端按同根合并多片。 */
+const SUCCESSOR_ROOTS_CHUNK = 256;
 
 /**
  * 云端在拒绝某个聚合根时附带该聚合的完整权威行集合（父行 + 全部相关子行）。
@@ -151,6 +157,109 @@ function parseResult(raw: unknown): SyncPushResult {
   };
 }
 
+/** 命令载荷触及的副根（与服务端 `payloadRoots` 同口径）。 */
+function payloadRoots(operation: SyncOperation): SyncAuthorityRoot[] {
+  if (operation.kind !== 'command') return [];
+  const payload = (operation.payload ?? {}) as Record<string, unknown>;
+  const objectOf = (value: unknown): Record<string, unknown> | null =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  const idOf = (value: unknown): string | null =>
+    typeof value === 'string' && value.length > 0
+      ? value
+      : typeof value === 'number' && Number.isFinite(value)
+        ? String(value)
+        : null;
+  const roots: SyncAuthorityRoot[] = [];
+  const push = (entity: SyncEntityName, id: string | null) => {
+    if (id) roots.push({ entity, entityId: id });
+  };
+  switch (operation.commandType) {
+    case 'PLAN_COMPLETE':
+      push('MealRecord', idOf(objectOf(payload.record)?.id));
+      break;
+    case 'PLAN_UNCOMPLETE':
+      push('MealRecord', idOf(objectOf(payload.removedRecord)?.id));
+      break;
+    case 'RECORD_DELETE':
+      push('MealPlan', idOf(objectOf(payload.revertedPlan)?.id));
+      break;
+    case 'RECIPE_COOK_CHECKIN':
+      push('MealRecord', idOf(objectOf(payload.record)?.id));
+      break;
+    case 'SHOPPING_CHECKIN':
+      for (const fact of Array.isArray(payload.inventory) ? payload.inventory : []) {
+        push('Ingredient', idOf(objectOf(fact)?.ingredientId));
+      }
+      break;
+    default:
+      break;
+  }
+  return roots;
+}
+
+/**
+ * 本批之后仍未确认的同根操作提示。
+ *
+ * 跨批次同根后继会随本批被拒操作整链丢弃，其载荷副根从未在云端发生过。
+ * 只对本批出现过的根生成一项，`roots` = 每个后继自身根 + 命令载荷副根（去重）。
+ */
+async function collectSuccessorRoots(
+  database: DatabaseClient,
+  epoch: number,
+  rows: readonly OutboxRow[],
+): Promise<SyncPushSuccessor[]> {
+  const anchors = new Map<string, { entity: SyncEntityName; entityId: string; last: OutboxRow }>();
+  for (const row of rows) {
+    const key = `${row.entity}\u0000${row.entityId}`;
+    // rows 按 rowid 升序，最后一条即该根在本批的锚。
+    anchors.set(key, {
+      entity: row.entity as SyncEntityName,
+      entityId: row.entityId,
+      last: row,
+    });
+  }
+  const result: SyncPushSuccessor[] = [];
+  for (const anchor of anchors.values()) {
+    const successors = await pendingSuccessors(
+      database,
+      epoch,
+      { entity: anchor.entity, entityId: anchor.entityId },
+      anchor.last.opId,
+    );
+    if (successors.length === 0) continue;
+    const roots: SyncAuthorityRoot[] = [];
+    const seen = new Set<string>();
+    const add = (entity: unknown, entityId: unknown) => {
+      if (typeof entity !== 'string' || typeof entityId !== 'string' || entityId.length === 0) {
+        return;
+      }
+      const key = `${entity}\u0000${entityId}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      roots.push({ entity: entity as SyncEntityName, entityId });
+    };
+    for (const successor of successors) {
+      const operation = toOperation(successor);
+      add(operation.entity, operation.entityId);
+      for (const root of payloadRoots(operation)) add(root.entity, root.entityId);
+    }
+    if (roots.length > 0) {
+      // 服务端单项提示有副根上限：按 256 分片，多片由服务端按同根合并，
+      // 避免一次入库大量食材等合法链路把提示撑成 400 并卡死发件箱。
+      for (let offset = 0; offset < roots.length; offset += SUCCESSOR_ROOTS_CHUNK) {
+        result.push({
+          entity: anchor.entity,
+          entityId: anchor.entityId,
+          roots: roots.slice(offset, offset + SUCCESSOR_ROOTS_CHUNK),
+        });
+      }
+    }
+  }
+  return result;
+}
+
 /**
  * 推送直到发件箱清空或达到批次上限。
  *
@@ -169,6 +278,7 @@ export async function pushOutbox(options: PushOptions): Promise<PushResult> {
     if (rows.length === 0) break;
 
     const operations = rows.map(toOperation);
+    const successorRoots = await collectSuccessorRoots(options.database, options.epoch, rows);
     await options.beforePush?.(operations);
     let raw: unknown;
     try {
@@ -179,6 +289,7 @@ export async function pushOutbox(options: PushOptions): Promise<PushResult> {
           deviceId: options.clientId,
           ...(options.connectionId ? { wsConnectionId: options.connectionId } : {}),
           operations,
+          ...(successorRoots.length > 0 ? { successorRoots } : {}),
         }),
       });
     } catch (error) {
@@ -208,24 +319,13 @@ export async function pushOutbox(options: PushOptions): Promise<PushResult> {
         const row = byId.get(rejection.operationId);
         if (!row) continue;
         const payload = row.payloadJson === null ? null : JSON.parse(row.payloadJson);
-        // 与 DO 拒绝响应同口径：只有本批实际被回滚的同根后继才算「已丢弃」。
-        // 超出批次的同根操作留到后续推送，各自触发权威副根回灌，避免留下脏状态。
-        const rejectedAt = rows.findIndex((entry) => entry.opId === row.opId);
-        const batchChain = new Set(
-          rows
-            .slice(rejectedAt + 1)
-            .filter((entry) => entry.entity === row.entity && entry.entityId === row.entityId)
-            .map((entry) => entry.opId),
-        );
-        const chain = await dropOperationChain(
-          tx,
-          {
-            opId: row.opId,
-            entity: row.entity,
-            entityId: row.entityId,
-          },
-          { onlyOpIds: batchChain },
-        );
+        // 版本链已断：自被拒操作起的全部同根后继（含跨批次）都必然失败，
+        // 与 DO 的整体回滚同口径一并丢弃，副作用靠 409 权威集合统一回滚。
+        const chain = await dropOperationChain(tx, {
+          opId: row.opId,
+          entity: row.entity,
+          entityId: row.entityId,
+        });
         conflicts.push({
           opId: row.opId,
           entity: row.entity,

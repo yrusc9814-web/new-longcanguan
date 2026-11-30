@@ -8,11 +8,13 @@
 import type { SyncPullPage, SyncRowChange } from '@dafan/shared/sync';
 
 import type { DatabaseClient, WriteTransaction } from '../db/database.js';
-import { SYNC_OUTBOX_TABLE } from '../db/schema.js';
+import { SYNC_OUTBOX_TABLE, SYNC_STATE_TABLE } from '../db/schema.js';
 import { SyncHttpError } from './http.js';
 import type { SyncHttpClient } from './http.js';
 import {
   applyRowChanges,
+  collectBlockedPlans,
+  contendedRecords,
   createColumnCache,
   pendingEntityKeys,
   readSyncState,
@@ -28,6 +30,10 @@ export interface PullResult {
   readonly epoch: number;
   /** 因本地未确认操作而跳过的行（父/子同进退）。 */
   readonly skipped: readonly string[];
+  /** 本轮被本地待推排餐阻塞的排餐 id（槽位被占用，权威行未落地）。 */
+  readonly blockedPlans?: readonly string[];
+  /** 本轮因来源计划仍有待推操作而被跳过的 MealRecord id。 */
+  readonly skippedRecords?: readonly string[];
 }
 
 /**
@@ -118,6 +124,9 @@ export async function pullFrom(options: PullOptions, after: number): Promise<Pul
       : new Set<string>();
   let applied = 0;
   const skipped: string[] = [];
+  const blockedPlans = new Set<string>();
+  const skippedRecords = new Set<string>();
+  let deferred = false;
   await options.database.withWriteTransaction(async (tx) => {
     for (const entry of page.entries) {
       const accepted: SyncRowChange[] = [];
@@ -153,23 +162,100 @@ export async function pullFrom(options: PullOptions, after: number): Promise<Pul
             }
           }
         }
+        // `MealRecord.sourceMealPlanId` 是唯一索引：来源计划仍有本地待推操作时，
+        // 远端这条记录属于同一来源的另一份事实，落库只会撞唯一索引或覆盖未推送的本地行。
+        // 远端为删除时用本地同 id 记录的来源计划判定。
+        if (table === 'MealRecord') {
+          const source = await remoteRecordSource(tx, change);
+          if (source !== null && pending.has(`MealPlan:${source}`)) {
+            skippedRecords.add(String(change.id));
+            skipped.push(key);
+            deferred = true;
+            continue;
+          }
+        }
+        // 被待推来源计划占用的记录，其子行必须同进退。
+        if (
+          (table === 'MealRecordItem' || table === 'MealRecordDiner') &&
+          skippedRecords.size > 0
+        ) {
+          const row = change.row as Record<string, unknown> | null;
+          const recordId =
+            row?.mealRecordId ??
+            (
+              await tx.query<Record<string, unknown>>(
+                `SELECT "mealRecordId" FROM "${table}" WHERE "id" = ?`,
+                [change.id as string | number],
+              )
+            )[0]?.mealRecordId;
+          if (skippedRecords.has(String(recordId))) {
+            skipped.push(key);
+            deferred = true;
+            continue;
+          }
+        }
         accepted.push(change);
       }
       if (accepted.length === 0) continue;
-      await applyRowChanges(tx, cache, accepted);
+      // 来源计划唯一索引的占用记录本轮会被 `applyRowChanges` 跳过；游标同样不能推进，
+      // 否则下一次拉取不会再下发这条记录。这里与账本用同一只读判定。
+      for (const id of await contendedRecords(tx, accepted)) {
+        skippedRecords.add(id);
+        skipped.push(`MealRecord:${id}`);
+        deferred = true;
+      }
+      // 跨 entry 累积：同一页前面的权威排餐被阻塞时，后面引用它的行也不能落地。
+      const result = await applyRowChanges(tx, cache, accepted, {
+        blockedPlans,
+      });
+      for (const id of result) blockedPlans.add(id);
       applied += accepted.length;
       options.onApplied?.(accepted);
     }
+    // 本轮有排餐被阻塞或有记录被跳过：关联列暂置 NULL，游标不能推进，
+    // 下一次 pull 重新取到同一页回放完整关联（已应用的行幂等覆盖）。
+    if (blockedPlans.size > 0 || skippedRecords.size > 0 || deferred) {
+      return;
+    }
     await writeSyncState(tx, page.epoch || options.epoch, page.nextSeq);
   });
-
+  if (blockedPlans.size > 0 || skippedRecords.size > 0 || deferred) {
+    return {
+      applied,
+      nextSeq: after,
+      hasMore: false,
+      epoch: page.epoch || options.epoch,
+      skipped,
+      blockedPlans: [...blockedPlans],
+      skippedRecords: [...skippedRecords],
+    };
+  }
   return {
     applied,
     nextSeq: page.nextSeq,
     hasMore: page.hasMore,
     epoch: page.epoch || options.epoch,
     skipped,
+    blockedPlans: [...blockedPlans],
+    skippedRecords: [...skippedRecords],
   };
+}
+
+/** 远端 `MealRecord` 的来源计划：行内优先，删除/缺列时取本地同 id 记录。 */
+async function remoteRecordSource(
+  tx: WriteTransaction,
+  change: SyncRowChange,
+): Promise<string | null> {
+  const row = change.row as Record<string, unknown> | null;
+  const remote = row?.sourceMealPlanId;
+  if (typeof remote === 'string' && remote.length > 0) return remote;
+  if (row !== null && remote !== undefined) return null;
+  const [local] = await tx.query<{ sourceMealPlanId: string | null }>(
+    `SELECT "sourceMealPlanId" FROM "MealRecord" WHERE "id" = ?`,
+    [change.id as string | number],
+  );
+  const source = local?.sourceMealPlanId;
+  return typeof source === 'string' && source.length > 0 ? source : null;
 }
 
 /** 循环拉取直到追平。 */
@@ -420,13 +506,27 @@ async function applyAuthoritative(
   tx: WriteTransaction,
   cache: ColumnCache,
   authoritative: PushConflict['authoritative'],
-): Promise<void> {
+): Promise<{ blockedPlans: Set<string>; skippedRecords: Set<string> }> {
+  // 依赖单元与普通单元都要先算阻塞集合：普通单元里的排餐若撞上本地待推槽位，
+  // 它引用的 dependency 行本轮不能先落地（父行最终不写，子行会孤立）。
+  const blockedPlans = new Set<string>();
+  const skippedRecords = new Set<string>();
   for (const entry of authoritative) {
-    if (entry.dependency) await applyDependencyRows(tx, cache, entry);
+    for (const block of await collectBlockedPlans(tx, entry.rows)) blockedPlans.add(block);
+    if (!entry.dependency) {
+      for (const id of await contendedRecords(tx, entry.rows)) skippedRecords.add(id);
+    }
+  }
+  for (const entry of authoritative) {
+    if (entry.dependency) await applyDependencyRows(tx, cache, entry, blockedPlans);
   }
   for (const entry of authoritative) {
     if (entry.dependency) continue;
     const root = String(entry.entity);
+    // 被阻塞/被跳过的聚合根整单元不落库：也不能先剪枝它的子行，
+    // 否则本地待推事实会被拆成「旧父行 + 服务端子行」的半截状态。
+    if (root === 'MealPlan' && blockedPlans.has(entry.entityId)) continue;
+    if (root === 'MealRecord' && skippedRecords.has(entry.entityId)) continue;
     if (entry.rows.length === 0) {
       await deleteAggregateChildren(tx, root, entry.entityId);
       await tx.run(`DELETE FROM "${root}" WHERE "id" = ?`, [entry.entityId]);
@@ -445,8 +545,10 @@ async function applyAuthoritative(
         [entry.entityId, ...keep],
       );
     }
-    await applyRowChanges(tx, cache, entry.rows);
+    const result = await applyRowChanges(tx, cache, entry.rows, { blockedPlans });
+    for (const id of result) blockedPlans.add(id);
   }
+  return { blockedPlans, skippedRecords };
 }
 
 /**
@@ -459,6 +561,7 @@ async function applyDependencyRows(
   tx: WriteTransaction,
   cache: ColumnCache,
   entry: AuthoritativeEntityRows,
+  blockedPlans: ReadonlySet<string> = new Set(),
 ): Promise<void> {
   for (const change of entry.rows) {
     if (change.row === null) continue;
@@ -474,7 +577,7 @@ async function applyDependencyRows(
       [change.id as string | number],
     );
     if (existing) continue;
-    await applyRowChanges(tx, cache, [change]);
+    await applyRowChanges(tx, cache, [change], { blockedPlans });
   }
 }
 
@@ -483,6 +586,10 @@ export interface ConvergeOutcome {
   readonly ingredientRolledBack: boolean;
   /** 服务端是否给出了权威聚合行（旧版服务端可能没有）。 */
   readonly authoritative: boolean;
+  /** 本轮被本地待推排餐阻塞、未能落地的权威排餐 id。 */
+  readonly blockedPlans: readonly string[];
+  /** 本轮因来源计划仍有待推操作而跳过的 MealRecord id。 */
+  readonly skippedRecords: readonly string[];
 }
 
 /**
@@ -497,6 +604,7 @@ export async function applyPushConflicts(
   if (conflicts.length === 0) return outcomes;
   const cache = createColumnCache();
   await tx.exec('PRAGMA defer_foreign_keys = ON');
+  let anyBlocked = false;
   for (const conflict of conflicts) {
     const ids = collectChainEffects(conflict);
     await rollbackChainEffects(tx, ids);
@@ -509,12 +617,29 @@ export async function applyPushConflicts(
       if (existing) continue;
       await applyRowChanges(tx, cache, [{ table: 'ShoppingListItem', id, row: row as never }]);
     }
-    await applyAuthoritative(tx, cache, conflict.authoritative);
+    const { blockedPlans, skippedRecords } = await applyAuthoritative(
+      tx,
+      cache,
+      conflict.authoritative,
+    );
+    if (blockedPlans.size > 0) anyBlocked = true;
     outcomes.set(conflict.opId, {
       planRemoved: Boolean(ids.planId && ids.planIsNew),
       ingredientRolledBack: ids.batchIds.size > 0 || ids.logIds.size > 0,
       authoritative: conflict.authoritative.length > 0,
+      blockedPlans: [...blockedPlans],
+      skippedRecords: [...skippedRecords],
     });
+  }
+  if (anyBlocked) {
+    // 权威排餐本轮被本地待推排餐挡住，引用它的关联列只能暂置 NULL。
+    // 游标归零让随后的 pullUntilIdle 从头重放同一批权威关联（已落地行幂等覆盖），
+    // 否则增量日志不会重新下发这些列，关联会永久缺失。
+    await tx.run(
+      `UPDATE "${SYNC_STATE_TABLE}"
+          SET "last_sync_seq" = '0'
+        WHERE "id" = 1 AND COALESCE(CAST("last_sync_seq" AS INTEGER), 0) > 0`,
+    );
   }
   return outcomes;
 }

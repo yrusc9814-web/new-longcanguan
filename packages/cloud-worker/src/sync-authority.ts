@@ -1,5 +1,6 @@
 import type {
   SyncAuthoritativeAggregate,
+  SyncAuthorityRoot,
   SyncEntityName,
   SyncOperation,
   SyncRejection,
@@ -168,11 +169,18 @@ export function authoritativeRejection(
   operation: SyncOperation,
   rejection: SyncRejection,
   chain: readonly SyncOperation[] = [],
+  extraRoots: readonly SyncAuthorityRoot[] = [],
 ): SyncRejection {
   const roots: Root[] = [
     { entity: operation.entity, id: operation.entityId },
     ...payloadRoots(operation),
   ];
+  // 超出本批的同根后继操作：客户端把它们触及的根提前告知服务端，
+  // 这些根与本批操作同属一条会整链丢弃的版本链，其本地副作用也要回滚。
+  for (const hint of extraRoots) {
+    const root = asRoot(hint.entity, hint.entityId);
+    if (root) roots.push(root);
+  }
   // 整条被丢操作链：同聚合根的后续命令/写入同样从未在云端发生，
   // 它们改过的副根（记录、食材、清单条目…）必须随权威集合一起回滚。
   for (const successor of chain) {
