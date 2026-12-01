@@ -279,6 +279,8 @@ export class ImageSyncQueue {
     if (expected && actual !== expected) {
       throw new SyncHttpError(409, 'UPLOAD_FILE_CORRUPT', `下载图片哈希不一致：${path}`);
     }
+    // 请求在途期间可能已被 clear()：旧代际的字节不得落盘，否则会污染新会话的本地图片。
+    if (task.generation !== this.generation) return;
     await this.options.files.writeFile({ path, data: bytes });
   }
 }

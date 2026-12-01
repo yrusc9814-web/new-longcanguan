@@ -94,6 +94,10 @@ export interface PushResult {
   readonly outcomes: ReadonlyMap<string, ConvergeOutcome>;
   /** 服务端既未 ack 也未拒绝（异常守卫），保留待重推。 */
   readonly unresolved: number;
+  /** 因待推排餐/争用记录暂缓落地或暂置 NULL、需在推送收敛后原地重放的权威单元。 */
+  readonly deferredAuthoritative: readonly AuthoritativeEntityRows[];
+  /** 本轮已完整落地的权威根 key（`entity\u0000entityId`），用于压掉更早的暂缓单元。 */
+  readonly appliedAuthoritative: readonly string[];
 }
 
 export interface PushOptions {
@@ -272,6 +276,19 @@ export async function pushOutbox(options: PushOptions): Promise<PushResult> {
   const conflicts: PushConflict[] = [];
   let outcomes: ReadonlyMap<string, ConvergeOutcome> = new Map();
   let unresolved = 0;
+  const deferredAuthoritative = new Map<string, AuthoritativeEntityRows>();
+  const appliedAuthoritative = new Set<string>();
+  const mergeDeferred = (): void => {
+    for (const outcome of outcomes.values()) {
+      for (const unit of outcome.deferredAuthoritative) {
+        deferredAuthoritative.set(`${unit.entity}\u0000${unit.entityId}`, unit);
+      }
+      for (const key of outcome.appliedAuthoritative) {
+        appliedAuthoritative.add(key);
+        deferredAuthoritative.delete(key);
+      }
+    }
+  };
 
   for (let batch = 0; batch < maxBatches; batch += 1) {
     const rows = await pendingOutbox(options.database, options.epoch, batchSize);
@@ -343,6 +360,7 @@ export async function pushOutbox(options: PushOptions): Promise<PushResult> {
       }
       outcomes = await applyPushConflicts(tx, conflicts);
     });
+    mergeDeferred();
 
     accepted += acceptedIds.size;
     for (const row of rows) {
@@ -351,5 +369,14 @@ export async function pushOutbox(options: PushOptions): Promise<PushResult> {
     if (rejectedIds.size > 0 || response.acceptedOperationIds.length === 0) break;
   }
 
-  return { accepted, conflicts, outcomes, unresolved };
+  // 同一 key 若最终仍处于 deferred（更晚的冲突再次暂缓），不得被更早的 applied 压掉。
+  for (const key of deferredAuthoritative.keys()) appliedAuthoritative.delete(key);
+  return {
+    accepted,
+    conflicts,
+    outcomes,
+    unresolved,
+    deferredAuthoritative: [...deferredAuthoritative.values()],
+    appliedAuthoritative: [...appliedAuthoritative],
+  };
 }

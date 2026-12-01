@@ -8,7 +8,12 @@ import {
   readTableRows,
   writeSyncState,
 } from '../src/sync/ledger.js';
-import { alignConflictedEntities, convergePushConflicts, pullUntilIdle } from '../src/sync/pull.js';
+import {
+  alignConflictedEntities,
+  convergePushConflicts,
+  pullUntilIdle,
+  replayDeferredAuthoritative,
+} from '../src/sync/pull.js';
 import { pushOutbox, type PushConflict } from '../src/sync/push.js';
 import { createSyncHttpClient, type SyncHttpContext, type SyncFetch } from '../src/sync/http.js';
 import { createSyncEngine } from '../src/sync/engine.js';
@@ -52,10 +57,14 @@ function http(fetchImpl: SyncFetch) {
   return createSyncHttpClient({ fetch: fetchImpl, context: async () => context() });
 }
 
-async function applyRows(database: DatabaseHandle, changes: Parameters<typeof applyRowChanges>[2]) {
+async function applyRows(
+  database: DatabaseHandle,
+  changes: Parameters<typeof applyRowChanges>[2],
+  options: Parameters<typeof applyRowChanges>[3] = {},
+) {
   const cache = createColumnCache();
-  await database.withWriteTransaction(async (tx) => {
-    await applyRowChanges(tx, cache, changes);
+  return database.withWriteTransaction(async (tx) => {
+    return applyRowChanges(tx, cache, changes, options);
   });
 }
 
@@ -740,7 +749,7 @@ describe('conflict：整链回滚与权威集合', () => {
 });
 
 describe('conflict：排餐槽位保护与来源计划唯一索引', () => {
-  it('本地待推新建/改期排餐占槽时：权威排餐不落地，关联列暂置 NULL 且游标归零', async () => {
+  it('本地待推新建/改期排餐占槽时：权威排餐不落地，关联列暂置 NULL 且游标不回退', async () => {
     const database = await db();
     await database.withWriteTransaction(async (tx) => {
       // 本地新建 B 占槽 X（baseVersion null），改期 C 占槽 Y（baseVersion 非 null）。
@@ -861,7 +870,8 @@ describe('conflict：排餐槽位保护与来源计划唯一索引', () => {
       ],
     };
 
-    await expect(convergePushConflicts(database, [conflict])).resolves.toBeDefined();
+    const outcomes = await convergePushConflicts(database, [conflict]);
+    expect([...outcomes.values()][0]?.deferredAuthoritative.length).toBeGreaterThan(0);
 
     const plans = (await readTableRows(database, 'MealPlan')).map((row) => row.id);
     expect(plans.sort()).toEqual(['plan-b', 'plan-c']);
@@ -882,7 +892,8 @@ describe('conflict：排餐槽位保护与来源计划唯一索引', () => {
     const [state] = await database.query<{ last_sync_seq: string }>(
       'SELECT "last_sync_seq" FROM "sync_state" WHERE "id" = 1',
     );
-    expect(state?.last_sync_seq).toBe('0');
+    // 已提交的增量游标绝不回拨：暂缓单元改由 engine 原地重放。
+    expect(state?.last_sync_seq).toBe('9');
   });
 
   it('普通权威排餐撞上本地待推槽位：整单元跳过，不剪枝也不落子行', async () => {
@@ -959,6 +970,369 @@ describe('conflict：排餐槽位保护与来源计划唯一索引', () => {
     expect((await readTableRows(database, 'MealPlan')).map((row) => row.id)).toEqual(['plan-b']);
     expect(await readTableRows(database, 'MealPlanItem')).toHaveLength(0);
     expect((await pendingOutbox(database, EPOCH, 10)).map((row) => row.opId)).toEqual(['op-b']);
+  });
+
+  it('外键摘除仅针对本地缺失主键：已存在的排餐/记录保留既有引用', async () => {
+    const database = await db();
+    await database.withWriteTransaction(async (tx) => {
+      await tx.run(
+        `INSERT INTO "MealPlan" ("id","planDate","mealType","version","status","updatedAt")
+         VALUES ('plan-existing','2026-12-21','LUNCH',1,'PLANNED',?)`,
+        [STAMP],
+      );
+      await tx.run(
+        `INSERT INTO "MealRecord" ("id","recordDate","mealType","sourceType","status","sourceMealPlanId","version","deletedAt","updatedAt")
+         VALUES ('rec-existing','2026-12-21','LUNCH','PLAN','DRAFT','plan-existing',1,NULL,?)`,
+        [STAMP],
+      );
+    });
+
+    await applyRows(
+      database,
+      [
+        {
+          table: 'MealRecord',
+          id: 'rec-mixed',
+          row: {
+            id: 'rec-mixed',
+            recordDate: '2026-12-22',
+            mealType: 'LUNCH',
+            sourceType: 'MANUAL',
+            status: 'CONFIRMED',
+            sourceMealPlanId: 'plan-missing',
+            relatedPlanId: 'plan-existing',
+            version: 1,
+            deletedAt: null,
+            createdAt: STAMP,
+            updatedAt: STAMP,
+          },
+        },
+        {
+          table: 'UploadAsset',
+          id: 'asset-missing',
+          row: {
+            id: 'asset-missing',
+            filename: 'asset-missing.webp',
+            storagePath: 'asset-missing.webp',
+            thumbnailPath: null,
+            mimeType: 'image/webp',
+            sizeBytes: 1,
+            sha256: 'a'.repeat(64),
+            mealRecordId: 'rec-missing',
+            createdAt: STAMP,
+            updatedAt: STAMP,
+          },
+        },
+        {
+          table: 'UploadAsset',
+          id: 'asset-existing',
+          row: {
+            id: 'asset-existing',
+            filename: 'asset-existing.webp',
+            storagePath: 'asset-existing.webp',
+            thumbnailPath: null,
+            mimeType: 'image/webp',
+            sizeBytes: 1,
+            sha256: 'b'.repeat(64),
+            mealRecordId: 'rec-existing',
+            createdAt: STAMP,
+            updatedAt: STAMP,
+          },
+        },
+        {
+          table: 'InventoryLog',
+          id: 'log-mixed',
+          row: {
+            id: 'log-mixed',
+            ingredientId: null,
+            ingredientNameSnapshot: '番茄',
+            beforeQuantity: 0,
+            changeQuantity: 1,
+            afterQuantity: 1,
+            unit: 'PIECE',
+            changeType: 'ADJUST',
+            relatedPlanId: 'plan-missing',
+            relatedRecordId: 'rec-missing',
+            notes: null,
+            createdAt: STAMP,
+            updatedAt: STAMP,
+          },
+        },
+        {
+          table: 'InventoryLog',
+          id: 'log-existing',
+          row: {
+            id: 'log-existing',
+            ingredientId: null,
+            ingredientNameSnapshot: '鸡蛋',
+            beforeQuantity: 0,
+            changeQuantity: 1,
+            afterQuantity: 1,
+            unit: 'PIECE',
+            changeType: 'ADJUST',
+            relatedPlanId: 'plan-existing',
+            relatedRecordId: 'rec-existing',
+            notes: null,
+            createdAt: STAMP,
+            updatedAt: STAMP,
+          },
+        },
+      ],
+      {
+        blockedPlans: new Set(['plan-missing', 'plan-existing']),
+        skippedRecords: new Set(['rec-missing', 'rec-existing']),
+      },
+    );
+
+    expect(await readTableRows(database, 'MealRecord')).toContainEqual(
+      expect.objectContaining({
+        id: 'rec-mixed',
+        sourceMealPlanId: null,
+        relatedPlanId: 'plan-existing',
+      }),
+    );
+    expect(
+      (await readTableRows(database, 'UploadAsset')).find((row) => row.id === 'asset-missing'),
+    ).toMatchObject({ mealRecordId: null });
+    expect(
+      (await readTableRows(database, 'UploadAsset')).find((row) => row.id === 'asset-existing'),
+    ).toMatchObject({ mealRecordId: 'rec-existing' });
+    expect(
+      (await readTableRows(database, 'InventoryLog')).find((row) => row.id === 'log-mixed'),
+    ).toMatchObject({ relatedPlanId: null, relatedRecordId: null });
+    expect(
+      (await readTableRows(database, 'InventoryLog')).find((row) => row.id === 'log-existing'),
+    ).toMatchObject({ relatedPlanId: 'plan-existing', relatedRecordId: 'rec-existing' });
+  });
+
+  it('pull 跳过争用记录时同页照片与日志外键摘除，已存在记录引用保留且零外键报错', async () => {
+    const database = await db();
+    await database.withWriteTransaction(async (tx) => {
+      await tx.run(
+        `INSERT INTO "MealPlan" ("id","planDate","mealType","version","status","updatedAt")
+         VALUES ('plan-pending','2026-12-23','DINNER',1,'COMPLETED',?)`,
+        [STAMP],
+      );
+      await tx.run(
+        `INSERT INTO "MealRecord" ("id","recordDate","mealType","sourceType","status","sourceMealPlanId","version","deletedAt","updatedAt")
+         VALUES ('rec-local','2026-12-23','DINNER','PLAN','DRAFT','plan-pending',1,NULL,?)`,
+        [STAMP],
+      );
+      await tx.enqueue({
+        opId: 'op-plan-pending',
+        entity: 'MealPlan',
+        entityId: 'plan-pending',
+        kind: 'upsert',
+        baseVersion: null,
+        payload: { id: 'plan-pending' },
+      });
+      await writeSyncState(tx, EPOCH, 3);
+    });
+
+    const asset = (id: string, recordId: string) => ({
+      table: 'UploadAsset' as const,
+      id,
+      row: {
+        id,
+        filename: `${id}.webp`,
+        storagePath: `${id}.webp`,
+        thumbnailPath: null,
+        mimeType: 'image/webp',
+        sizeBytes: 1,
+        sha256: id === 'asset-remote' ? 'c'.repeat(64) : 'd'.repeat(64),
+        mealRecordId: recordId,
+        createdAt: STAMP,
+        updatedAt: STAMP,
+      },
+    });
+    const log = (id: string, recordId: string) => ({
+      table: 'InventoryLog' as const,
+      id,
+      row: {
+        id,
+        ingredientId: null,
+        ingredientNameSnapshot: '牛奶',
+        beforeQuantity: 0,
+        changeQuantity: 1,
+        afterQuantity: 1,
+        unit: 'PIECE',
+        changeType: 'ADJUST',
+        relatedPlanId: 'plan-pending',
+        relatedRecordId: recordId,
+        notes: null,
+        createdAt: STAMP,
+        updatedAt: STAMP,
+      },
+    });
+    const client = http(async () =>
+      json(200, {
+        epoch: EPOCH,
+        entries: [
+          {
+            seq: 8,
+            operationId: 'remote',
+            changes: [
+              {
+                table: 'MealRecord',
+                id: 'rec-remote',
+                row: {
+                  id: 'rec-remote',
+                  recordDate: '2026-12-23',
+                  mealType: 'DINNER',
+                  sourceType: 'PLAN',
+                  status: 'DRAFT',
+                  sourceMealPlanId: 'plan-pending',
+                  version: 1,
+                  deletedAt: null,
+                  createdAt: STAMP,
+                  updatedAt: STAMP,
+                },
+              },
+              {
+                table: 'MealRecordItem',
+                id: 'item-remote',
+                row: {
+                  id: 'item-remote',
+                  mealRecordId: 'rec-remote',
+                  itemType: 'CUSTOM',
+                  sortOrder: 0,
+                  customName: '面包',
+                  createdAt: STAMP,
+                  updatedAt: STAMP,
+                },
+              },
+              asset('asset-remote', 'rec-remote'),
+              asset('asset-local', 'rec-local'),
+              log('log-remote', 'rec-remote'),
+              log('log-local', 'rec-local'),
+            ],
+          },
+        ],
+        nextSeq: 8,
+        hasMore: false,
+      }),
+    );
+
+    const result = await pullUntilIdle({ database, http: client, epoch: EPOCH });
+    expect(result.skipped).toEqual(
+      expect.arrayContaining(['MealRecord:rec-remote', 'MealRecordItem:item-remote']),
+    );
+    expect(result.nextSeq).toBe(3);
+    expect(await readTableRows(database, 'MealRecord')).toMatchObject([{ id: 'rec-local' }]);
+    expect(await readTableRows(database, 'MealRecordItem')).toHaveLength(0);
+    expect(
+      (await readTableRows(database, 'UploadAsset')).find((row) => row.id === 'asset-remote'),
+    ).toMatchObject({ mealRecordId: null });
+    expect(
+      (await readTableRows(database, 'UploadAsset')).find((row) => row.id === 'asset-local'),
+    ).toMatchObject({ mealRecordId: 'rec-local' });
+    expect(
+      (await readTableRows(database, 'InventoryLog')).find((row) => row.id === 'log-remote'),
+    ).toMatchObject({ relatedRecordId: null, relatedPlanId: 'plan-pending' });
+    expect(
+      (await readTableRows(database, 'InventoryLog')).find((row) => row.id === 'log-local'),
+    ).toMatchObject({ relatedRecordId: 'rec-local' });
+  });
+
+  it('暂缓权威单元在阻塞解除后重放，恢复缺失排餐与来源记录关联', async () => {
+    const database = await db();
+    await database.withWriteTransaction(async (tx) => {
+      await tx.run(
+        `INSERT INTO "MealPlan" ("id","planDate","mealType","version","status","updatedAt")
+         VALUES ('plan-b','2026-12-25','DINNER',1,'PLANNED',?)`,
+        [STAMP],
+      );
+      await tx.enqueue({
+        opId: 'op-b',
+        entity: 'MealPlan',
+        entityId: 'plan-b',
+        kind: 'upsert',
+        baseVersion: null,
+        payload: { id: 'plan-b' },
+      });
+      await writeSyncState(tx, EPOCH, 9);
+    });
+
+    const outcomes = await convergePushConflicts(database, [
+      {
+        opId: 'op-other',
+        entity: 'Recipe',
+        entityId: 'recipe-other',
+        code: 'VERSION_CONFLICT',
+        serverVersion: 2,
+        ingredientId: null,
+        winner: null,
+        payload: null,
+        chain: [],
+        authoritative: [
+          {
+            entity: 'MealPlan',
+            entityId: 'plan-a',
+            dependency: true,
+            rows: [
+              {
+                table: 'MealPlan',
+                id: 'plan-a',
+                row: {
+                  id: 'plan-a',
+                  planDate: '2026-12-25',
+                  mealType: 'DINNER',
+                  dinerCount: 1,
+                  status: 'PLANNED',
+                  version: 1,
+                  deletedAt: null,
+                  createdAt: STAMP,
+                  updatedAt: STAMP,
+                },
+              },
+            ],
+          },
+          {
+            entity: 'MealRecord',
+            entityId: 'rec-a',
+            dependency: false,
+            rows: [
+              {
+                table: 'MealRecord',
+                id: 'rec-a',
+                row: {
+                  id: 'rec-a',
+                  recordDate: '2026-12-25',
+                  mealType: 'DINNER',
+                  sourceType: 'PLAN',
+                  status: 'DRAFT',
+                  sourceMealPlanId: 'plan-a',
+                  relatedPlanId: 'plan-a',
+                  version: 1,
+                  deletedAt: null,
+                  createdAt: STAMP,
+                  updatedAt: STAMP,
+                },
+              },
+            ],
+          },
+        ],
+      },
+    ]);
+
+    const deferred = [...outcomes.values()].flatMap((outcome) => outcome.deferredAuthoritative);
+    expect(deferred).toHaveLength(2);
+    expect((await readTableRows(database, 'MealPlan')).map((row) => row.id)).toEqual(['plan-b']);
+    expect(await readTableRows(database, 'MealRecord')).toMatchObject([
+      { id: 'rec-a', sourceMealPlanId: null, relatedPlanId: null },
+    ]);
+
+    // 解除阻塞：模拟待推排餐收敛后已不在本地发件箱/主表。
+    await database.withWriteTransaction(async (tx) => {
+      await tx.run(`DELETE FROM "sync_outbox" WHERE "opId" = 'op-b'`);
+      await tx.run(`DELETE FROM "MealPlan" WHERE "id" = 'plan-b'`);
+    });
+    const replay = await replayDeferredAuthoritative(database, deferred);
+    expect(replay.deferred).toEqual([]);
+    expect((await readTableRows(database, 'MealPlan')).map((row) => row.id)).toEqual(['plan-a']);
+    expect(await readTableRows(database, 'MealRecord')).toMatchObject([
+      { id: 'rec-a', sourceMealPlanId: 'plan-a', relatedPlanId: 'plan-a' },
+    ]);
   });
 
   it('同来源计划写入新记录：旧记录可安全让位时清理，待推时整条跳过', async () => {

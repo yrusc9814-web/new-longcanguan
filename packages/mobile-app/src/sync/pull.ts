@@ -8,7 +8,7 @@
 import type { SyncPullPage, SyncRowChange } from '@dafan/shared/sync';
 
 import type { DatabaseClient, WriteTransaction } from '../db/database.js';
-import { SYNC_OUTBOX_TABLE, SYNC_STATE_TABLE } from '../db/schema.js';
+import { SYNC_OUTBOX_TABLE } from '../db/schema.js';
 import { SyncHttpError } from './http.js';
 import type { SyncHttpClient } from './http.js';
 import {
@@ -16,8 +16,10 @@ import {
   collectBlockedPlans,
   contendedRecords,
   createColumnCache,
+  missingRowIds,
   pendingEntityKeys,
   readSyncState,
+  tableColumns,
   writeSyncState,
   type ColumnCache,
 } from './ledger.js';
@@ -207,8 +209,10 @@ export async function pullFrom(options: PullOptions, after: number): Promise<Pul
       // 跨 entry 累积：同一页前面的权威排餐被阻塞时，后面引用它的行也不能落地。
       const result = await applyRowChanges(tx, cache, accepted, {
         blockedPlans,
+        skippedRecords,
       });
-      for (const id of result) blockedPlans.add(id);
+      for (const id of result.blockedPlans) blockedPlans.add(id);
+      for (const id of result.skippedRecords) skippedRecords.add(id);
       applied += accepted.length;
       options.onApplied?.(accepted);
     }
@@ -492,6 +496,50 @@ async function rollbackChainEffects(tx: WriteTransaction, ids: RollbackIds): Pro
   }
 }
 
+export interface AuthoritativeApplyResult {
+  readonly blockedPlans: Set<string>;
+  readonly skippedRecords: Set<string>;
+  readonly missingPlans: Set<string>;
+  readonly missingRecords: Set<string>;
+  /** 因目标缺失/被阻塞而暂缓落地或暂置 NULL 的原始权威单元，待阻塞解除后重放。 */
+  readonly deferred: AuthoritativeEntityRows[];
+  /** 本轮完整落地的权威根（key=`entity\u0000entityId`）。 */
+  readonly applied: string[];
+}
+
+const authoritativeKey = (entry: AuthoritativeEntityRows): string =>
+  `${entry.entity}\u0000${entry.entityId}`;
+
+function rowReferencesMissing(
+  change: SyncRowChange,
+  missingPlans: ReadonlySet<string>,
+  missingRecords: ReadonlySet<string>,
+  available: ReadonlySet<string>,
+): boolean {
+  const row = change.row as Record<string, unknown> | null;
+  if (!row) return false;
+  const table = String(change.table);
+  const pendingPlan = (value: unknown): boolean =>
+    typeof value === 'string' && missingPlans.has(value) && available.has(`MealPlan\u0000${value}`);
+  const pendingRecord = (value: unknown): boolean =>
+    typeof value === 'string' &&
+    missingRecords.has(value) &&
+    available.has(`MealRecord\u0000${value}`);
+  if (table === 'MealRecord') {
+    return pendingPlan(row.sourceMealPlanId) || pendingPlan(row.relatedPlanId);
+  }
+  if (table === 'InventoryLog') {
+    return pendingPlan(row.relatedPlanId) || pendingRecord(row.relatedRecordId);
+  }
+  if (table === 'UploadAsset') return pendingRecord(row.mealRecordId);
+  return false;
+}
+
+async function rowExists(tx: WriteTransaction, table: string, id: string): Promise<boolean> {
+  const [row] = await tx.query<{ id: string }>(`SELECT "id" FROM "${table}" WHERE "id" = ?`, [id]);
+  return Boolean(row);
+}
+
 /**
  * 用云端权威聚合行替换本地数据。
  *
@@ -501,14 +549,16 @@ async function rollbackChainEffects(tx: WriteTransaction, ids: RollbackIds): Pro
  *
  * 先处理 `dependency` 单元：普通单元的整聚合替换要删除/写入引用这些目标的行，
  * 目标行不在本地时 COMMIT 的外键检查会整体失败。
+ *
+ * 被本地待推排餐/争用记录挡住的单元不落库，原样记入 `deferred`；
+ * 已落库但有关联列因目标缺失被暂置 NULL 的单元同样记入 `deferred`，
+ * 由调用方在后续待推操作收敛后原地重放，而不是回拨增量游标。
  */
 async function applyAuthoritative(
   tx: WriteTransaction,
   cache: ColumnCache,
   authoritative: PushConflict['authoritative'],
-): Promise<{ blockedPlans: Set<string>; skippedRecords: Set<string> }> {
-  // 依赖单元与普通单元都要先算阻塞集合：普通单元里的排餐若撞上本地待推槽位，
-  // 它引用的 dependency 行本轮不能先落地（父行最终不写，子行会孤立）。
+): Promise<AuthoritativeApplyResult> {
   const blockedPlans = new Set<string>();
   const skippedRecords = new Set<string>();
   for (const entry of authoritative) {
@@ -517,19 +567,52 @@ async function applyAuthoritative(
       for (const id of await contendedRecords(tx, entry.rows)) skippedRecords.add(id);
     }
   }
+  const missingPlans = await missingRowIds(tx, 'MealPlan', blockedPlans);
+  const missingRecords = await missingRowIds(tx, 'MealRecord', skippedRecords);
+  const available = new Set(authoritative.map(authoritativeKey));
+  const deferred: AuthoritativeEntityRows[] = [];
+  const applied: string[] = [];
+
   for (const entry of authoritative) {
-    if (entry.dependency) await applyDependencyRows(tx, cache, entry, blockedPlans);
+    if (!entry.dependency) continue;
+    const key = authoritativeKey(entry);
+    if (entry.entity === 'MealPlan' && blockedPlans.has(entry.entityId)) {
+      deferred.push(entry);
+      continue;
+    }
+    // 空单元或纯物理删除没有可补插的行，标记为已处理，避免永久暂缓。
+    if (entry.rows.length === 0 || entry.rows.every((change) => change.row === null)) {
+      applied.push(key);
+      continue;
+    }
+    await applyDependencyRows(tx, cache, entry, blockedPlans, skippedRecords);
+    // 目标仍有未确认操作导致没插进去，或插入时指向缺失排餐/记录的关联列被置 NULL：
+    // 留待该操作收敛后重放，才能恢复完整关联。
+    const inserted = await rowExists(tx, String(entry.entity), entry.entityId);
+    const missingReference = entry.rows.some((change) =>
+      rowReferencesMissing(change, missingPlans, missingRecords, available),
+    );
+    if (!inserted || missingReference) deferred.push(entry);
+    else applied.push(key);
   }
+
   for (const entry of authoritative) {
     if (entry.dependency) continue;
     const root = String(entry.entity);
     // 被阻塞/被跳过的聚合根整单元不落库：也不能先剪枝它的子行，
     // 否则本地待推事实会被拆成「旧父行 + 服务端子行」的半截状态。
-    if (root === 'MealPlan' && blockedPlans.has(entry.entityId)) continue;
-    if (root === 'MealRecord' && skippedRecords.has(entry.entityId)) continue;
+    if (root === 'MealPlan' && blockedPlans.has(entry.entityId)) {
+      deferred.push(entry);
+      continue;
+    }
+    if (root === 'MealRecord' && skippedRecords.has(entry.entityId)) {
+      deferred.push(entry);
+      continue;
+    }
     if (entry.rows.length === 0) {
       await deleteAggregateChildren(tx, root, entry.entityId);
       await tx.run(`DELETE FROM "${root}" WHERE "id" = ?`, [entry.entityId]);
+      applied.push(authoritativeKey(entry));
       continue;
     }
     for (const [table, column] of AGGREGATE_CHILDREN[root] ?? []) {
@@ -545,10 +628,75 @@ async function applyAuthoritative(
         [entry.entityId, ...keep],
       );
     }
-    const result = await applyRowChanges(tx, cache, entry.rows, { blockedPlans });
-    for (const id of result) blockedPlans.add(id);
+    const result = await applyRowChanges(tx, cache, entry.rows, {
+      blockedPlans,
+      skippedRecords,
+    });
+    for (const id of result.blockedPlans) blockedPlans.add(id);
+    for (const id of result.skippedRecords) skippedRecords.add(id);
+    for (const id of result.missingPlans) missingPlans.add(id);
+    for (const id of result.missingRecords) missingRecords.add(id);
+    const stillBlocked =
+      (root === 'MealPlan' && blockedPlans.has(entry.entityId)) ||
+      (root === 'MealRecord' && skippedRecords.has(entry.entityId));
+    if (
+      stillBlocked ||
+      entry.rows.some((change) =>
+        rowReferencesMissing(change, missingPlans, missingRecords, available),
+      )
+    ) {
+      deferred.push(entry);
+    } else {
+      applied.push(authoritativeKey(entry));
+    }
   }
-  return { blockedPlans, skippedRecords };
+
+  return { blockedPlans, skippedRecords, missingPlans, missingRecords, deferred, applied };
+}
+
+/** 本地已有更高版本的根不再用暂缓的旧权威单元覆盖，避免跨轮重放造成版本倒退。 */
+async function unitIsStale(
+  tx: WriteTransaction,
+  cache: ColumnCache,
+  unit: AuthoritativeEntityRows,
+): Promise<boolean> {
+  const parent = unit.rows.find(
+    (change) => String(change.table) === String(unit.entity) && change.row !== null,
+  );
+  const incoming = parent?.row?.version;
+  if (typeof incoming !== 'number') return false;
+  const columns = await tableColumns(tx, cache, String(unit.entity));
+  if (!columns.has('version')) return false;
+  const [local] = await tx.query<{ version: number | null }>(
+    `SELECT "version" FROM "${String(unit.entity)}" WHERE "id" = ?`,
+    [unit.entityId],
+  );
+  return typeof local?.version === 'number' && local.version > incoming;
+}
+
+/**
+ * 在单个写事务内原地重放暂缓的权威单元。阻塞已解除时单元完整落地；
+ * 仍有未确认争用时返回剩余单元，调用方可留到下一轮再试。
+ */
+export async function replayDeferredAuthoritative(
+  database: DatabaseClient,
+  units: readonly AuthoritativeEntityRows[],
+): Promise<{ deferred: AuthoritativeEntityRows[]; applied: string[] }> {
+  if (units.length === 0) return { deferred: [], applied: [] };
+  const deduped = new Map<string, AuthoritativeEntityRows>();
+  for (const unit of units) deduped.set(authoritativeKey(unit), unit);
+  const cache = createColumnCache();
+  return database.withWriteTransaction(async (tx) => {
+    await tx.exec('PRAGMA defer_foreign_keys = ON');
+    const active: AuthoritativeEntityRows[] = [];
+    const applied: string[] = [];
+    for (const unit of deduped.values()) {
+      if (await unitIsStale(tx, cache, unit)) applied.push(authoritativeKey(unit));
+      else active.push(unit);
+    }
+    const result = await applyAuthoritative(tx, cache, active);
+    return { deferred: result.deferred, applied: [...applied, ...result.applied] };
+  });
 }
 
 /**
@@ -562,6 +710,7 @@ async function applyDependencyRows(
   cache: ColumnCache,
   entry: AuthoritativeEntityRows,
   blockedPlans: ReadonlySet<string> = new Set(),
+  skippedRecords: ReadonlySet<string> = new Set(),
 ): Promise<void> {
   for (const change of entry.rows) {
     if (change.row === null) continue;
@@ -577,7 +726,7 @@ async function applyDependencyRows(
       [change.id as string | number],
     );
     if (existing) continue;
-    await applyRowChanges(tx, cache, [change], { blockedPlans });
+    await applyRowChanges(tx, cache, [change], { blockedPlans, skippedRecords });
   }
 }
 
@@ -590,6 +739,10 @@ export interface ConvergeOutcome {
   readonly blockedPlans: readonly string[];
   /** 本轮因来源计划仍有待推操作而跳过的 MealRecord id。 */
   readonly skippedRecords: readonly string[];
+  /** 暂缓落地/暂置 NULL、需待后续待推操作收敛后重放的权威单元。 */
+  readonly deferredAuthoritative: readonly AuthoritativeEntityRows[];
+  /** 本轮完整落地的权威根 key（`entity\u0000entityId`）。 */
+  readonly appliedAuthoritative: readonly string[];
 }
 
 /**
@@ -604,7 +757,6 @@ export async function applyPushConflicts(
   if (conflicts.length === 0) return outcomes;
   const cache = createColumnCache();
   await tx.exec('PRAGMA defer_foreign_keys = ON');
-  let anyBlocked = false;
   for (const conflict of conflicts) {
     const ids = collectChainEffects(conflict);
     await rollbackChainEffects(tx, ids);
@@ -617,29 +769,16 @@ export async function applyPushConflicts(
       if (existing) continue;
       await applyRowChanges(tx, cache, [{ table: 'ShoppingListItem', id, row: row as never }]);
     }
-    const { blockedPlans, skippedRecords } = await applyAuthoritative(
-      tx,
-      cache,
-      conflict.authoritative,
-    );
-    if (blockedPlans.size > 0) anyBlocked = true;
+    const result = await applyAuthoritative(tx, cache, conflict.authoritative);
     outcomes.set(conflict.opId, {
       planRemoved: Boolean(ids.planId && ids.planIsNew),
       ingredientRolledBack: ids.batchIds.size > 0 || ids.logIds.size > 0,
       authoritative: conflict.authoritative.length > 0,
-      blockedPlans: [...blockedPlans],
-      skippedRecords: [...skippedRecords],
+      blockedPlans: [...result.blockedPlans],
+      skippedRecords: [...result.skippedRecords],
+      deferredAuthoritative: result.deferred,
+      appliedAuthoritative: result.applied,
     });
-  }
-  if (anyBlocked) {
-    // 权威排餐本轮被本地待推排餐挡住，引用它的关联列只能暂置 NULL。
-    // 游标归零让随后的 pullUntilIdle 从头重放同一批权威关联（已落地行幂等覆盖），
-    // 否则增量日志不会重新下发这些列，关联会永久缺失。
-    await tx.run(
-      `UPDATE "${SYNC_STATE_TABLE}"
-          SET "last_sync_seq" = '0'
-        WHERE "id" = 1 AND COALESCE(CAST("last_sync_seq" AS INTEGER), 0) > 0`,
-    );
   }
   return outcomes;
 }

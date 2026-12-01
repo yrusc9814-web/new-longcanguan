@@ -401,6 +401,36 @@ async function clearPlanSlot(
 export interface ApplyRowChangesOptions {
   /** 已判定被阻塞的排餐（槽位被本地待推排餐占据）：本批对应行与子行一律跳过。 */
   readonly blockedPlans?: ReadonlySet<string>;
+  /** 已判定要跳过的记录（来源计划待推/唯一索引争用）：本批对应行与子行一律跳过。 */
+  readonly skippedRecords?: ReadonlySet<string>;
+}
+
+export interface ApplyRowChangesResult {
+  /** 本轮因槽位被占而跳过的排餐 id（过滤前）。 */
+  readonly blockedPlans: ReadonlySet<string>;
+  /** 本轮因来源争用而跳过的记录 id（过滤前）。 */
+  readonly skippedRecords: ReadonlySet<string>;
+  /** 其中本地主表确实不存在、需要把引用列暂置 NULL 的排餐 id。 */
+  readonly missingPlans: ReadonlySet<string>;
+  /** 其中本地主表确实不存在、需要把引用列暂置 NULL 的记录 id。 */
+  readonly missingRecords: ReadonlySet<string>;
+}
+
+/** 目标主键在本地业务表中确实不存在的子集；已存在的行由 SQLite 外键天然约束。 */
+export async function missingRowIds(
+  tx: WriteTransaction,
+  table: 'MealPlan' | 'MealRecord',
+  ids: ReadonlySet<string>,
+): Promise<Set<string>> {
+  const missing = new Set(ids);
+  if (missing.size === 0) return missing;
+  const values = [...missing];
+  const rows = await tx.query<{ id: unknown }>(
+    `SELECT "id" FROM "${table}" WHERE "id" IN (${values.map(() => '?').join(', ')})`,
+    values,
+  );
+  for (const row of rows) missing.delete(String(row.id));
+  return missing;
 }
 
 /**
@@ -408,8 +438,8 @@ export interface ApplyRowChangesOptions {
  *
  * - `row === null`：物理删除；软删由服务端下发完整行表达，绝不在此推断。
  * - 其余：先对齐本地同自然键旧行（主键可能不同），再按主键原地更新，保留外键引用。
- * - 被阻塞槽位上的排餐与其子行跳过；引用阻塞排餐的 `MealRecord`/`InventoryLog`
- *   关联列本轮暂置 NULL，下一次拉取再回放完整关联。返回本轮全部被阻塞的排餐 id。
+ * - 被阻塞/跳过的排餐与记录整行跳过，子行同进退；只有引用**本地确实缺失**的主键时，
+ *   才把可空关联列本轮暂置 NULL，已存在的外键目标绝不误置空。
  *
  * 注意：事务内的一切查询必须走 `tx`；`DatabaseClient.query` 会排队等待同一把写锁，
  * 在事务回调里调用会自我死锁。
@@ -419,13 +449,18 @@ export async function applyRowChanges(
   cache: ColumnCache,
   changes: readonly SyncRowChange[],
   options: ApplyRowChangesOptions = {},
-): Promise<ReadonlySet<string>> {
+): Promise<ApplyRowChangesResult> {
   const blockedPlans = new Set(options.blockedPlans ?? []);
-  if (changes.length === 0) return blockedPlans;
+  const skippedRecords = new Set(options.skippedRecords ?? []);
+  if (changes.length === 0) {
+    return { blockedPlans, skippedRecords, missingPlans: new Set(), missingRecords: new Set() };
+  }
   await tx.exec('PRAGMA defer_foreign_keys = ON');
   // 先合并本批次自身命中的阻塞槽位与待推来源计划占用的记录，父/子同进退。
   for (const id of await collectBlockedPlans(tx, changes)) blockedPlans.add(id);
-  const skippedRecords = await prepareSourcePlanRecords(tx, changes);
+  for (const id of await prepareSourcePlanRecords(tx, changes)) skippedRecords.add(id);
+  const missingPlans = await missingRowIds(tx, 'MealPlan', blockedPlans);
+  const missingRecords = await missingRowIds(tx, 'MealRecord', skippedRecords);
   for (const change of changes) {
     const table = String(change.table);
     if (!SET_TABLES.has(table)) continue;
@@ -456,7 +491,7 @@ export async function applyRowChanges(
       await tx.run(`DELETE FROM "${table}" WHERE "id" = ?`, [normalizeValue(change.id)]);
       continue;
     }
-    const row = detachBlockedPlanReference(change.row, table, blockedPlans);
+    const row = detachMissingReferences(change.row, table, missingPlans, missingRecords);
     const id = normalizeValue(change.id);
     if (table === 'Tag') await alignTagNaturalKey(tx, row, id);
     else await clearNaturalKeyConflicts(tx, table, row, id);
@@ -479,30 +514,39 @@ export async function applyRowChanges(
       entries.map(([, value]) => normalizeValue(value)),
     );
   }
-  return blockedPlans;
+  return { blockedPlans, skippedRecords, missingPlans, missingRecords };
 }
 
 /**
- * 引用被阻塞排餐的关联列本轮暂置 NULL：该计划尚未上云，权威行不能把新行指过去，
- * 否则会留下悬空或错误归属。游标不前进，下一次 pull 会重新回放完整关联。
+ * 引用本地缺失排餐/记录的关联列本轮暂置 NULL：目标行本轮不落库，若不下抄会悬空；
+ * 目标主键已存在时保持原值，避免把 `epoch >= 2` 基线或已同步行的既有外键误置空。
  */
-function detachBlockedPlanReference(
+function detachMissingReferences(
   row: Record<string, unknown>,
   table: string,
-  blockedPlans: ReadonlySet<string>,
+  missingPlans: ReadonlySet<string>,
+  missingRecords: ReadonlySet<string>,
 ): Record<string, unknown> {
-  if (blockedPlans.size === 0) return row;
-  const columns =
+  if (missingPlans.size === 0 && missingRecords.size === 0) return row;
+  const columns: readonly (readonly [string, ReadonlySet<string>])[] =
     table === 'MealRecord'
-      ? (['sourceMealPlanId', 'relatedPlanId'] as const)
+      ? [
+          ['sourceMealPlanId', missingPlans],
+          ['relatedPlanId', missingPlans],
+        ]
       : table === 'InventoryLog'
-        ? (['relatedPlanId'] as const)
-        : null;
-  if (!columns) return row;
+        ? [
+            ['relatedPlanId', missingPlans],
+            ['relatedRecordId', missingRecords],
+          ]
+        : table === 'UploadAsset'
+          ? [['mealRecordId', missingRecords]]
+          : [];
+  if (columns.length === 0) return row;
   let next: Record<string, unknown> | null = null;
-  for (const column of columns) {
+  for (const [column, missing] of columns) {
     const value = row[column];
-    if (typeof value !== 'string' || !blockedPlans.has(value)) continue;
+    if (typeof value !== 'string' || !missing.has(value)) continue;
     next ??= { ...row };
     next[column] = null;
   }

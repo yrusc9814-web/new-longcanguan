@@ -31,6 +31,7 @@ import {
   clearBinding,
   isLedgerEmpty,
   outboxCount,
+  pendingOutbox,
   readBinding,
   readSyncState,
   writeBinding,
@@ -49,8 +50,13 @@ import {
   type SyncHttpContext,
 } from './http.js';
 import { createImageSyncQueue, type ImageAssetRef, type ImageSyncQueue } from './images.js';
-import { alignConflictedEntities, pullUntilIdle, type ConvergeOutcome } from './pull.js';
-import { pushOutbox, type PushConflict } from './push.js';
+import {
+  alignConflictedEntities,
+  pullUntilIdle,
+  replayDeferredAuthoritative,
+  type ConvergeOutcome,
+} from './pull.js';
+import { pushOutbox, type AuthoritativeEntityRows, type PushConflict } from './push.js';
 import { restoreOwnerCloudBackup } from './restore.js';
 import type { BackupConsumers } from '../modules/backup/service.js';
 import {
@@ -161,6 +167,8 @@ export class SyncEngine {
   private connectionId: string | null = null;
   private deviceIdCache: string | null = null;
   private listenerCleanup: (() => void)[] = [];
+  /** 因待推排餐/争用记录暂缓的权威单元；下一轮推送收敛后原地重放，绝不回拨游标。 */
+  private deferredAuthoritative = new Map<string, AuthoritativeEntityRows>();
   /** 图片落盘桥：增量检查与队列共用同一实现。 */
   private readonly files: UploadsFilesBridge;
 
@@ -367,6 +375,7 @@ export class SyncEngine {
     await this.running;
     // 旧家庭的待下载/待重试图片不得泄漏到之后的会话。
     this.clearImageQueue();
+    this.deferredAuthoritative.clear();
     await clearBinding(database, () => this.options.now?.() ?? new Date());
     await database.withWriteTransaction(async (tx) => {
       await tx.run(`DELETE FROM "${SYNC_INIT_TABLE}"`);
@@ -384,6 +393,7 @@ export class SyncEngine {
       await this.running;
       // 旧家庭的积压图片与重试定时器随重启一并丢弃，避免污染恢复后的会话。
       this.clearImageQueue();
+      this.deferredAuthoritative.clear();
       if (await readInitialUpload(database)) {
         throw new SyncHttpError(409, 'INITIAL_UPLOAD_PENDING', '请先完成首次账本上传');
       }
@@ -488,13 +498,29 @@ export class SyncEngine {
     }
 
     if (!this.stopped) await this.ensureSocket();
+    const deferred = this.deferredAuthoritative;
+    const mergeDeferred = (
+      units: readonly AuthoritativeEntityRows[],
+      applied: readonly string[],
+    ): void => {
+      for (const key of applied) deferred.delete(key);
+      for (const unit of units) deferred.set(`${unit.entity}\u0000${unit.entityId}`, unit);
+    };
     for (;;) {
       const pushed = await this.pushBatch(database, context.epoch);
+      mergeDeferred(pushed.deferredAuthoritative, pushed.appliedAuthoritative);
       if (!pushed.conflicts.length) {
         if (pushed.unresolved) throw new SyncNetworkError('云端尚未确认部分操作');
+        // `pushOutbox` 单次最多发若干批；仍未清空时继续推送，确保待推排餐在
+        // 重放暂缓权威单元前全部收敛（单轮多批冲突、超过批次上限都覆盖）。
+        if ((await pendingOutbox(database, context.epoch, 1)).length > 0) continue;
         break;
       }
       await this.convergeConflicts(database, context.epoch, pushed.conflicts, pushed.outcomes);
+    }
+    if (deferred.size > 0) {
+      const replay = await replayDeferredAuthoritative(database, [...deferred.values()]);
+      mergeDeferred(replay.deferred, replay.applied);
     }
     await pullUntilIdle(
       {
@@ -622,6 +648,7 @@ export class SyncEngine {
     try {
       // 先丢弃旧代际的待下载/待重试任务，再登记新快照里的图片。
       this.clearImageQueue();
+      this.deferredAuthoritative.clear();
       const latestSafetyBackup = await this.backupBeforeEpochSwitch(epoch, serverEpoch);
       const result = await downloadSnapshot({
         database,
@@ -724,6 +751,7 @@ export class SyncEngine {
     // 撤权由同步过程中的请求触发，不能等待 this.running（会造成自等待）；
     // 代际自增后，在途批次不再处理后续任务也不回填。
     this.clearImageQueue();
+    this.deferredAuthoritative.clear();
     this.phase = 'revoked';
     this.lastError = 'MEMBER_REVOKED';
     await wipe;

@@ -66,17 +66,22 @@ async function openMemoryDatabase(): Promise<DatabaseHandle> {
   return handle;
 }
 
-/** 包装文件桥：统计 statFile 调用路径，用于断言已落盘图片不再被逐个探测。 */
+/** 包装文件桥：统计 statFile/writeFile 调用路径，用于断言已落盘图片不再被探测、旧代际字节不落盘。 */
 function countingFiles(inner: ReturnType<typeof createMemoryUploadsFiles>) {
   const statCalls: string[] = [];
+  const writeCalls: string[] = [];
   const files = {
     ...inner,
     async statFile(options: { path: string }) {
       statCalls.push(options.path);
       return inner.statFile(options);
     },
+    async writeFile(options: { path: string; data: Uint8Array }) {
+      writeCalls.push(options.path);
+      return inner.writeFile(options);
+    },
   };
-  return { files, statCalls };
+  return { files, statCalls, writeCalls };
 }
 
 async function insertUploadAsset(
@@ -261,6 +266,64 @@ describe('图片下载退避', () => {
     await queue.drain();
     expect(uploads).toBe(1);
     expect(queue.pending).toBe(0);
+  });
+
+  it('下载请求在途时 clear()，响应返回后旧代际字节不落盘', async () => {
+    const inner = createMemoryUploadsFiles();
+    const { files, writeCalls } = countingFiles(inner);
+    const inflight = new Uint8Array([1, 2, 3, 4]);
+    const later = new Uint8Array([5, 6, 7]);
+    const inflightSha = await sha256Hex(inflight);
+    const laterSha = await sha256Hex(later);
+    let releaseInflight: (() => void) | null = null;
+
+    const queue = createImageSyncQueue({
+      http: client(async (url) => {
+        const sha = new URL(url).pathname.split('/').pop() ?? '';
+        if (sha === inflightSha) {
+          await new Promise<void>((resolve) => {
+            releaseInflight = resolve;
+          });
+          return new Response(inflight);
+        }
+        return new Response(later);
+      }),
+      files,
+    });
+
+    queue.enqueueDownload({
+      sha256: inflightSha,
+      storagePath: 'inflight.webp',
+      thumbnailPath: null,
+    });
+    const running = queue.drain();
+    await waitFor(() => releaseInflight !== null, '下载请求进入在途');
+
+    queue.clear();
+    expect(queue.pending).toBe(0);
+    expect(queue.nextRetryDelay()).toBeNull();
+
+    releaseInflight!();
+    await running;
+
+    // 旧代际的在途字节绝不落盘。
+    expect(writeCalls).toEqual([]);
+    expect(await inner.readFile({ path: 'inflight.webp' })).toEqual({ data: null });
+    expect(queue.pending).toBe(0);
+    expect(queue.nextRetryDelay()).toBeNull();
+
+    // clear 之后新入队的任务照常下载写盘，证明代际/在途状态没有卡死。
+    queue.enqueueDownload({
+      sha256: laterSha,
+      storagePath: 'after-clear.webp',
+      thumbnailPath: null,
+    });
+    const resumed = await queue.drain();
+    expect(resumed).toMatchObject({ downloaded: 1, failed: 0 });
+    expect(writeCalls).toEqual(['after-clear.webp']);
+    expect((await inner.readFile({ path: 'after-clear.webp' })).data).toEqual(later);
+    expect(queue.pending).toBe(0);
+    expect(queue.nextRetryDelay()).toBeNull();
   });
 });
 
