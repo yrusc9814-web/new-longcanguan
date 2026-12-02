@@ -851,10 +851,8 @@ export class SyncEngine {
       cloudOrigin: binding?.cloudOrigin ?? null,
       pendingInitialUpload: staged !== null,
       pendingImageUploads:
-        this.inFlightImageUploads +
-        this.images.pending +
-        (queuedAssets?.c ?? 0) +
-        (staged?.assets.length ?? 0),
+        Math.max(this.inFlightImageUploads, (queuedAssets?.c ?? 0) + (staged?.assets.length ?? 0)) +
+        this.images.pendingUploads,
       lastErrorCode: this.lastErrorCode,
     };
   }

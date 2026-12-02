@@ -65,7 +65,12 @@ describe('离线资产迁移完整性', () => {
       const text = read(file);
       const urls = [...text.matchAll(/https?:\/\/[^\s"'`)<>]+/g)]
         .map((match) => match[0])
-        .filter((url) => !url.startsWith('http://www.w3.org/'));
+        .filter(
+          (url) =>
+            !url.startsWith('http://www.w3.org/') &&
+            // 表单占位符不是网络资源，仅用于提示用户填写 https Worker 地址。
+            url !== 'https://your-worker.workers.dev',
+        );
       expect(urls, file).toEqual([]);
     }
   });

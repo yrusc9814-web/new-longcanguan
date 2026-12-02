@@ -119,6 +119,13 @@ export class ImageSyncQueue {
     return this.tasks.size;
   }
 
+  /** 仅上传方向的任务数（主图/缩略图各计一份），不含下载与退避任务。 */
+  get pendingUploads(): number {
+    let count = 0;
+    for (const task of this.tasks.values()) if (task.direction === 'upload') count += 1;
+    return count;
+  }
+
   /**
    * 清空全部待处理/待重试任务并作废在途的一轮 drain（换家庭、回滚备份、撤权时使用）。
    *

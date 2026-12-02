@@ -3,7 +3,14 @@ import { resolve } from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 
+import { openDatabase } from '../src/db/database.js';
+import { registerDomainRoutes } from '../src/local-api/domains.js';
+import { createLocalApiRouter } from '../src/local-api/router.js';
+import { createSettingsService } from '../src/modules/settings/service.js';
+import { createMemoryAppSecurity } from '../src/native/app-security.js';
+import { createPinSession } from '../src/native/pin-session.js';
 import { ADAPTER_PATH } from './local-api-adapter-harness.js';
+import { createNodeSqliteDriver } from './helpers/node-sqlite-driver.js';
 import { createMiniDocument, mount, MiniElement, type MiniDocument } from './helpers/mini-dom.js';
 
 /**
@@ -73,6 +80,7 @@ interface Adapter {
     expiresAt: string;
     ownerNickname?: string;
   }): string;
+  applyHouseholdDefaultNickname(defaultName?: string): void;
   renderMemberList(
     container: MiniElement,
     members: Member[],
@@ -187,6 +195,9 @@ function createHost(): Host {
 
 function mountAll(documentStub: MiniDocument): void {
   const layout: Array<[string, string]> = [
+    ['page-home', 'section'],
+    ['page-plans', 'section'],
+    ['page-settings', 'section'],
     ['householdSyncCard', 'div'],
     ['householdSyncSubtitle', 'p'],
     ['householdSyncBadge', 'span'],
@@ -374,6 +385,21 @@ async function flush(): Promise<void> {
   for (let index = 0; index < 8; index += 1) await Promise.resolve();
 }
 
+function apiJson(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify({ success: status >= 200 && status < 300, data }), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function dispatchWindow(harness: Harness, type: string, detail: unknown): void {
+  const dispatch = harness.window.dispatchEvent as (event: {
+    type: string;
+    detail: unknown;
+  }) => boolean;
+  dispatch({ type, detail });
+}
+
 function allNodes(root: MiniElement): MiniElement[] {
   return [root, ...root.children.flatMap((child) => allNodes(child))];
 }
@@ -535,13 +561,118 @@ describe('绑定、邀请与成员管理', () => {
     harness.adapter.setBindMode('join');
     expect(isHidden(harness, 'householdBootstrapSecretField')).toBe(true);
     harness.get('householdBootstrapSecret').value = '';
-    harness.get('householdInviteCode').value = 'INVITE';
-    harness.get('householdJoinNickname').value = '小李';
+    const html = readFileSync(resolve(import.meta.dirname, '..', 'index.html'), 'utf8');
+    const inviteMax = Number(/id="householdInviteCode"[^>]*maxlength="(\d+)"/.exec(html)?.[1]);
+    const joinNicknameMax = Number(
+      /id="householdJoinNickname"[^>]*maxlength="(\d+)"/.exec(html)?.[1],
+    );
+    expect(inviteMax).toBe(2048);
+    expect(joinNicknameMax).toBe(128);
+    const invite = 'A'.repeat(43);
+    const inviteInput = harness.get('householdInviteCode');
+    inviteInput.maxLength = inviteMax;
+    inviteInput.typeText(invite);
+    expect(inviteInput.value).toHaveLength(43);
+    const joinNickname = harness.get('householdJoinNickname');
+    joinNickname.maxLength = joinNicknameMax;
+    joinNickname.typeText('小李');
     await harness.adapter.submitHouseholdBind();
     expect(harness.host.join).toHaveBeenCalledWith(
-      { inviteCode: 'INVITE', nickname: '小李' },
+      { inviteCode: invite, nickname: '小李' },
       { origin: ORIGIN },
     );
+  });
+
+  it('默认昵称只预填未手改的空输入，换机找回昵称输入保持可见', async () => {
+    const harness = loadAdapter(createMiniDocument());
+    harness.window.DafanHouseholdSync = harness.host;
+    harness.status.bound = false;
+    harness.adapter.wireHouseholdSettings();
+    await harness.adapter.refreshHousehold();
+
+    harness.adapter.applyHouseholdDefaultNickname('默认馆主');
+    const owner = harness.get('householdOwnerNickname');
+    const join = harness.get('householdJoinNickname');
+    expect(owner.value).toBe('默认馆主');
+    expect(join.value).toBe('默认馆主');
+
+    owner.maxLength = 128;
+    owner.typeText('自定义馆主');
+    owner.typeText('');
+    harness.adapter.applyHouseholdDefaultNickname('默认馆主');
+    expect(owner.value).toBe('');
+
+    harness.adapter.setOwnerMode('recover');
+    expect(isHidden(harness, 'householdOwnerFields')).toBe(false);
+    expect(isHidden(harness, 'householdOwnerCreateFields')).toBe(true);
+    expect(isHidden(harness, 'householdOwnerRecoverFields')).toBe(false);
+    expect(owner.classList.contains('hidden')).toBe(false);
+  });
+
+  it('loadSettings 完成后预填默认昵称；挂起或抛错时同步事件监听已就绪', async () => {
+    const html = readFileSync(resolve(import.meta.dirname, '..', 'index.html'), 'utf8');
+    const ownerMax = Number(/id="householdOwnerNickname"[^>]*maxlength="(\d+)"/.exec(html)?.[1]);
+    const joinMax = Number(/id="householdJoinNickname"[^>]*maxlength="(\d+)"/.exec(html)?.[1]);
+    expect(ownerMax).toBe(128);
+    expect(joinMax).toBe(128);
+
+    const loaded = loadAdapter(createMiniDocument());
+    loaded.window.DafanHouseholdSync = loaded.host;
+    loaded.get('householdOwnerNickname').maxLength = ownerMax;
+    loaded.get('householdJoinNickname').maxLength = joinMax;
+    loaded.fetchMock.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/v1/settings')) {
+        return apiJson({ userNickname: '默认馆主', pinEnabled: false });
+      }
+      if (url.includes('/api/v1/diners')) return apiJson([]);
+      return apiJson({});
+    });
+    const settingsAdapter = loaded.window.DafanSettingsAdapter as {
+      wireSettings(): Promise<void>;
+    };
+    await settingsAdapter.wireSettings();
+    expect(loaded.get('householdOwnerNickname').value).toBe('默认馆主');
+    expect(loaded.get('householdJoinNickname').value).toBe('默认馆主');
+
+    for (const mode of ['pending', 'throw'] as const) {
+      const harness = loadAdapter(createMiniDocument());
+      harness.window.DafanHouseholdSync = harness.host;
+      harness.fetchMock.mockImplementation((input) => {
+        const url = String(input);
+        if (url.includes('/api/v1/settings')) {
+          if (mode === 'pending') return new Promise<Response>(() => undefined);
+          return Promise.resolve(
+            new Response(JSON.stringify({ success: false, error: { code: 'INTERNAL_ERROR' } }), {
+              status: 500,
+              headers: { 'content-type': 'application/json' },
+            }),
+          );
+        }
+        if (url.includes('/api/v1/diners')) return Promise.resolve(apiJson([]));
+        return Promise.resolve(apiJson({}));
+      });
+      const adapter = harness.window.DafanSettingsAdapter as {
+        wireSettings(): Promise<void>;
+      };
+      void adapter.wireSettings();
+      dispatchWindow(harness, 'dafan:sync:state', {
+        ...createStatus(),
+        phase: 'ok',
+        pendingOperations: 2,
+      });
+      expect(text('householdSyncBadge', harness)).toBe('离线待同步 2 项');
+      dispatchWindow(harness, 'dafan:sync:plan-slot-conflict', {
+        planId: 'p1',
+        winner: { id: 'p1', planDate: '2026-12-02', mealType: 'LUNCH', title: '胜出菜' },
+        claimedPlan: { title: '本机菜' },
+      });
+      expect(isHidden(harness, 'householdConflictBar')).toBe(false);
+      expect(harness.toast).toHaveBeenCalledWith(
+        '检测到排餐冲突，请选择改选其他餐次或确认替换',
+        'warning',
+      );
+    }
   });
 
   it('非法地址不调用宿主，REQUIRES_LOCAL_BACKUP_CONFIRMATION 先留底再覆盖', async () => {
@@ -650,6 +781,18 @@ describe('绑定、邀请与成员管理', () => {
     expect(harness.clipboardWrite).toHaveBeenCalledWith(share);
   });
 
+  it('同步元数据展示当前代际与自动留底名称', async () => {
+    const harness = loadAdapter(createMiniDocument());
+    harness.window.DafanHouseholdSync = harness.host;
+    harness.status.epoch = 3;
+    harness.status.latestSafetyBackup = 'dafan-epoch-2-to-3.zip';
+    harness.adapter.wireHouseholdSettings();
+    await harness.adapter.refreshHousehold();
+    const meta = text('householdSyncMeta', harness);
+    expect(meta).toContain('代际 v3');
+    expect(meta).toContain('已自动留底：dafan-epoch-2-to-3.zip');
+  });
+
   it('普通成员隐藏馆主能力与全库恢复，主动退家不触发被踢提示', async () => {
     const harness = loadAdapter(createMiniDocument());
     harness.window.DafanHouseholdSync = harness.host;
@@ -703,7 +846,18 @@ describe('冲突与被踢提示', () => {
       title: '对方计划',
       subtext: null,
       icon: '🍱',
-      items: [],
+      items: [
+        {
+          itemType: 'STORE',
+          mealRole: null,
+          recipeId: null,
+          storeId: 's1',
+          customName: null,
+          sortOrder: 0,
+          recipe: null,
+          store: { id: 's1', name: '云端胜出店' },
+        },
+      ],
       diners: [],
     };
     harness.window.BentoService = {
@@ -757,9 +911,15 @@ describe('冲突与被踢提示', () => {
       },
     };
 
+    const emit = vi.fn();
+    harness.window.BentoBus = { emit };
     harness.adapter.handlePlanConflict(detail);
     expect(isHidden(harness, 'householdConflictBar')).toBe(false);
     expect(text('householdConflictText', harness)).toContain('<img src=x onerror=alert(1)>');
+    expect(harness.toast).toHaveBeenCalledWith(
+      '检测到排餐冲突，请选择改选其他餐次或确认替换',
+      'warning',
+    );
     expect(
       harness.adapter.deriveSyncBadge(harness.status, harness.adapter.getConflictState()).text,
     ).toBe('存在未处理冲突');
@@ -801,10 +961,214 @@ describe('冲突与被踢提示', () => {
       dinerIds: ['d1'],
     });
     expect(harness.host.pushNow).toHaveBeenCalled();
+    expect(emit).toHaveBeenCalledWith('dashboard:dirty');
     expect(isHidden(harness, 'householdConflictBar')).toBe(true);
     expect(
       harness.adapter.deriveSyncBadge(harness.status, harness.adapter.getConflictState()).text,
     ).toBe('已同步');
+  });
+
+  it('本机 RECIPE 覆盖云端 STORE 时真实 PUT /api/v1/plans/:id 返回 200 且字段不污染', async () => {
+    const now = () => new Date('2026-12-02T04:00:00.000Z');
+    const database = await openDatabase({
+      driver: createNodeSqliteDriver({ path: ':memory:' }),
+      now,
+    });
+    const security = createMemoryAppSecurity(() => now().getTime());
+    const pinSession = createPinSession(security, () => now().getTime());
+    const settings = createSettingsService(async () => database, pinSession, now);
+    await settings.initialize();
+    const router = createLocalApiRouter({
+      now,
+      isPinTokenValid: pinSession.isValid,
+      async readGateState() {
+        const state = await security.getGateState();
+        return { pinRequired: state.pinRequired, pendingWipe: state.lockedPendingWipe };
+      },
+    });
+    registerDomainRoutes(router, async () => database, settings);
+    try {
+      const stamp = now().toISOString();
+      await database.withWriteTransaction(async (tx) => {
+        await tx.run(
+          `INSERT INTO "Recipe" ("id","name","version","createdAt","updatedAt") VALUES ('r1','本机红烧肉',1,?,?)`,
+          [stamp, stamp],
+        );
+        await tx.run(
+          `INSERT INTO "Store" ("id","name","version","createdAt","updatedAt") VALUES ('s1','云端胜出店',1,?,?)`,
+          [stamp, stamp],
+        );
+      });
+      const created = await router.handle(
+        new Request('https://localhost/api/v1/plans', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            planDate: '2026-12-02',
+            mealType: 'LUNCH',
+            dinerCount: 1,
+            status: 'PLANNED',
+            notes: null,
+            time: '12:30',
+            title: null,
+            subtext: null,
+            icon: null,
+            items: [
+              {
+                itemType: 'STORE',
+                mealRole: null,
+                recipeId: null,
+                storeId: 's1',
+                customName: null,
+                sortOrder: 0,
+              },
+            ],
+            dinerIds: [],
+          }),
+        }),
+      );
+      expect(created.status).toBe(201);
+      const winner = (await created.json()).data as Record<string, unknown> & {
+        id: string;
+        version: number;
+      };
+
+      const harness = loadAdapter(createMiniDocument());
+      harness.window.DafanHouseholdSync = harness.host;
+      harness.window.BentoService = {
+        plans: {
+          reload: vi.fn(async () => undefined),
+          getById: vi.fn(() => winner),
+        },
+      };
+      let putStatus = 0;
+      harness.fetchMock.mockImplementation(async (input, init) => {
+        const href = new URL(String(input), 'https://localhost').href;
+        const response = await router.handle(
+          new Request(href, {
+            method: init?.method ?? 'GET',
+            headers: init?.headers,
+            body: init?.body,
+          }),
+        );
+        if (init?.method === 'PUT' && href.includes(`/api/v1/plans/${winner.id}`)) {
+          putStatus = response.status;
+        }
+        return response;
+      });
+      harness.adapter.wireHouseholdSettings();
+      await harness.adapter.refreshHousehold();
+
+      harness.adapter.handlePlanConflict({
+        planId: winner.id,
+        winner: {
+          id: winner.id,
+          version: winner.version,
+          planDate: '2026-12-02',
+          mealType: 'LUNCH',
+          title: null,
+          subtext: null,
+        },
+        claimedPlan: {
+          planDate: '2026-12-02',
+          mealType: 'LUNCH',
+          title: '本机红烧肉',
+          dinerCount: 1,
+          status: 'PLANNED',
+          notes: null,
+          time: '12:30',
+          subtext: null,
+          icon: null,
+          items: [
+            {
+              itemType: 'RECIPE',
+              mealRole: null,
+              recipeId: 'r1',
+              storeId: null,
+              customName: null,
+              sortOrder: 0,
+              recipe: { id: 'r1', name: '本机红烧肉' },
+              store: null,
+            },
+          ],
+          diners: [],
+        },
+      });
+      harness.get('householdConflictReplace').click();
+      for (let attempt = 0; attempt < 100 && putStatus === 0; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(putStatus).toBe(200);
+      expect(harness.toast).toHaveBeenCalledWith('已用本机安排替换云端冲突计划', 'success');
+      const items = await database.query<{
+        itemType: string;
+        recipeId: string | null;
+        storeId: string | null;
+        customName: string | null;
+      }>(
+        `SELECT "itemType","recipeId","storeId","customName" FROM "MealPlanItem" WHERE "mealPlanId" = ?`,
+        [winner.id],
+      );
+      expect(items).toEqual([
+        { itemType: 'RECIPE', recipeId: 'r1', storeId: null, customName: null },
+      ]);
+    } finally {
+      await database.close();
+    }
+  });
+
+  it('winner.title 为空时异步刷新真实胜出菜名，绝不回退本机菜名', async () => {
+    const harness = loadAdapter(createMiniDocument());
+    harness.window.DafanHouseholdSync = harness.host;
+    const winnerPlan = {
+      id: 'winner-1',
+      version: 4,
+      date: '2026-12-02',
+      slot: '午餐',
+      title: null,
+      targetType: 'recipe',
+      targetId: 'r9',
+      items: [
+        {
+          itemType: 'RECIPE',
+          recipeId: 'r9',
+          storeId: null,
+          customName: null,
+          sortOrder: 0,
+          recipe: { id: 'r9', name: '胜出红烧肉' },
+          store: null,
+        },
+      ],
+      diners: [],
+    };
+    const reload = vi.fn(async () => undefined);
+    harness.window.BentoService = {
+      plans: { reload, getById: vi.fn(() => winnerPlan) },
+    };
+    harness.adapter.wireHouseholdSettings();
+    await harness.adapter.refreshHousehold();
+
+    harness.adapter.handlePlanConflict({
+      planId: 'winner-1',
+      winner: {
+        id: 'winner-1',
+        version: 4,
+        planDate: '2026-12-02',
+        mealType: 'LUNCH',
+        title: null,
+        subtext: null,
+      },
+      claimedPlan: {
+        title: '本机红绕肉',
+        planDate: '2026-12-02',
+        mealType: 'LUNCH',
+      },
+    });
+    expect(text('householdConflictText', harness)).not.toContain('本机红绕肉');
+    expect(text('householdConflictText', harness)).toContain('其他餐品');
+    await flush();
+    expect(reload).toHaveBeenCalled();
+    expect(text('householdConflictText', harness)).toContain('胜出红烧肉');
   });
 
   it('食材超扣刷新库存、自动打开详情，关闭详情后才解除阻塞', async () => {
@@ -886,9 +1250,21 @@ describe('静态安全与契约', () => {
     expect(html).toContain('html[data-theme="dark"] .household-badge-ok');
     expect(html).toContain('html[data-theme="dark"] .household-conflict-bar');
     expect(html).toContain('html[data-theme="dark"] #modalHouseholdOverwrite .modal-dialog');
+    expect(html).toContain('maxlength="2048"');
+    expect(html).toMatch(/id="householdOwnerNickname"[^>]*maxlength="128"/);
+    expect(html).toMatch(/id="householdJoinNickname"[^>]*maxlength="128"/);
+    expect(html).toContain('placeholder="https://your-worker.workers.dev"');
+    const settingsStart = html.indexOf('id="page-settings"');
+    const sectionStart = html.lastIndexOf('<section', settingsStart);
+    const barIndex = html.indexOf('id="householdConflictBar"');
+    expect(barIndex).toBeGreaterThanOrEqual(0);
+    expect(barIndex).toBeLessThan(sectionStart);
+    expect(html).toContain('household-conflict-global');
     const external = [...html.matchAll(/https?:\/\/[^\s"'`)<>]+/g)]
       .map((match) => match[0])
-      .filter((url) => !url.startsWith('http://www.w3.org/'));
+      .filter(
+        (url) => !url.startsWith('http://www.w3.org/') && url !== 'https://your-worker.workers.dev',
+      );
     expect(external).toEqual([]);
   });
 

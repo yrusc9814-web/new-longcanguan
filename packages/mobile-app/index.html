@@ -2224,6 +2224,20 @@
   #householdConflictBar.hidden {
     display: none !important;
   }
+  .household-conflict-global {
+    position: fixed;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(760px, calc(100vw - 24px));
+    z-index: 250;
+    box-shadow: 0 10px 30px rgba(120, 80, 40, 0.18);
+  }
+  @media (max-width: 640px) {
+    .household-conflict-global {
+      top: 64px;
+    }
+  }
   .household-conflict-close {
     width: 22px;
     height: 22px;
@@ -2342,6 +2356,9 @@
     border-color: rgba(251, 191, 36, 0.45);
     color: #FDE68A;
   }
+  html[data-theme="dark"] .household-conflict-global {
+    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.55);
+  }
   html[data-theme="dark"] .household-conflict-close {
     background: #332B25;
     border-color: #6B5B4C;
@@ -2443,6 +2460,17 @@
         <span>搭饭小馆</span>
       </div>
       <button class="w-8 h-8 rounded-full border border-[#F0E8DC] bg-white text-xs font-bold text-stone-600 flex items-center justify-center hover:bg-[#FFECE8]" onclick="switchPage('settings')">⚙</button>
+    </div>
+
+    <!-- 全局排餐/库存冲突提示条：跨页面可见，不随 view-panel 显隐 -->
+    <div id="householdConflictBar" class="household-conflict-bar household-conflict-global hidden" role="alert">
+      <span class="text-sm leading-none shrink-0" aria-hidden="true">⚠️</span>
+      <p id="householdConflictText" class="text-[11px] font-bold m-0 min-w-0 break-words flex-1"></p>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button id="householdConflictReselect" type="button" class="pill-btn py-1 px-2 text-[11px]">改选其他餐次</button>
+        <button id="householdConflictReplace" type="button" class="pill-btn py-1 px-2 text-[11px]">确认替换</button>
+        <button id="householdConflictClose" type="button" class="household-conflict-close" aria-label="关闭冲突提示">✕</button>
+      </div>
     </div>
 
     <!-- 📱 移动端全量 12 栏目抽屉菜单 (紧凑半屏布局，消除过大留白，约占屏幕一半) -->
@@ -3574,20 +3602,9 @@
               <button id="householdSyncNow" type="button" class="pill-btn py-1 px-2.5 text-xs hidden">🔄 立即同步</button>
             </div>
           </div>
-          <p id="householdSyncMeta" class="text-[11px] text-stone-400 m-0 hidden"></p>
+          <p id="householdSyncMeta" class="text-[11px] text-stone-400 m-0 hidden break-words"></p>
           <p id="householdUnavailable" class="text-[11px] text-stone-500 font-bold m-0 hidden" role="status">家庭云服务暂不可用</p>
           <p id="householdActionError" class="text-[11px] text-red-500 font-bold m-0 min-h-4 hidden" aria-live="polite"></p>
-
-          <!-- 冲突提示条（默认隐藏） -->
-          <div id="householdConflictBar" class="household-conflict-bar hidden" role="alert">
-            <span class="text-sm leading-none shrink-0" aria-hidden="true">⚠️</span>
-            <p id="householdConflictText" class="text-[11px] font-bold m-0 min-w-0 break-words flex-1"></p>
-            <div class="flex items-center gap-1.5 shrink-0">
-              <button id="householdConflictReselect" type="button" class="pill-btn py-1 px-2 text-[11px]">改选其他餐次</button>
-              <button id="householdConflictReplace" type="button" class="pill-btn py-1 px-2 text-[11px]">确认替换</button>
-              <button id="householdConflictClose" type="button" class="household-conflict-close" aria-label="关闭冲突提示">✕</button>
-            </div>
-          </div>
 
           <!-- 未绑定态（默认展示） -->
           <div id="householdUnbound" class="flex flex-col gap-3">
@@ -3607,18 +3624,19 @@
             <form id="householdBindForm" class="flex flex-col gap-3 text-xs" novalidate>
               <div>
                 <label class="block text-xs font-black text-stone-700 mb-1" for="householdOriginInput">Worker 地址</label>
-                <input id="householdOriginInput" type="url" placeholder="your-worker.example.workers.dev" autocomplete="off" spellcheck="false" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
+                <input id="householdOriginInput" type="url" placeholder="https://your-worker.workers.dev" autocomplete="off" spellcheck="false" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
               </div>
               <div id="householdBootstrapSecretField">
                 <label class="block text-xs font-black text-stone-700 mb-1" for="householdBootstrapSecret">Bootstrap Secret</label>
                 <input id="householdBootstrapSecret" type="password" autocomplete="new-password" placeholder="用于保护家庭云的初始密钥" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
               </div>
               <div id="householdOwnerFields" class="flex flex-col gap-3">
+                <div>
+                  <label class="block text-xs font-black text-stone-700 mb-1" for="householdOwnerNickname">馆主昵称</label>
+                  <input id="householdOwnerNickname" type="text" maxlength="128" placeholder="例如：掌勺的老王" autocomplete="nickname" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
+                  <p class="text-[11px] text-stone-400 m-0 mt-1">首次创建必填；换机找回可留空沿用原馆主昵称。</p>
+                </div>
                 <div id="householdOwnerCreateFields" class="flex flex-col gap-3">
-                  <div>
-                    <label class="block text-xs font-black text-stone-700 mb-1" for="householdOwnerNickname">馆主昵称</label>
-                    <input id="householdOwnerNickname" type="text" maxlength="24" placeholder="例如：掌勺的老王" autocomplete="nickname" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
-                  </div>
                   <p class="text-[11px] text-stone-400 m-0">首次创建将以本机账本为准，上传为家庭云的初始数据。</p>
                 </div>
                 <div id="householdOwnerRecoverFields" class="hidden flex flex-col gap-3">
@@ -3628,11 +3646,11 @@
               <div id="householdJoinFields" class="hidden flex flex-col gap-3">
                 <div>
                   <label class="block text-xs font-black text-stone-700 mb-1" for="householdInviteCode">邀请码</label>
-                  <input id="householdInviteCode" type="text" maxlength="32" placeholder="向馆主索取邀请码" autocomplete="off" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-black tracking-widest text-center focus:outline-none focus:border-[#FF6B57]" />
+                  <input id="householdInviteCode" type="text" maxlength="2048" placeholder="向馆主索取邀请码" autocomplete="off" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-black tracking-widest text-center focus:outline-none focus:border-[#FF6B57]" />
                 </div>
                 <div>
                   <label class="block text-xs font-black text-stone-700 mb-1" for="householdJoinNickname">加入昵称</label>
-                  <input id="householdJoinNickname" type="text" maxlength="24" placeholder="例如：帮厨的小李" autocomplete="nickname" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
+                  <input id="householdJoinNickname" type="text" maxlength="128" placeholder="例如：帮厨的小李" autocomplete="nickname" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
                 </div>
               </div>
               <p id="householdBindError" class="text-[11px] text-red-500 font-bold m-0 min-h-4" aria-live="polite"></p>

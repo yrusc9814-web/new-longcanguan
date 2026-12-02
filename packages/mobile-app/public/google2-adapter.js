@@ -3344,6 +3344,7 @@
   async function loadSettings() {
     const settings = await ApiClient.get('/settings');
     userNickname = settings?.userNickname || null;
+    applyHouseholdDefaultNickname(userNickname);
     applyPinSettingsState(settings);
     return settings;
   }
@@ -3990,7 +3991,11 @@
   const settingsRowButton = (title) => settingsRow(title)?.querySelector('button') || null;
   async function wireSettings() {
     wireTabooSettings();
-    await Promise.all([loadSettings(), loadActiveDiners().catch(fail)]);
+    // 家庭云事件监听必须先于任何可能阻塞/失败的设置读取，避免 PIN 锁屏或
+    // loadSettings 异常期间丢失 dafan:sync:* 事件。
+    wireHouseholdSettings();
+    await Promise.all([loadSettings().catch(fail), loadActiveDiners().catch(fail)]);
+    applyHouseholdDefaultNickname();
     const backupButton = settingsRowButton(SETTINGS_ROW_TITLES.backup);
     if (backupButton && !backupButton.dataset.backupBound) {
       backupButton.dataset.backupBound = 'true';
@@ -4068,7 +4073,8 @@
     removedNoticeConsumed: false,
     inviteShareText: '',
     syncNowBusy: false,
-    modalClosePatched: false
+    modalClosePatched: false,
+    nicknameTouched: { owner: false, join: false }
   };
   function householdHost() {
     const host = window.DafanHouseholdSync;
@@ -4287,6 +4293,20 @@
     setHouseholdText('householdBindError', '');
     applyHouseholdModeVisibility();
   }
+  function applyHouseholdDefaultNickname(defaultName = userNickname) {
+    const name = String(defaultName || '').trim();
+    if (!name) return;
+    const targets = [
+      ['owner', 'householdOwnerNickname'],
+      ['join', 'householdJoinNickname']
+    ];
+    for (const [key, id] of targets) {
+      if (householdState.nicknameTouched[key]) continue;
+      const input = householdEl(id);
+      if (!input || String(input.value || '').trim()) continue;
+      input.value = name;
+    }
+  }
   function renderHouseholdIdentity(me) {
     setHouseholdText('householdIdentityRole', me?.role === 'OWNER' ? '馆主' : '成员');
     setHouseholdText('householdIdentityNickname', me?.nickname || '');
@@ -4297,6 +4317,8 @@
     if (!meta) return;
     const parts = [];
     if (status?.cloudOrigin) parts.push('云端：' + status.cloudOrigin);
+    if (Number(status?.epoch) > 0) parts.push('代际 v' + Number(status.epoch));
+    if (status?.latestSafetyBackup) parts.push('已自动留底：' + status.latestSafetyBackup);
     if (status?.lastSyncedAt) {
       const date = new Date(status.lastSyncedAt);
       if (!Number.isNaN(date.getTime())) {
@@ -4538,28 +4560,89 @@
     setHouseholdText('householdConflictText', conflict.text);
     bar.classList.remove('hidden');
   }
-  function planConflictText(detail) {
+  function resolveWinnerPlanName(plan) {
+    if (!plan) return '';
+    const item = Array.isArray(plan.items) ? plan.items[0] : null;
+    const itemName = item?.recipe?.name || item?.store?.name || item?.customName;
+    if (itemName) return String(itemName);
+    const targetName =
+      plan.targetType === 'recipe'
+        ? window.BentoService?.recipes?.getById?.(plan.targetId)?.name
+        : plan.targetType === 'store'
+          ? window.BentoService?.stores?.getById?.(plan.targetId)?.name
+          : '';
+    return String(targetName || plan.title || plan.subtext || '');
+  }
+  function findWinnerPlan(detail, winnerId) {
+    const plans = window.BentoService?.plans;
+    const direct = winnerId != null ? plans?.getById?.(String(winnerId)) : null;
+    if (direct) return direct;
+    const list = Array.isArray(plans?.data) ? plans.data : [];
+    const byId = list.find((plan) => String(plan?.id) === String(winnerId));
+    if (byId) return byId;
+    const winner = detail?.winner || {};
+    const date = winner.planDate || winner.date;
+    const slot = winner.slot || MEAL_TYPE_LABELS[winner.mealType];
+    return (
+      list.find(
+        (plan) =>
+          plan?.date === date &&
+          (!slot || plan?.slot === slot)
+      ) || null
+    );
+  }
+  function planConflictText(detail, winnerPlan) {
     const winner = detail?.winner || {};
     const claimed = detail?.claimedPlan || {};
-    const date = winner.planDate || winner.date || claimed.planDate || claimed.date || '未知日期';
+    const plan = winnerPlan || {};
+    const date =
+      plan.date ||
+      plan.planDate ||
+      winner.planDate ||
+      winner.date ||
+      claimed.planDate ||
+      claimed.date ||
+      '未知日期';
     const slot =
+      plan.slot ||
       winner.slot ||
       MEAL_TYPE_LABELS[winner.mealType] ||
       claimed.slot ||
       MEAL_TYPE_LABELS[claimed.mealType] ||
       '未知餐次';
-    const title = winner.title || winner.subtext || claimed.title || claimed.customName || '未知菜品';
+    // 对方真实菜名只来自云端胜出计划/本地落库后的关联菜谱或店铺；
+    // 绝不回退本地 claimed.title / claimed.customName，避免张冠李戴。
+    const title =
+      resolveWinnerPlanName(winnerPlan) ||
+      winner.title ||
+      winner.subtext ||
+      '其他餐品';
     return '对方已在 ' + date + ' ' + slot + ' 安排了「' + title + '」';
+  }
+  async function refreshPlanConflictWinner(conflict) {
+    try {
+      await window.BentoService?.plans?.reload?.();
+    } catch {
+      return;
+    }
+    if (householdState.planConflict !== conflict) return;
+    const winnerPlan = findWinnerPlan(conflict.detail, conflict.winnerId);
+    if (!winnerPlan) return;
+    conflict.text = planConflictText(conflict.detail, winnerPlan);
+    showHouseholdConflictBar(conflict);
   }
   function handlePlanConflict(detail) {
     const winner = detail?.winner || {};
-    householdState.planConflict = {
+    const conflict = {
       detail,
       winnerId: winner.id ?? detail?.planId ?? null,
       text: planConflictText(detail)
     };
-    showHouseholdConflictBar(householdState.planConflict);
+    householdState.planConflict = conflict;
+    showHouseholdConflictBar(conflict);
     renderSyncBadge();
+    toast('检测到排餐冲突，请选择改选其他餐次或确认替换', 'warning');
+    void refreshPlanConflictWinner(conflict);
   }
   async function resolvePlanConflictReselect() {
     const conflict = householdState.planConflict;
@@ -4598,18 +4681,43 @@
     const claimedItems = Array.isArray(claimedPlan.items) && claimedPlan.items.length
       ? claimedPlan.items
       : Array.isArray(winner.items) ? winner.items : [];
-    const winnerItems = Array.isArray(winner.items) ? winner.items : [];
-    const items = claimedItems.map((item, index) => {
-      const fallback = winnerItems[index] || {};
-      return {
-        itemType: item?.itemType ?? fallback.itemType ?? 'CUSTOM',
-        mealRole: item?.mealRole ?? fallback.mealRole ?? null,
-        recipeId: item?.recipeId ?? fallback.recipeId ?? null,
-        storeId: item?.storeId ?? fallback.storeId ?? null,
-        customName: item?.customName ?? fallback.customName ?? null,
-        sortOrder: Number.isInteger(item?.sortOrder) ? item.sortOrder : index
-      };
-    });
+    const items = claimedItems
+      .map((item, index) => {
+        const itemType = item?.itemType;
+        const sortOrder = Number.isInteger(item?.sortOrder) ? item.sortOrder : index;
+        if (itemType === 'RECIPE') {
+          return {
+            itemType,
+            mealRole: item?.mealRole ?? null,
+            recipeId: item?.recipeId ?? item?.recipe?.id ?? null,
+            storeId: null,
+            customName: null,
+            sortOrder
+          };
+        }
+        if (itemType === 'STORE') {
+          return {
+            itemType,
+            mealRole: item?.mealRole ?? null,
+            recipeId: null,
+            storeId: item?.storeId ?? item?.store?.id ?? null,
+            customName: null,
+            sortOrder
+          };
+        }
+        if (itemType === 'CUSTOM') {
+          return {
+            itemType,
+            mealRole: item?.mealRole ?? null,
+            recipeId: null,
+            storeId: null,
+            customName: item?.customName ?? item?.name ?? null,
+            sortOrder
+          };
+        }
+        return null;
+      })
+      .filter(Boolean);
     const body = {
       version: winnerVersion,
       planDate: claimedPlan.planDate ?? winner.date ?? winner.planDate,
@@ -4637,6 +4745,7 @@
     householdState.planConflict = null;
     showHouseholdConflictBar(null);
     renderSyncBadge();
+    window.BentoBus?.emit?.('dashboard:dirty');
     toast('已用本机安排替换云端冲突计划', 'success');
     void householdHost()?.pushNow?.();
     try {
@@ -4800,6 +4909,17 @@
     householdEl('householdModeJoin')?.addEventListener('click', () => setBindMode('join'));
     householdEl('householdOwnerModeCreate')?.addEventListener('click', () => setOwnerMode('create'));
     householdEl('householdOwnerModeRecover')?.addEventListener('click', () => setOwnerMode('recover'));
+    [
+      ['owner', 'householdOwnerNickname'],
+      ['join', 'householdJoinNickname']
+    ].forEach(([key, id]) => {
+      const input = householdEl(id);
+      if (!input || input.dataset.householdNicknameBound === 'true') return;
+      input.dataset.householdNicknameBound = 'true';
+      input.addEventListener('input', () => {
+        householdState.nicknameTouched[key] = true;
+      });
+    });
     householdEl('householdSyncNow')?.addEventListener('click', () => {
       const syncHost = householdHost();
       const button = householdEl('householdSyncNow');
@@ -6505,6 +6625,7 @@
     deriveSyncBadge,
     formatMemberJoinedAt,
     buildInviteShareText,
+    applyHouseholdDefaultNickname,
     renderMemberList,
     renderPlanConflict: (container, detail) => {
       if (container) container.textContent = planConflictText(detail);

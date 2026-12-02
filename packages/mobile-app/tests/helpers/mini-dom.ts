@@ -64,6 +64,7 @@ export class MiniElement {
   className = '';
   value = '';
   type = '';
+  maxLength = -1;
   disabled = false;
   onclick: ((event: MiniEvent) => void) | null = null;
   private text = '';
@@ -147,6 +148,13 @@ export class MiniElement {
   click(): void {
     if (this.disabled) return;
     this.dispatch('click');
+  }
+
+  /** 模拟用户输入：按 maxLength 截断后派发 input 事件。 */
+  typeText(value: string): void {
+    const text = String(value);
+    this.value = this.maxLength > 0 ? text.slice(0, this.maxLength) : text;
+    this.dispatch('input');
   }
 
   setAttribute(name: string, value: string): void {

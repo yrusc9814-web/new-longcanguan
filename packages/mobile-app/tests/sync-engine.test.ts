@@ -482,6 +482,25 @@ describe('图片静默队列', () => {
       'PUT /api/sync/images/' + sha + '?variant=thumb',
     ]);
   });
+
+  it('pendingUploads 只统计上传任务，不含下载', async () => {
+    const files = createMemoryUploadsFiles();
+    const client = http(async () => new Response(null, { status: 204 }));
+    const queue = createImageSyncQueue({ http: client, files });
+    queue.enqueueUpload({
+      sha256: 'a'.repeat(64),
+      storagePath: 'main-a.webp',
+      thumbnailPath: 'thumb-a.webp',
+    });
+    expect(queue.pendingUploads).toBe(2);
+    queue.enqueueDownload({
+      sha256: 'b'.repeat(64),
+      storagePath: 'remote-b.webp',
+      thumbnailPath: null,
+    });
+    expect(queue.pendingUploads).toBe(2);
+    expect(queue.pending).toBe(3);
+  });
 });
 
 function noopTimers() {
@@ -543,6 +562,97 @@ async function boundEngine(
   });
   return { engine, security, events, stored };
 }
+
+async function waitFor(check: () => boolean, label: string): Promise<void> {
+  for (let attempt = 0; attempt < 400; attempt += 1) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error(`等待超时：${label}`);
+}
+
+describe('engine：pendingImageUploads 精确计数', () => {
+  it('只有下载任务时 pendingImageUploads 为 0', async () => {
+    const database = await db();
+    const { engine } = await boundEngine(database, async () => json(200, {}));
+    try {
+      engine.images.enqueueDownload({
+        sha256: 'f'.repeat(64),
+        storagePath: 'missing-download.webp',
+        thumbnailPath: null,
+      });
+      expect(engine.images.pending).toBe(1);
+      expect(await engine.status()).toMatchObject({ pendingImageUploads: 0 });
+    } finally {
+      await database.close();
+    }
+  });
+
+  it('单张 UploadAsset 上传在途时精确为 1，完成后归零', async () => {
+    const database = await db();
+    const files = createMemoryUploadsFiles();
+    const bytes = new Uint8Array([7, 1, 4]);
+    const sha256 = await sha256Hex(bytes);
+    await files.writeFile({ path: 'pending.webp', data: bytes });
+    await database.withWriteTransaction(async (tx) => {
+      await tx.run(
+        `INSERT INTO "UploadAsset"
+          ("id","filename","storagePath","thumbnailPath","mimeType","sizeBytes","sha256","updatedAt")
+         VALUES ('asset-pending','pending.webp','pending.webp',NULL,'image/webp',3,?,?)`,
+        [sha256, NOW.toISOString()],
+      );
+      await tx.enqueue({
+        opId: 'asset-pending-op',
+        entity: 'UploadAsset',
+        entityId: 'asset-pending',
+        kind: 'upsert',
+        baseVersion: null,
+        payload: { id: 'asset-pending', sha256, storagePath: 'pending.webp' },
+      });
+    });
+
+    const requests: string[] = [];
+    let releasePut: (() => void) | null = null;
+    const putGate = new Promise<void>((resolve) => {
+      releasePut = resolve;
+    });
+    const { engine } = await boundEngine(
+      database,
+      async (url, init) => {
+        const path = new URL(url).pathname;
+        requests.push(`${init?.method} ${path}`);
+        if (path.startsWith('/api/sync/images/')) {
+          if (init?.method !== 'PUT') throw new Error('unexpected image request');
+          await putGate;
+          return new Response(null, { status: 204 });
+        }
+        if (path === '/api/sync/push') {
+          return json(200, { acceptedOperationIds: ['asset-pending-op'], rejected: [] });
+        }
+        if (path === '/api/sync/pull') {
+          return json(200, { epoch: EPOCH, entries: [], nextSeq: 0, hasMore: false });
+        }
+        throw new Error(`unexpected request: ${path}`);
+      },
+      { files },
+    );
+
+    try {
+      const running = engine.syncOnce();
+      await waitFor(
+        () => requests.some((entry) => entry === `PUT /api/sync/images/${sha256}`),
+        '图片 PUT 发起',
+      );
+      expect(await engine.status()).toMatchObject({ pendingImageUploads: 1 });
+
+      releasePut!();
+      await running;
+      expect(await engine.status()).toMatchObject({ phase: 'ok', pendingImageUploads: 0 });
+    } finally {
+      await database.close();
+    }
+  });
+});
 
 describe('engine：绑定与代际切换', () => {
   it('本地非空加入家庭必须先确认，且不写绑定', async () => {
