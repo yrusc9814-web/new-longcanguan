@@ -30,7 +30,8 @@ export interface RevocationIdentity {
 export interface WipeOutcome {
   readonly status: 'wiped';
   readonly report: LocalDataPurgeReport;
-  readonly notice: MemberRemovedNotice;
+  /** 已写入原生的被移出提示；`writeNotice: false`（主动退家）时不产生提示，为 null。 */
+  readonly notice: MemberRemovedNotice | null;
   /** 清退后门禁已解锁并重建空库，可直接恢复单机读写。 */
   readonly unlocked: true;
 }
@@ -137,12 +138,20 @@ export function isTrustedMemberRevocation(
   return context.requestGeneration === context.bindingGeneration;
 }
 
+export interface WipeOptions {
+  /**
+   * 是否写入原生一次性被移出提示，默认 `true`。
+   * 普通成员主动退家传 `false`：不读也不写提示，绝不制造“已被馆主移出”的假象。
+   */
+  readonly writeNotice?: boolean;
+}
+
 export interface MemberRevocationWipe {
   /**
    * 在线清退：上锁 → 清令牌 → 停同步 → 关库 → 双遍擦除 → 清 WebView → 写原生提示 → 解锁并重建空库。
    * 擦除或 WebView 清理失败时保持锁定并抛出，由调用方重试或冷启动补完。
    */
-  wipe(identity?: RevocationIdentity): Promise<WipeOutcome>;
+  wipe(identity?: RevocationIdentity, options?: WipeOptions): Promise<WipeOutcome>;
   /**
    * 启动/首次探测补完：仅当 `lockedPendingWipe === true` 时重跑整套清退并解锁。
    * 已有原生提示时保留其 `householdId`/`memberId`，绝不用空身份覆盖。
@@ -155,17 +164,25 @@ export function createMemberRevocationWipe(deps: WipeDependencies): MemberRevoca
   const now = deps.now ?? (() => new Date());
   let inFlight: Promise<WipeOutcome> | undefined;
 
-  async function execute(identity: RevocationIdentity | undefined): Promise<WipeOutcome> {
+  async function execute(
+    identity: RevocationIdentity | undefined,
+    options: WipeOptions = {},
+  ): Promise<WipeOutcome> {
+    const writeNotice = options.writeNotice ?? true;
     // ① 持久化原生门禁并清 Keystore 令牌。二者都在任何删除之前，失败也不会有数据被删。
     await deps.applyGateState({ lockedPendingWipe: true, pinUnlocked: false });
     await deps.clearMemberToken();
     // ② 身份先落原生私有目录（不在擦除范围内）：清退中途被强杀后，冷启动补完仍能读出真实
     //    `householdId`/`memberId`。本次没带身份时沿用已持久化的那份，绝不用空值覆盖。
-    const persisted = await deps.readNotice();
-    const notice = noticeFor(identity, now);
-    const identityKnown = identity?.householdId != null || identity?.memberId != null;
-    const written = identityKnown || !persisted ? notice : persisted;
-    await deps.writeNotice(written);
+    //    主动退家（writeNotice=false）完全跳过读写提示，也不写 notice:write。
+    let written: MemberRemovedNotice | null = null;
+    if (writeNotice) {
+      const persisted = await deps.readNotice();
+      const notice = noticeFor(identity, now);
+      const identityKnown = identity?.householdId != null || identity?.memberId != null;
+      written = identityKnown || !persisted ? notice : persisted;
+      await deps.writeNotice(written);
+    }
     // ③ 停用同步器/WS，再关闭 SQLite（close 排队在写锁之后，等在途事务结束）。
     await deps.stopBackground();
     await deps.closeDatabase();
@@ -184,8 +201,8 @@ export function createMemberRevocationWipe(deps: WipeDependencies): MemberRevoca
     return { status: 'wiped', report: second, notice: written, unlocked: true };
   }
 
-  function run(identity?: RevocationIdentity): Promise<WipeOutcome> {
-    inFlight ??= execute(identity).finally(() => {
+  function run(identity?: RevocationIdentity, options?: WipeOptions): Promise<WipeOutcome> {
+    inFlight ??= execute(identity, options).finally(() => {
       inFlight = undefined;
     });
     return inFlight;
@@ -195,8 +212,8 @@ export function createMemberRevocationWipe(deps: WipeDependencies): MemberRevoca
     get isWiping() {
       return inFlight !== undefined;
     },
-    wipe(identity) {
-      return run(identity);
+    wipe(identity, options) {
+      return run(identity, options);
     },
     async recoverAtStartup() {
       const state = await deps.readGateState();

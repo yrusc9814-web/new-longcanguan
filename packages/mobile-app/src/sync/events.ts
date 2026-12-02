@@ -26,6 +26,14 @@ export interface SyncStatusSnapshot {
   readonly lastError: string | null;
   readonly lastSyncedAt: string | null;
   readonly latestSafetyBackup: string | null;
+  /** 当前绑定云端源（未绑定为 null）。 */
+  readonly cloudOrigin: string | null;
+  /** 本机存在未完成的首次账本上传（`sync_init_pages` 有暂存）。 */
+  readonly pendingInitialUpload: boolean;
+  /** 本地待传/在途图片数：在途上传 + 图片队列 + 待推 UploadAsset + 待初始上传资产。 */
+  readonly pendingImageUploads: number;
+  /** 最近一次错误的稳定错误码（成功路径清空）。 */
+  readonly lastErrorCode: string | null;
 }
 
 export type SyncEventName =

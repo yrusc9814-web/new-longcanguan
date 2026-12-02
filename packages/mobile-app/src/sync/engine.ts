@@ -13,7 +13,7 @@ import type {
 } from '@dafan/shared/sync';
 
 import type { DatabaseClient, WriteTransaction } from '../db/database.js';
-import { SYNC_INIT_TABLE } from '../db/schema.js';
+import { SYNC_INIT_TABLE, SYNC_OUTBOX_TABLE } from '../db/schema.js';
 import type { AppSecurityBridge } from '../native/app-security.js';
 import { uploadFiles, type UploadsFilesBridge } from '../native/upload-files.js';
 import {
@@ -128,6 +128,21 @@ export interface BindResult {
 
 const DEVICE_ID_KEY = 'dafan:sync:device-id';
 
+/** 稳定错误码映射：普通 `SyncHttpError` 即使 body 是 `MEMBER_REVOKED` 也只能是 `FORBIDDEN`。 */
+export function errorCodeFor(error: unknown): string {
+  if (error instanceof TrustedRevocationError) return 'MEMBER_REVOKED';
+  if (error instanceof RateLimitedError) return 'RATE_LIMITED';
+  if (error instanceof SyncNetworkError) return 'NETWORK_ERROR';
+  if (error instanceof SyncHttpError) {
+    if (error.status === 401) return 'UNAUTHORIZED';
+    if (error.status === 403) return 'FORBIDDEN';
+    if (error.status === 429) return 'RATE_LIMITED';
+    if (error.status >= 500) return 'SERVER_ERROR';
+    return error.code && error.code.length > 0 ? error.code : `HTTP_${error.status}`;
+  }
+  return 'UNKNOWN';
+}
+
 function readStorage(key: string): string | null {
   const storage = (globalThis as { localStorage?: Storage }).localStorage;
   try {
@@ -162,7 +177,10 @@ export class SyncEngine {
   private stopped = true;
   private phase: SyncStatusSnapshot['phase'] = 'idle';
   private lastError: string | null = null;
+  private lastErrorCode: string | null = null;
   private lastSyncedAt: string | null = null;
+  /** 正在上传的图片资产数（主图/缩略图共用一次入队，按资产数计）。 */
+  private inFlightImageUploads = 0;
   private pendingOrigin: string | null = null;
   private connectionId: string | null = null;
   private deviceIdCache: string | null = null;
@@ -318,6 +336,7 @@ export class SyncEngine {
       });
       await this.enqueueLedgerImages(database);
       this.startImageDownloads();
+      this.lastErrorCode = null;
       await this.emitState('ok');
       return { binding: { ...local, epoch: snapshot.epoch }, initialized: false };
     } finally {
@@ -357,6 +376,7 @@ export class SyncEngine {
       });
       await this.enqueueLedgerImages(database);
       this.startImageDownloads();
+      this.lastErrorCode = null;
       await this.emitState('ok');
       return {
         binding: { ...local, epoch: downloaded.epoch },
@@ -382,6 +402,7 @@ export class SyncEngine {
     });
     await this.options.security.clearMemberToken();
     this.lastError = null;
+    this.lastErrorCode = null;
     this.phase = 'idle';
     await this.emitState('idle');
   }
@@ -406,6 +427,7 @@ export class SyncEngine {
         pageSize: this.options.snapshotPageSize,
       });
       this.lastError = null;
+      this.lastErrorCode = null;
       await this.emitState('epoch-reset');
       this.events(EPOCH_RESET_EVENT, {
         epoch: result.epoch,
@@ -533,6 +555,7 @@ export class SyncEngine {
     );
     await this.drainImageDownloads(database);
     this.lastError = null;
+    this.lastErrorCode = null;
     this.lastSyncedAt = (this.options.now?.() ?? new Date()).toISOString();
     await this.emitState('ok');
   }
@@ -659,6 +682,8 @@ export class SyncEngine {
         onApplied: (changes) => this.queueImageDownloads(changes),
       });
       await this.enqueueLedgerImages(database);
+      this.lastError = null;
+      this.lastErrorCode = null;
       this.phase = 'epoch-reset';
       this.events(EPOCH_RESET_EVENT, { epoch: serverEpoch, seq: result.seq, latestSafetyBackup });
       this.startImageDownloads();
@@ -708,12 +733,14 @@ export class SyncEngine {
       this.stop();
       this.phase = 'revoked';
       this.lastError = 'MEMBER_REVOKED';
+      this.lastErrorCode = 'MEMBER_REVOKED';
       await this.emitState('revoked');
       return;
     }
     if (error instanceof RateLimitedError) {
       this.phase = 'error';
       this.lastError = 'RATE_LIMITED';
+      this.lastErrorCode = 'RATE_LIMITED';
       await this.emitState('error');
       this.scheduleRetry(error.retryAfterMs);
       return;
@@ -721,12 +748,14 @@ export class SyncEngine {
     if (error instanceof SyncNetworkError) {
       this.phase = 'offline';
       this.lastError = error.message;
+      this.lastErrorCode = 'NETWORK_ERROR';
       await this.emitState('offline');
       this.scheduleRetry(5_000);
       return;
     }
     this.phase = 'error';
     this.lastError = error instanceof Error ? error.message : String(error);
+    this.lastErrorCode = errorCodeFor(error);
     await this.emitState('error');
     this.log(error);
   }
@@ -754,6 +783,7 @@ export class SyncEngine {
     this.deferredAuthoritative.clear();
     this.phase = 'revoked';
     this.lastError = 'MEMBER_REVOKED';
+    this.lastErrorCode = 'MEMBER_REVOKED';
     await wipe;
     await this.emitState('revoked');
     if (this.options.onRevoked) this.events(SECURITY_WIPED_EVENT, evidence);
@@ -782,6 +812,10 @@ export class SyncEngine {
         latestSafetyBackup: null,
         lastError: this.lastError,
         lastSyncedAt: this.lastSyncedAt,
+        cloudOrigin: null,
+        pendingInitialUpload: false,
+        pendingImageUploads: 0,
+        lastErrorCode: this.lastErrorCode,
       };
     }
     this.events(SYNC_STATE_EVENT, snapshot);
@@ -795,6 +829,13 @@ export class SyncEngine {
     const [backup] = await database.query<{ latestSafetyBackup: string | null }>(
       'SELECT "latestSafetyBackup" FROM "sync_state" WHERE "id" = 1',
     );
+    const staged = await readInitialUpload(database);
+    const [queuedAssets] = await database.query<{ c: number }>(
+      `SELECT COUNT(*) AS c FROM "${SYNC_OUTBOX_TABLE}"
+        WHERE "epoch" = ? AND "state" IN ('pending','inflight')
+          AND "entity" = 'UploadAsset' AND "kind" = 'upsert'`,
+      [state.epoch],
+    );
     return {
       phase: this.phase,
       bound: binding != null,
@@ -807,6 +848,14 @@ export class SyncEngine {
       latestSafetyBackup: backup?.latestSafetyBackup ?? null,
       lastError: this.lastError,
       lastSyncedAt: this.lastSyncedAt,
+      cloudOrigin: binding?.cloudOrigin ?? null,
+      pendingInitialUpload: staged !== null,
+      pendingImageUploads:
+        this.inFlightImageUploads +
+        this.images.pending +
+        (queuedAssets?.c ?? 0) +
+        (staged?.assets.length ?? 0),
+      lastErrorCode: this.lastErrorCode,
     };
   }
 
@@ -859,11 +908,16 @@ export class SyncEngine {
       files: this.options.files ?? uploadFiles,
       epoch,
     });
-    for (const asset of assets) queue.enqueueUpload(asset);
-    while (queue.pending > 0) {
-      const result = await queue.drain();
-      if (result.failed)
-        throw result.error ?? new SyncHttpError(502, 'IMAGE_UPLOAD_FAILED', '图片上传失败');
+    this.inFlightImageUploads += assets.length;
+    try {
+      for (const asset of assets) queue.enqueueUpload(asset);
+      while (queue.pending > 0) {
+        const result = await queue.drain();
+        if (result.failed)
+          throw result.error ?? new SyncHttpError(502, 'IMAGE_UPLOAD_FAILED', '图片上传失败');
+      }
+    } finally {
+      this.inFlightImageUploads = Math.max(0, this.inFlightImageUploads - assets.length);
     }
   }
 

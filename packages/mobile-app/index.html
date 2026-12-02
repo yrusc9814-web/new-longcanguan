@@ -2153,6 +2153,278 @@
       transition: none !important;
     }
   }
+
+  /* ========================================================================= */
+  /* 🏠 家庭云同步与成员管理 (T-008-B) 专用样式：仅命中新增 id / 类            */
+  /* ========================================================================= */
+  .household-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11px;
+    font-weight: 900;
+    padding: 3px 10px;
+    border-radius: 9999px;
+    border: 1.5px solid #DACAB8;
+    background: #F4ECE3;
+    color: #2D2621;
+  }
+  .household-badge-idle {
+    background: #F4ECE3;
+    border-color: #DACAB8;
+    color: #5F574F;
+  }
+  .household-badge-syncing {
+    background: #E0F2FE;
+    border-color: #BAE6FD;
+    color: #0369A1;
+  }
+  .household-badge-ok {
+    background: #EDF7EE;
+    border-color: #D8EEDB;
+    color: #2E7D32;
+  }
+  .household-badge-lag {
+    background: #FFF8E6;
+    border-color: #FDE68A;
+    color: #92400E;
+  }
+  .household-badge-denied {
+    background: #FFF5E8;
+    border-color: #FEDBC5;
+    color: #B26A00;
+  }
+  .household-badge-removed {
+    background: #FFEBE6;
+    border-color: #FEDBC5;
+    color: #B3402F;
+  }
+  .household-badge-conflict {
+    background: #FFF5E8;
+    border-color: #FBBF24;
+    color: #92400E;
+  }
+  .household-badge.hidden,
+  #householdSyncNow.hidden,
+  #householdInviteCopy.hidden {
+    display: none !important;
+  }
+
+  /* 冲突提示条：浅琥珀警示底 */
+  .household-conflict-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 14px;
+    background: #FFF8E6;
+    border: 1.5px solid #FDE68A;
+    color: #92400E;
+  }
+  #householdConflictBar.hidden {
+    display: none !important;
+  }
+  .household-conflict-close {
+    width: 22px;
+    height: 22px;
+    border-radius: 9999px;
+    border: 1px solid #FDE68A;
+    background: #FFFDF5;
+    color: #92400E;
+    font-size: 11px;
+    font-weight: 900;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  /* 邀请分享文本 */
+  .household-invite-share {
+    padding: 8px 10px;
+    border-radius: 12px;
+    background: #FFF8F5;
+    border: 1px dashed #DACAB8;
+  }
+
+  /* 成员行（由 adapter 以 textContent 装配 li/span） */
+  .household-member-list li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: 12px;
+    background: #FAF7F2;
+    border: 1px solid #F0E8DC;
+    font-size: 11px;
+    font-weight: 700;
+    color: #2D2621;
+  }
+
+  /* 退出家庭：红色警示按钮 */
+  .household-leave-btn {
+    border-radius: 9999px;
+    font-weight: 800;
+    background: #FFF0ED;
+    border: 1.5px solid #FEDBC5;
+    color: #B3402F;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .household-leave-btn:hover {
+    background: #FFEBE6;
+  }
+  .household-danger-btn {
+    border-radius: 9999px;
+    font-weight: 800;
+    background: linear-gradient(135deg, #C4442F 0%, #B33A28 100%);
+    border: none;
+    color: #FFFFFF;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 4px 12px rgba(196, 68, 47, 0.25);
+  }
+  .household-danger-btn:hover {
+    background: linear-gradient(135deg, #B33A28 0%, #A83422 100%);
+  }
+
+  /* ------------------------------------------------------------------
+     深色模式：家庭云专用暗色槽板，杜绝白底 / 浅边框穿帮
+     ------------------------------------------------------------------ */
+  html[data-theme="dark"] .household-badge {
+    background: #332B25;
+    border-color: #6B5B4C;
+    color: #E2D9CD;
+  }
+  html[data-theme="dark"] .household-badge-idle {
+    background: #332B25;
+    border-color: #6B5B4C;
+    color: #C4B6A7;
+  }
+  html[data-theme="dark"] .household-badge-syncing {
+    background: rgba(2, 132, 199, 0.2);
+    border-color: rgba(56, 189, 248, 0.45);
+    color: #7DD3FC;
+  }
+  html[data-theme="dark"] .household-badge-ok {
+    background: rgba(46, 125, 50, 0.25);
+    border-color: rgba(76, 175, 80, 0.42);
+    color: #81C784;
+  }
+  html[data-theme="dark"] .household-badge-lag {
+    background: rgba(245, 158, 11, 0.18);
+    border-color: rgba(245, 158, 11, 0.45);
+    color: #FDE68A;
+  }
+  html[data-theme="dark"] .household-badge-denied {
+    background: rgba(249, 115, 22, 0.18);
+    border-color: rgba(249, 115, 22, 0.4);
+    color: #FDBA74;
+  }
+  html[data-theme="dark"] .household-badge-removed {
+    background: rgba(255, 107, 87, 0.18);
+    border-color: rgba(255, 107, 87, 0.4);
+    color: #FFB3A6;
+  }
+  html[data-theme="dark"] .household-badge-conflict {
+    background: rgba(245, 158, 11, 0.22);
+    border-color: rgba(251, 191, 36, 0.5);
+    color: #FDE68A;
+  }
+
+  html[data-theme="dark"] .household-conflict-bar {
+    background: rgba(245, 158, 11, 0.14);
+    border-color: rgba(251, 191, 36, 0.45);
+    color: #FDE68A;
+  }
+  html[data-theme="dark"] .household-conflict-close {
+    background: #332B25;
+    border-color: #6B5B4C;
+    color: #FDE68A;
+  }
+
+  html[data-theme="dark"] .household-invite-share {
+    background: #26211D;
+    border-color: #6B5B4C;
+    color: #C4B6A7;
+  }
+
+  html[data-theme="dark"] .household-member-list li {
+    background: #26211D;
+    border-color: #423930;
+    color: #F2EAE0;
+  }
+
+  html[data-theme="dark"] .household-role-panel,
+  html[data-theme="dark"] #householdUnbound,
+  html[data-theme="dark"] #householdBound,
+  html[data-theme="dark"] #householdOwnerFields,
+  html[data-theme="dark"] #householdOwnerCreateFields,
+  html[data-theme="dark"] #householdOwnerRecoverFields,
+  html[data-theme="dark"] #householdJoinFields,
+  html[data-theme="dark"] #householdMemberPanel {
+    color: #E2D9CD;
+  }
+  html[data-theme="dark"] #householdSyncMeta,
+  html[data-theme="dark"] #householdSyncSubtitle,
+  html[data-theme="dark"] #householdOwnerCreateFields p,
+  html[data-theme="dark"] #householdOwnerRecoverFields p,
+  html[data-theme="dark"] #householdJoinFields p {
+    color: #C4B6A7;
+  }
+  html[data-theme="dark"] #householdBound .text-stone-600,
+  html[data-theme="dark"] #householdBound .text-stone-400 {
+    color: #C4B6A7;
+  }
+  html[data-theme="dark"] #householdBindForm label,
+  html[data-theme="dark"] #householdMemberPanel > span {
+    color: #F2EAE0;
+  }
+
+  html[data-theme="dark"] .household-leave-btn {
+    background: rgba(255, 107, 87, 0.16);
+    border-color: rgba(255, 107, 87, 0.4);
+    color: #FFB3A6;
+  }
+  html[data-theme="dark"] .household-leave-btn:hover {
+    background: rgba(255, 107, 87, 0.26);
+  }
+
+  /* 三个家庭云弹窗：复用 .modal-dialog 暗板，但浅色装饰块需单独压深 */
+  html[data-theme="dark"] #modalHouseholdOverwrite .modal-dialog,
+  html[data-theme="dark"] #modalHouseholdConfirm .modal-dialog,
+  html[data-theme="dark"] #modalHouseholdRemoved .modal-dialog {
+    background-color: #2C2723;
+    border-color: #4A4036;
+    color: #F2EAE0;
+  }
+  html[data-theme="dark"] #modalHouseholdOverwrite h3,
+  html[data-theme="dark"] #modalHouseholdConfirm h3,
+  html[data-theme="dark"] #modalHouseholdRemoved h3 {
+    color: #F2EAE0;
+  }
+  html[data-theme="dark"] #modalHouseholdOverwrite p,
+  html[data-theme="dark"] #modalHouseholdConfirm p,
+  html[data-theme="dark"] #modalHouseholdRemoved p {
+    color: #C4B6A7;
+  }
+  html[data-theme="dark"] #modalHouseholdOverwrite .w-11,
+  html[data-theme="dark"] #modalHouseholdConfirm .w-11,
+  html[data-theme="dark"] #modalHouseholdRemoved .w-12 {
+    background-color: #3A2A25;
+    border-color: #8A5142;
+  }
+  html[data-theme="dark"] #modalHouseholdOverwrite button.w-7,
+  html[data-theme="dark"] #modalHouseholdConfirm button.w-7 {
+    background-color: #332B25;
+    border-color: #6B5B4C;
+    color: #C4B6A7;
+  }
 </style>
 </head>
 <body>
@@ -3282,6 +3554,120 @@
               <button class="text-xs font-bold text-[#FF6B57] hover:underline" >立即备份 →</button>
               <button id="google2RestoreButton" type="button" class="text-xs font-bold text-stone-600 hover:text-[#FF6B57] hover:underline">导入恢复 →</button>
               <input id="google2RestoreFile" type="file" accept=".zip,application/zip" class="hidden" />
+            </div>
+          </div>
+        </div>
+
+        <!-- ==============================================================
+             【家庭云同步与成员管理】(T-008-B)
+             交互全部由 adapter 通过 id / data 属性绑定，本区块无任何脚本。
+             ============================================================== -->
+        <div class="neo-card m-0 mt-4 flex flex-col gap-3" id="householdSyncCard">
+          <!-- 状态行：标题 + 副标题 + 同步徽标 + 立即同步 -->
+          <div class="flex flex-wrap sm:flex-nowrap items-start justify-between gap-3 pb-3 border-b border-stone-100">
+            <div class="min-w-0">
+              <h4 class="text-xs font-black m-0">家庭云同步与成员管理</h4>
+              <p class="text-[11px] text-stone-400 m-0 mt-1" id="householdSyncSubtitle">与家人共享菜谱、库存、计划与购物单</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <span id="householdSyncBadge" class="household-badge household-badge-idle hidden">待同步</span>
+              <button id="householdSyncNow" type="button" class="pill-btn py-1 px-2.5 text-xs hidden">🔄 立即同步</button>
+            </div>
+          </div>
+          <p id="householdSyncMeta" class="text-[11px] text-stone-400 m-0 hidden"></p>
+          <p id="householdUnavailable" class="text-[11px] text-stone-500 font-bold m-0 hidden" role="status">家庭云服务暂不可用</p>
+          <p id="householdActionError" class="text-[11px] text-red-500 font-bold m-0 min-h-4 hidden" aria-live="polite"></p>
+
+          <!-- 冲突提示条（默认隐藏） -->
+          <div id="householdConflictBar" class="household-conflict-bar hidden" role="alert">
+            <span class="text-sm leading-none shrink-0" aria-hidden="true">⚠️</span>
+            <p id="householdConflictText" class="text-[11px] font-bold m-0 min-w-0 break-words flex-1"></p>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button id="householdConflictReselect" type="button" class="pill-btn py-1 px-2 text-[11px]">改选其他餐次</button>
+              <button id="householdConflictReplace" type="button" class="pill-btn py-1 px-2 text-[11px]">确认替换</button>
+              <button id="householdConflictClose" type="button" class="household-conflict-close" aria-label="关闭冲突提示">✕</button>
+            </div>
+          </div>
+
+          <!-- 未绑定态（默认展示） -->
+          <div id="householdUnbound" class="flex flex-col gap-3">
+            <!-- 双模式切换：馆主 / 加入 -->
+            <div id="householdModeGroup" class="flex items-center gap-1.5" role="group" aria-label="家庭云模式切换">
+              <button id="householdModeOwner" type="button" class="pill-btn active py-1 px-3 text-xs" data-household-mode="owner" aria-pressed="true">🏠 我是馆主</button>
+              <button id="householdModeJoin" type="button" class="pill-btn py-1 px-3 text-xs" data-household-mode="join" aria-pressed="false">🔗 凭邀请码加入</button>
+            </div>
+
+            <!-- 馆主模式：二级切换（首次创建 / 换机找回） -->
+            <div id="householdOwnerModeGroup" class="flex items-center gap-1.5" role="group" aria-label="馆主模式选择">
+              <button id="householdOwnerModeCreate" type="button" class="pill-btn active py-1 px-2.5 text-[11px]" data-owner-mode="create" aria-pressed="true">✨ 首次创建</button>
+              <button id="householdOwnerModeRecover" type="button" class="pill-btn py-1 px-2.5 text-[11px]" data-owner-mode="recover" aria-pressed="false">♻️ 换机找回</button>
+            </div>
+
+            <!-- 绑定表单 -->
+            <form id="householdBindForm" class="flex flex-col gap-3 text-xs" novalidate>
+              <div>
+                <label class="block text-xs font-black text-stone-700 mb-1" for="householdOriginInput">Worker 地址</label>
+                <input id="householdOriginInput" type="url" placeholder="your-worker.example.workers.dev" autocomplete="off" spellcheck="false" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
+              </div>
+              <div id="householdBootstrapSecretField">
+                <label class="block text-xs font-black text-stone-700 mb-1" for="householdBootstrapSecret">Bootstrap Secret</label>
+                <input id="householdBootstrapSecret" type="password" autocomplete="new-password" placeholder="用于保护家庭云的初始密钥" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
+              </div>
+              <div id="householdOwnerFields" class="flex flex-col gap-3">
+                <div id="householdOwnerCreateFields" class="flex flex-col gap-3">
+                  <div>
+                    <label class="block text-xs font-black text-stone-700 mb-1" for="householdOwnerNickname">馆主昵称</label>
+                    <input id="householdOwnerNickname" type="text" maxlength="24" placeholder="例如：掌勺的老王" autocomplete="nickname" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
+                  </div>
+                  <p class="text-[11px] text-stone-400 m-0">首次创建将以本机账本为准，上传为家庭云的初始数据。</p>
+                </div>
+                <div id="householdOwnerRecoverFields" class="hidden flex flex-col gap-3">
+                  <p class="text-[11px] text-stone-400 m-0">换机找回需要原家庭云的 Worker 地址与 Bootstrap Secret，绑定后云端数据将恢复到本机。</p>
+                </div>
+              </div>
+              <div id="householdJoinFields" class="hidden flex flex-col gap-3">
+                <div>
+                  <label class="block text-xs font-black text-stone-700 mb-1" for="householdInviteCode">邀请码</label>
+                  <input id="householdInviteCode" type="text" maxlength="32" placeholder="向馆主索取邀请码" autocomplete="off" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-black tracking-widest text-center focus:outline-none focus:border-[#FF6B57]" />
+                </div>
+                <div>
+                  <label class="block text-xs font-black text-stone-700 mb-1" for="householdJoinNickname">加入昵称</label>
+                  <input id="householdJoinNickname" type="text" maxlength="24" placeholder="例如：帮厨的小李" autocomplete="nickname" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
+                </div>
+              </div>
+              <p id="householdBindError" class="text-[11px] text-red-500 font-bold m-0 min-h-4" aria-live="polite"></p>
+              <button id="householdBindSubmit" type="button" class="neo-btn-primary text-xs py-2.5 w-full">创建家庭并上传本机账本</button>
+            </form>
+          </div>
+
+          <!-- 已绑定态（默认隐藏，由 adapter 按角色展开） -->
+          <div id="householdBound" class="hidden flex flex-col gap-3">
+            <!-- 身份行 -->
+            <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-stone-600">
+              <span class="text-stone-400">身份：</span>
+              <span id="householdIdentityRole" class="font-black"></span>
+              <span class="text-stone-400">·</span>
+              <span id="householdIdentityNickname" class="font-bold break-all"></span>
+              <span class="text-stone-400">·</span>
+              <span id="householdIdentityOrigin" class="text-[11px] text-stone-400 break-all min-w-0"></span>
+            </div>
+
+            <!-- 馆主面板 -->
+            <div id="householdOwnerPanel" class="hidden flex flex-col gap-2.5 household-role-panel">
+              <div class="flex flex-wrap items-center gap-2">
+                <button id="householdInviteButton" type="button" class="neo-btn-primary text-xs py-2 px-4">🎟️ 生成邀请码</button>
+                <button id="householdInviteCopy" type="button" class="neo-btn-secondary text-xs py-2 px-4 hidden">📋 复制分享</button>
+              </div>
+              <p id="householdInviteShare" class="household-invite-share text-[11px] text-stone-500 m-0 whitespace-pre-wrap break-words"></p>
+              <div class="flex flex-col gap-1.5">
+                <span class="text-xs font-black text-stone-700">家庭成员</span>
+                <ul id="householdMemberList" class="household-member-list m-0 p-0 list-none flex flex-col gap-1.5"></ul>
+              </div>
+            </div>
+
+            <!-- 普通成员面板 -->
+            <div id="householdMemberPanel" class="hidden flex flex-col gap-2">
+              <button id="householdLeaveButton" type="button" class="household-leave-btn text-xs py-2 px-4 w-full">🚪 退出家庭并清理本机</button>
             </div>
           </div>
         </div>
@@ -4438,6 +4824,59 @@
             <button id="google2PinSettingsSubmit" type="submit" class="neo-btn-primary text-xs py-2 px-5">保存</button>
           </div>
         </form>
+      </div>
+    </div>
+
+    <!-- 【家庭云覆盖确认弹窗】(T-008-B) 由 adapter 用 classList 控制，不进 BentoModal 栈 -->
+    <div id="modalHouseholdOverwrite" class="hidden fixed inset-0 z-[255] flex items-center justify-center p-4 bg-[#2D2621]/45 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="householdOverwriteTitle">
+      <div class="modal-dialog relative w-full max-w-sm bg-[#FCFAF7] border-2 border-[#FEDBC5] rounded-3xl shadow-2xl p-5 z-10">
+        <div class="flex items-start justify-between gap-3 mb-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <span class="w-11 h-11 rounded-2xl bg-[#FFF5E8] border border-[#FEDBC5] flex items-center justify-center text-2xl flex-shrink-0">⚠️</span>
+            <div class="min-w-0">
+              <h3 id="householdOverwriteTitle" class="text-base font-black text-[#2D2621] m-0"></h3>
+            </div>
+          </div>
+          <button id="householdOverwriteClose" type="button" class="w-7 h-7 rounded-full border border-[#F0E8DC] bg-white text-stone-400 flex-shrink-0" aria-label="关闭">✕</button>
+        </div>
+        <p id="householdOverwriteMessage" class="text-xs text-stone-500 font-medium m-0 mb-4 leading-relaxed"></p>
+        <div class="flex flex-col gap-2">
+          <button id="householdOverwriteExport" type="button" class="neo-btn-secondary text-xs py-2.5 w-full">📦 先导出本地留底</button>
+          <button id="householdOverwriteConfirm" type="button" class="household-danger-btn text-xs py-2.5 w-full">已留底，确认覆盖继续</button>
+          <button id="householdOverwriteCancel" type="button" class="neo-btn-secondary text-xs py-2.5 w-full">取消</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 【家庭云通用二次确认弹窗】(T-008-B) -->
+    <div id="modalHouseholdConfirm" class="hidden fixed inset-0 z-[255] flex items-center justify-center p-4 bg-[#2D2621]/45 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="householdConfirmTitle">
+      <div class="modal-dialog relative w-full max-w-sm bg-[#FCFAF7] border-2 border-[#FEDBC5] rounded-3xl shadow-2xl p-5 z-10">
+        <div class="flex items-start justify-between gap-3 mb-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <span class="w-11 h-11 rounded-2xl bg-[#FFF0ED] border border-[#FEDBC5] flex items-center justify-center text-2xl flex-shrink-0">🤔</span>
+            <div class="min-w-0">
+              <h3 id="householdConfirmTitle" class="text-base font-black text-[#2D2621] m-0"></h3>
+            </div>
+          </div>
+          <button id="householdConfirmClose" type="button" class="w-7 h-7 rounded-full border border-[#F0E8DC] bg-white text-stone-400 flex-shrink-0" aria-label="关闭">✕</button>
+        </div>
+        <p id="householdConfirmMessage" class="text-xs text-stone-500 font-medium m-0 mb-4 leading-relaxed"></p>
+        <div class="flex items-center gap-2.5 w-full">
+          <button id="householdConfirmCancel" type="button" class="flex-1 neo-btn-secondary text-xs py-2.5 rounded-xl font-bold">取消</button>
+          <button id="householdConfirmAccept" type="button" class="flex-1 neo-btn-primary text-xs py-2.5">确认</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 【家庭云被移出一次性提示弹窗】(T-008-B) -->
+    <div id="modalHouseholdRemoved" class="hidden fixed inset-0 z-[255] flex items-center justify-center p-4 bg-[#2D2621]/45 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="householdRemovedTitle">
+      <div class="modal-dialog relative w-full max-w-sm bg-[#FCFAF7] border-2 border-[#FEDBC5] rounded-3xl shadow-2xl p-5 z-10 text-center">
+        <div class="w-12 h-12 rounded-2xl bg-[#FFF0ED] border border-[#FEDBC5] flex items-center justify-center text-2xl mb-3 mx-auto">
+          <span aria-hidden="true">👋</span>
+        </div>
+        <h3 id="householdRemovedTitle" class="text-base font-black text-[#2D2621] m-0 mb-1.5">你已被移出家庭</h3>
+        <p id="householdRemovedMessage" class="text-xs text-stone-500 font-medium m-0 mb-4 leading-relaxed">你已被馆主移出家庭空间，本机家庭数据已清理。</p>
+        <button id="householdRemovedClose" type="button" class="neo-btn-primary text-xs py-2.5 px-6 w-full">我知道了</button>
       </div>
     </div>
 

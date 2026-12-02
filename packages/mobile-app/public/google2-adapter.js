@@ -4021,6 +4021,7 @@
       }
     });
     wirePinSettingsDialog();
+    wireHouseholdSettings();
   }
   function wirePinSettingsDialog() {
     const entries = [
@@ -4050,6 +4051,833 @@
       }
     });
     renderPinCooldown();
+  }
+  // ===================================================================
+  // 家庭云同步与成员管理（T-008-C1）
+  // 宿主 `window.DafanHouseholdSync` 可能不存在；所有宿主调用都做存在性守卫。
+  // 本模块只写 textContent / DOM API，绝不使用 innerHTML 动态拼装。
+  // ===================================================================
+  const HOUSEHOLD_BADGE_TONES = ['household-badge-idle', 'household-badge-syncing', 'household-badge-ok', 'household-badge-lag', 'household-badge-denied', 'household-badge-removed', 'household-badge-conflict'];
+  const HOUSEHOLD_RETRYABLE_CODES = new Set(['RATE_LIMITED', 'NETWORK_ERROR', 'SERVER_ERROR']);
+  const householdState = {
+    bindMode: 'owner',
+    ownerMode: 'create',
+    lastStatus: null,
+    planConflict: null,
+    ingredientConflict: null,
+    removedNoticeConsumed: false,
+    inviteShareText: '',
+    syncNowBusy: false,
+    modalClosePatched: false
+  };
+  function householdHost() {
+    const host = window.DafanHouseholdSync;
+    return host && typeof host === 'object' ? host : null;
+  }
+  function householdEl(id) {
+    return document.getElementById(id);
+  }
+  function setHouseholdHidden(id, hidden) {
+    householdEl(id)?.classList.toggle('hidden', !!hidden);
+  }
+  function setHouseholdText(id, value) {
+    const node = householdEl(id);
+    if (node) node.textContent = value == null ? '' : String(value);
+  }
+  function showHouseholdActionError(message) {
+    setHouseholdText('householdActionError', message || '');
+    setHouseholdHidden('householdActionError', !message);
+  }
+  function openHouseholdModal(id) {
+    householdEl(id)?.classList.remove('hidden');
+  }
+  function closeHouseholdModal(id) {
+    householdEl(id)?.classList.add('hidden');
+  }
+  function validateWorkerOrigin(raw) {
+    const text = String(raw ?? '').trim();
+    if (!text) throw new Error('请填写 Worker 地址');
+    let url;
+    try {
+      url = new URL(text);
+    } catch {
+      throw new Error('Worker 地址格式不正确，请输入完整地址');
+    }
+    if (url.protocol !== 'https:') throw new Error('Worker 地址必须使用 https://');
+    if (!url.hostname) throw new Error('Worker 地址缺少主机名');
+    if (url.username || url.password) throw new Error('Worker 地址不能包含用户名或密码');
+    if (url.search || url.hash) throw new Error('Worker 地址不能包含查询参数或锚点');
+    if (url.pathname && url.pathname !== '/') throw new Error('Worker 地址不能包含路径');
+    return url.origin;
+  }
+  function hasPendingConflict(conflict) {
+    if (!conflict) return false;
+    if (conflict === true) return true;
+    if (typeof conflict === 'object' && ('plan' in conflict || 'ingredient' in conflict))
+      return !!(conflict.plan || conflict.ingredient);
+    return true;
+  }
+  /** 徽标推导纯函数：返回 { tone, text }，与 DOM 解耦便于复用。 */
+  function deriveSyncBadge(status, conflict) {
+    if (!status || status.bound !== true)
+      return { tone: 'idle', text: '尚未绑定' };
+    if (status.phase === 'revoked' || status.lastErrorCode === 'MEMBER_REVOKED')
+      return { tone: 'removed', text: '已被移出' };
+    if (status.lastErrorCode === 'FORBIDDEN' || status.lastErrorCode === 'UNAUTHORIZED')
+      return { tone: 'denied', text: '权限不足' };
+    if (
+      HOUSEHOLD_RETRYABLE_CODES.has(status.lastErrorCode) ||
+      status.phase === 'offline'
+    )
+      return { tone: 'lag', text: '网络/配额延迟（保留本地重试）' };
+    if (status.phase === 'syncing')
+      return { tone: 'syncing', text: '同步中' };
+    if (hasPendingConflict(conflict))
+      return { tone: 'conflict', text: '存在未处理冲突' };
+    if (status.pendingInitialUpload)
+      return { tone: 'syncing', text: '等待首次上传' };
+    if (Number(status.pendingOperations) > 0)
+      return { tone: 'lag', text: `离线待同步 ${Number(status.pendingOperations)} 项` };
+    if (Number(status.pendingImageUploads) > 0)
+      return { tone: 'syncing', text: `图片待同步 ${Number(status.pendingImageUploads)} 张` };
+    if (
+      (status.phase === 'ok' || status.phase === 'epoch-reset') &&
+      Number(status.pendingOperations) === 0 &&
+      !status.pendingInitialUpload &&
+      Number(status.pendingImageUploads) === 0 &&
+      !status.lastErrorCode
+    )
+      return { tone: 'ok', text: '已同步' };
+    return { tone: 'idle', text: '尚未同步' };
+  }
+  function renderSyncBadge() {
+    const badge = householdEl('householdSyncBadge');
+    if (!badge) return;
+    const next = deriveSyncBadge(householdState.lastStatus, householdState.planConflict || householdState.ingredientConflict);
+    badge.classList.remove('hidden');
+    HOUSEHOLD_BADGE_TONES.forEach((tone) => badge.classList.remove(tone));
+    badge.classList.add(`household-badge-${next.tone}`);
+    badge.textContent = next.text;
+  }
+  function formatMemberJoinedAt(value) {
+    if (typeof value !== 'string' || !value) return '加入日期未知';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '加入日期未知';
+    try {
+      return `加入于 ${new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'long', day: 'numeric' }).format(date)}`;
+    } catch {
+      return `加入于 ${date.toISOString().slice(0, 10)}`;
+    }
+  }
+  function formatInviteExpiry(value) {
+    if (typeof value !== 'string' || !value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return '';
+    try {
+      return new Intl.DateTimeFormat('zh-CN', {
+        year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit'
+      }).format(date);
+    } catch {
+      return date.toISOString();
+    }
+  }
+  function buildInviteShareText(invite, cloudOrigin) {
+    const input = invite || {};
+    const inviteCode = input.inviteCode || '';
+    if (!inviteCode) return '';
+    const origin = input.origin || cloudOrigin || householdState.lastStatus?.cloudOrigin || '';
+    const expiry = formatInviteExpiry(input.expiresAt);
+    const ownerNickname = input.ownerNickname ? String(input.ownerNickname) : '';
+    return [
+      ownerNickname ? ownerNickname + '邀请你加入「搭饭」家庭' : '邀请你加入「搭饭」家庭',
+      'Worker 地址：' + origin,
+      '邀请码：' + inviteCode,
+      expiry ? '有效期至：' + expiry : ''
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
+  function renderMemberList(container, members, role, handlers) {
+    if (!container) return;
+    container.replaceChildren();
+    const list = Array.isArray(members) ? members : [];
+    if (!list.length) {
+      const empty = document.createElement('li');
+      empty.className = 'text-[11px] text-stone-400';
+      empty.textContent = '暂无其他成员';
+      container.appendChild(empty);
+      return;
+    }
+    list.forEach((member) => {
+      const item = document.createElement('li');
+      item.className = 'flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-stone-600';
+      const name = document.createElement('span');
+      name.className = 'font-bold break-all';
+      name.textContent = member?.nickname || member?.id || '未知成员';
+      const roleTag = document.createElement('span');
+      roleTag.className = 'text-stone-400';
+      roleTag.textContent = member?.role === 'OWNER' ? '馆主' : '成员';
+      const statusTag = document.createElement('span');
+      statusTag.className = 'text-stone-400';
+      statusTag.textContent = member?.status === 'ACTIVE' ? '正常' : '已移出';
+      const joined = document.createElement('span');
+      joined.className = 'text-[11px] text-stone-400';
+      joined.textContent = formatMemberJoinedAt(member?.createdAt);
+      item.appendChild(name);
+      item.appendChild(roleTag);
+      item.appendChild(statusTag);
+      item.appendChild(joined);
+      const canRevoke =
+        role === 'OWNER' &&
+        member?.role !== 'OWNER' &&
+        member?.status === 'ACTIVE' &&
+        typeof handlers?.onRevoke === 'function';
+      if (canRevoke) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'pill-btn py-1 px-2 text-[11px]';
+        button.textContent = '移出家庭';
+        button.addEventListener('click', () => handlers.onRevoke(member));
+        item.appendChild(button);
+      }
+      container.appendChild(item);
+    });
+  }
+  function applyHouseholdModeVisibility() {
+    const isOwnerMode = householdState.bindMode === 'owner';
+    const isCreate = householdState.ownerMode === 'create';
+    ['householdModeOwner', 'householdModeJoin'].forEach((id) => {
+      const button = householdEl(id);
+      if (!button) return;
+      const active = button.dataset.householdMode === householdState.bindMode;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    ['householdOwnerModeCreate', 'householdOwnerModeRecover'].forEach((id) => {
+      const button = householdEl(id);
+      if (!button) return;
+      const active = button.dataset.ownerMode === householdState.ownerMode;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    setHouseholdHidden('householdOwnerModeGroup', !isOwnerMode);
+    setHouseholdHidden('householdOwnerFields', !isOwnerMode);
+    setHouseholdHidden('householdBootstrapSecretField', !isOwnerMode);
+    setHouseholdHidden('householdOwnerCreateFields', !isOwnerMode || !isCreate);
+    setHouseholdHidden('householdOwnerRecoverFields', !isOwnerMode || isCreate);
+    setHouseholdHidden('householdJoinFields', isOwnerMode);
+    const submit = householdEl('householdBindSubmit');
+    if (submit) {
+      submit.textContent = isOwnerMode
+        ? isCreate
+          ? '创建家庭并上传本机账本'
+          : '换机找回家庭云'
+        : '凭邀请码加入家庭云';
+    }
+  }
+  function setBindMode(mode) {
+    if (mode !== 'owner' && mode !== 'join') return;
+    householdState.bindMode = mode;
+    setHouseholdText('householdBindError', '');
+    applyHouseholdModeVisibility();
+  }
+  function setOwnerMode(mode) {
+    if (mode !== 'create' && mode !== 'recover') return;
+    householdState.ownerMode = mode;
+    setHouseholdText('householdBindError', '');
+    applyHouseholdModeVisibility();
+  }
+  function renderHouseholdIdentity(me) {
+    setHouseholdText('householdIdentityRole', me?.role === 'OWNER' ? '馆主' : '成员');
+    setHouseholdText('householdIdentityNickname', me?.nickname || '');
+    setHouseholdText('householdIdentityOrigin', householdState.lastStatus?.cloudOrigin || '');
+  }
+  function renderSyncMeta(status) {
+    const meta = householdEl('householdSyncMeta');
+    if (!meta) return;
+    const parts = [];
+    if (status?.cloudOrigin) parts.push('云端：' + status.cloudOrigin);
+    if (status?.lastSyncedAt) {
+      const date = new Date(status.lastSyncedAt);
+      if (!Number.isNaN(date.getTime())) {
+        const formatted = new Intl.DateTimeFormat('zh-CN', {
+          year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit'
+        }).format(date);
+        parts.push('上次同步：' + formatted);
+      }
+    }
+    meta.textContent = parts.join(' · ');
+    setHouseholdHidden('householdSyncMeta', parts.length === 0);
+  }
+  function householdConfirmDialogNodes() {
+    return {
+      root: householdEl('modalHouseholdConfirm'),
+      title: householdEl('householdConfirmTitle'),
+      message: householdEl('householdConfirmMessage'),
+      accept: householdEl('householdConfirmAccept'),
+      cancel: householdEl('householdConfirmCancel'),
+      close: householdEl('householdConfirmClose')
+    };
+  }
+  function closeHouseholdConfirmDialog() {
+    closeHouseholdModal('modalHouseholdConfirm');
+    const nodes = householdConfirmDialogNodes();
+    if (nodes.accept) nodes.accept.onclick = null;
+  }
+  function openHouseholdConfirmDialog({ title, message, accept }) {
+    const nodes = householdConfirmDialogNodes();
+    if (!nodes.root) return;
+    setHouseholdText('householdConfirmTitle', title || '');
+    setHouseholdText('householdConfirmMessage', message || '');
+    if (nodes.accept) {
+      nodes.accept.onclick = () => {
+        closeHouseholdConfirmDialog();
+        void Promise.resolve()
+          .then(accept)
+          .catch((error) => showHouseholdActionError(describeHouseholdError(error)));
+      };
+    }
+    if (nodes.cancel) nodes.cancel.onclick = () => closeHouseholdConfirmDialog();
+    if (nodes.close) nodes.close.onclick = () => closeHouseholdConfirmDialog();
+    openHouseholdModal('modalHouseholdConfirm');
+  }
+  function householdOverwriteDialogNodes() {
+    return {
+      root: householdEl('modalHouseholdOverwrite'),
+      title: householdEl('householdOverwriteTitle'),
+      message: householdEl('householdOverwriteMessage'),
+      export: householdEl('householdOverwriteExport'),
+      confirm: householdEl('householdOverwriteConfirm'),
+      cancel: householdEl('householdOverwriteCancel'),
+      close: householdEl('householdOverwriteClose')
+    };
+  }
+  let householdOverwriteConfirmAction = null;
+  function closeHouseholdOverwriteDialog() {
+    closeHouseholdModal('modalHouseholdOverwrite');
+    householdOverwriteConfirmAction = null;
+  }
+  function openHouseholdOverwriteDialog({ title, message, confirm, confirmText }) {
+    const nodes = householdOverwriteDialogNodes();
+    if (!nodes.root) return;
+    setHouseholdText('householdOverwriteTitle', title || '');
+    setHouseholdText('householdOverwriteMessage', message || '');
+    setHouseholdText('householdOverwriteConfirm', confirmText || '已留底，确认覆盖继续');
+    householdOverwriteConfirmAction = typeof confirm === 'function' ? confirm : null;
+    openHouseholdModal('modalHouseholdOverwrite');
+  }
+  function describeHouseholdError(error) {
+    const status = Number(error?.status);
+    if (status === 401 || status === 403) return '权限不足';
+    if (status === 429) return '操作过于频繁，请稍后重试';
+    if (error?.code === 'REQUIRES_LOCAL_BACKUP_CONFIRMATION') return '本地已有数据，请先留底';
+    if (error instanceof Error && error.message) return error.message;
+    return '请求失败，请稍后重试';
+  }
+  function householdBindFields() {
+    return {
+      origin: householdEl('householdOriginInput'),
+      secret: householdEl('householdBootstrapSecret'),
+      ownerNickname: householdEl('householdOwnerNickname'),
+      inviteCode: householdEl('householdInviteCode'),
+      joinNickname: householdEl('householdJoinNickname'),
+      submit: householdEl('householdBindSubmit'),
+      error: householdEl('householdBindError')
+    };
+  }
+  async function submitHouseholdBind(pendingOverwrite = false) {
+    const host = householdHost();
+    const fields = householdBindFields();
+    if (!host || !fields.submit || fields.submit.disabled) return false;
+    setHouseholdText('householdBindError', '');
+    let origin;
+    try {
+      origin = validateWorkerOrigin(fields.origin?.value);
+    } catch (error) {
+      setHouseholdText('householdBindError', error instanceof Error ? error.message : 'Worker 地址不正确');
+      return false;
+    }
+    const isOwnerMode = householdState.bindMode === 'owner';
+    const isCreate = householdState.ownerMode === 'create';
+    const secret = String(fields.secret?.value || '').trim();
+    let body;
+    if (isOwnerMode && isCreate) {
+      if (!secret) {
+        setHouseholdText('householdBindError', '请填写 Bootstrap Secret');
+        return false;
+      }
+      const nickname = String(fields.ownerNickname?.value || '').trim();
+      if (!nickname) {
+        setHouseholdText('householdBindError', '请填写馆主昵称');
+        return false;
+      }
+      body = { bootstrapSecret: secret, nickname };
+    } else if (isOwnerMode) {
+      if (!secret) {
+        setHouseholdText('householdBindError', '请填写 Bootstrap Secret');
+        return false;
+      }
+      const nickname = String(fields.ownerNickname?.value || '').trim();
+      body = { bootstrapSecret: secret, ...(nickname ? { nickname } : {}) };
+    } else {
+      const inviteCode = String(fields.inviteCode?.value || '').trim();
+      const nickname = String(fields.joinNickname?.value || '').trim();
+      if (!inviteCode) {
+        setHouseholdText('householdBindError', '请填写邀请码');
+        return false;
+      }
+      if (!nickname) {
+        setHouseholdText('householdBindError', '请填写加入昵称');
+        return false;
+      }
+      body = { inviteCode, nickname };
+    }
+    const options = pendingOverwrite ? { origin, confirmOverwriteLocal: true } : { origin };
+    fields.submit.disabled = true;
+    fields.submit.setAttribute('aria-busy', 'true');
+    try {
+      if (isOwnerMode && isCreate) await host.initOwner(body, options);
+      else if (isOwnerMode) await host.recoverOwner(body, options);
+      else await host.join(body, options);
+      await refreshHousehold();
+      return true;
+    } catch (error) {
+      if (error?.code === 'REQUIRES_LOCAL_BACKUP_CONFIRMATION') {
+        openHouseholdOverwriteDialog({
+          title: '本地已有数据',
+          message: '绑定前需要先留底：请先导出本地备份，确认已留底后才会覆盖本机数据并继续绑定。',
+          confirmText: '已留底，确认覆盖继续',
+          confirm: () => void submitHouseholdBind(true)
+        });
+        return false;
+      }
+      setHouseholdText('householdBindError', describeHouseholdError(error));
+      return false;
+    } finally {
+      fields.submit.disabled = false;
+      fields.submit.removeAttribute('aria-busy');
+    }
+  }
+  async function createInvite() {
+    const host = householdHost();
+    const share = householdEl('householdInviteShare');
+    if (!host || typeof host.createInvite !== 'function') return null;
+    try {
+      const invite = await host.createInvite();
+      householdState.inviteShareText = buildInviteShareText(invite, householdState.lastStatus?.cloudOrigin);
+      if (share) share.textContent = householdState.inviteShareText;
+      setHouseholdHidden('householdInviteCopy', !householdState.inviteShareText);
+      if (householdState.inviteShareText) await copyHouseholdInvite();
+      return invite;
+    } catch (error) {
+      showHouseholdActionError(describeHouseholdError(error));
+      return null;
+    }
+  }
+  async function copyHouseholdInvite() {
+    const text = householdState.inviteShareText;
+    if (!text) return false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        toast('邀请信息已复制', 'success');
+        return true;
+      }
+    } catch {
+      // 继续降级路径
+    }
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = text;
+      textarea.setAttribute('readonly', 'true');
+      textarea.style.position = 'fixed';
+      textarea.style.left = '-9999px';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const ok = document.execCommand('copy');
+      textarea.remove();
+      toast(ok ? '邀请信息已复制' : '复制失败，请手动选择文本复制', ok ? 'success' : 'error');
+      return ok;
+    } catch {
+      toast('复制失败，请手动选择文本复制', 'error');
+      return false;
+    }
+  }
+  function leaveHousehold() {
+    openHouseholdOverwriteDialog({
+      title: '退出家庭并清理本机',
+      message: '退出后将停止家庭云同步，并双遍擦除本机家庭数据。此操作不可恢复，建议先导出本地备份留底。',
+      confirmText: '确认退出并清理',
+      confirm: async () => {
+        const host = householdHost();
+        if (!host || typeof host.leaveAndWipe !== 'function') return;
+        await host.leaveAndWipe();
+        householdState.lastStatus = null;
+        householdState.planConflict = null;
+        householdState.ingredientConflict = null;
+        showHouseholdConflictBar(null);
+        setHouseholdHidden('householdBound', true);
+        setHouseholdHidden('householdUnbound', false);
+        setHouseholdHidden('householdSyncNow', true);
+        setHouseholdHidden('householdSyncMeta', true);
+        setHouseholdHidden('google2RestoreButton', false);
+        setHouseholdText('householdSyncSubtitle', '尚未绑定家庭云');
+        renderSyncBadge();
+        toast('已退出家庭并清理本机数据', 'success');
+      }
+    });
+  }
+  function showHouseholdConflictBar(conflict) {
+    const bar = householdEl('householdConflictBar');
+    if (!bar) return;
+    if (!conflict) {
+      bar.classList.add('hidden');
+      setHouseholdText('householdConflictText', '');
+      return;
+    }
+    setHouseholdText('householdConflictText', conflict.text);
+    bar.classList.remove('hidden');
+  }
+  function planConflictText(detail) {
+    const winner = detail?.winner || {};
+    const claimed = detail?.claimedPlan || {};
+    const date = winner.planDate || winner.date || claimed.planDate || claimed.date || '未知日期';
+    const slot =
+      winner.slot ||
+      MEAL_TYPE_LABELS[winner.mealType] ||
+      claimed.slot ||
+      MEAL_TYPE_LABELS[claimed.mealType] ||
+      '未知餐次';
+    const title = winner.title || winner.subtext || claimed.title || claimed.customName || '未知菜品';
+    return '对方已在 ' + date + ' ' + slot + ' 安排了「' + title + '」';
+  }
+  function handlePlanConflict(detail) {
+    const winner = detail?.winner || {};
+    householdState.planConflict = {
+      detail,
+      winnerId: winner.id ?? detail?.planId ?? null,
+      text: planConflictText(detail)
+    };
+    showHouseholdConflictBar(householdState.planConflict);
+    renderSyncBadge();
+  }
+  async function resolvePlanConflictReselect() {
+    const conflict = householdState.planConflict;
+    if (!conflict) return;
+    const claimedItem = (conflict.detail?.claimedPlan?.items || [])[0];
+    const target = mapPlanItemTarget(claimedItem);
+    householdState.planConflict = null;
+    showHouseholdConflictBar(null);
+    renderSyncBadge();
+    window.BentoModal?.open('planPicker', {
+      targetType: target.targetType,
+      targetId: target.targetId,
+      targetName: target.title,
+      channel: target.channel
+    });
+  }
+  async function resolvePlanConflictReplace() {
+    const conflict = householdState.planConflict;
+    if (!conflict) return;
+    const claimedPlan = conflict.detail?.claimedPlan;
+    const winnerId = conflict.winnerId;
+    if (!winnerId || !claimedPlan) return;
+    try {
+      await window.BentoService?.plans?.reload?.();
+    } catch (error) {
+      showHouseholdActionError(describeHouseholdError(error));
+      return;
+    }
+    const winner =
+      window.BentoService?.plans?.getById?.(winnerId) ||
+      (window.BentoService?.plans?.data || []).find((plan) => plan?.id === winnerId) ||
+      null;
+    if (!winner) return;
+    const winnerVersion = Number(winner.version);
+    if (!Number.isInteger(winnerVersion) || winnerVersion < 1) return;
+    const claimedItems = Array.isArray(claimedPlan.items) && claimedPlan.items.length
+      ? claimedPlan.items
+      : Array.isArray(winner.items) ? winner.items : [];
+    const winnerItems = Array.isArray(winner.items) ? winner.items : [];
+    const items = claimedItems.map((item, index) => {
+      const fallback = winnerItems[index] || {};
+      return {
+        itemType: item?.itemType ?? fallback.itemType ?? 'CUSTOM',
+        mealRole: item?.mealRole ?? fallback.mealRole ?? null,
+        recipeId: item?.recipeId ?? fallback.recipeId ?? null,
+        storeId: item?.storeId ?? fallback.storeId ?? null,
+        customName: item?.customName ?? fallback.customName ?? null,
+        sortOrder: Number.isInteger(item?.sortOrder) ? item.sortOrder : index
+      };
+    });
+    const body = {
+      version: winnerVersion,
+      planDate: claimedPlan.planDate ?? winner.date ?? winner.planDate,
+      mealType: claimedPlan.mealType ?? toBackendMealType(winner.slot) ?? winner.mealType,
+      dinerCount: Number.isInteger(claimedPlan.dinerCount)
+        ? claimedPlan.dinerCount
+        : Number.isInteger(winner.dinerCount) ? winner.dinerCount : 1,
+      status: claimedPlan.status ?? (winner.isCompleted ? 'COMPLETED' : 'PLANNED'),
+      notes: claimedPlan.notes ?? winner.notes ?? null,
+      time: claimedPlan.time ?? winner.time ?? null,
+      title: claimedPlan.title ?? winner.title ?? null,
+      subtext: claimedPlan.subtext ?? winner.subtext ?? null,
+      icon: claimedPlan.icon ?? winner.icon ?? null,
+      items,
+      dinerIds: (Array.isArray(claimedPlan.diners) ? claimedPlan.diners : winner.diners || [])
+        .map((diner) => diner?.id)
+        .filter((id) => typeof id === 'string' && id.length > 0)
+    };
+    try {
+      await ApiClient.put('/plans/' + encodeURIComponent(String(winnerId)), body);
+    } catch (error) {
+      showHouseholdActionError(describeHouseholdError(error));
+      return;
+    }
+    householdState.planConflict = null;
+    showHouseholdConflictBar(null);
+    renderSyncBadge();
+    toast('已用本机安排替换云端冲突计划', 'success');
+    void householdHost()?.pushNow?.();
+    try {
+      await window.BentoService?.plans?.reload?.();
+    } catch {
+      // 刷新失败不影响冲突清理结论
+    }
+  }
+  async function handleIngredientConflict(detail) {
+    householdState.ingredientConflict = {
+      detail,
+      ingredientId: detail?.ingredientId ?? null
+    };
+    renderSyncBadge();
+    try {
+      await window.BentoService?.pantry?.reload?.();
+    } catch {
+      // 回滚刷新失败不阻塞弹窗
+    }
+    toast('库存超扣已按云端回滚，本地扣减未生效', 'warning');
+    if (detail?.ingredientId && window.BentoModal?.open)
+      await window.BentoModal.open('ingredientDetail', detail.ingredientId);
+  }
+  function patchBentoModalCloseOnce() {
+    const modal = window.BentoModal;
+    if (!modal || typeof modal.close !== 'function' || householdState.modalClosePatched) return;
+    householdState.modalClosePatched = true;
+    const originalClose = modal.close;
+    modal.close = function patchedClose(...args) {
+      const result = originalClose.apply(this, args);
+      try {
+        if (this.currentOpen !== 'ingredientDetail' && householdState.ingredientConflict) {
+          householdState.ingredientConflict = null;
+          renderSyncBadge();
+        }
+      } catch {
+        // currentOpen 不可读时保持静默，不改变关闭行为
+      }
+      return result;
+    };
+  }
+  function clearConflictState(kind) {
+    if (kind === 'plan') householdState.planConflict = null;
+    else if (kind === 'ingredient') householdState.ingredientConflict = null;
+    renderSyncBadge();
+  }
+  async function consumeRemovedNotice() {
+    const host = householdHost();
+    if (!host || typeof host.consumeRemovedNotice !== 'function') return null;
+    if (householdState.removedNoticeConsumed) return null;
+    householdState.removedNoticeConsumed = true;
+    let notice = null;
+    try {
+      notice = await host.consumeRemovedNotice();
+    } catch {
+      householdState.removedNoticeConsumed = false;
+      return null;
+    }
+    if (notice) {
+      setHouseholdText('householdRemovedMessage', '你已被馆主移出家庭空间，本机家庭数据已清理。');
+      openHouseholdModal('modalHouseholdRemoved');
+    }
+    return notice;
+  }
+  async function refreshHousehold() {
+    const host = householdHost();
+    if (!host) {
+      setHouseholdHidden('householdUnavailable', false);
+      setHouseholdHidden('householdUnbound', true);
+      setHouseholdHidden('householdBound', true);
+      return;
+    }
+    showHouseholdActionError('');
+    let status = null;
+    try {
+      status = await host.status();
+    } catch {
+      showHouseholdActionError('家庭云状态读取失败，请稍后重试');
+      return;
+    }
+    householdState.lastStatus = status || null;
+    if (!status || status.bound !== true) {
+      setHouseholdHidden('householdBound', true);
+      setHouseholdHidden('householdUnbound', false);
+      setHouseholdHidden('householdSyncNow', true);
+      setHouseholdHidden('householdSyncMeta', true);
+      setHouseholdHidden('google2RestoreButton', false);
+      setHouseholdText('householdSyncSubtitle', '尚未绑定家庭云');
+      renderSyncBadge();
+      return;
+    }
+    setHouseholdHidden('householdUnbound', true);
+    setHouseholdHidden('householdBound', false);
+    setHouseholdHidden('householdSyncNow', false);
+    setHouseholdText('householdSyncSubtitle', '已绑定家庭云');
+    renderSyncMeta(status);
+    renderSyncBadge();
+    let me = null;
+    try {
+      me = await host.getMe();
+    } catch {
+      me = null;
+    }
+    renderHouseholdIdentity(me || { role: status.role, nickname: '' });
+    const role = me?.role || status.role;
+    const isOwner = role === 'OWNER';
+    setHouseholdHidden('householdOwnerPanel', !isOwner);
+    setHouseholdHidden('householdMemberPanel', isOwner);
+    setHouseholdHidden('google2RestoreButton', !isOwner);
+    const container = householdEl('householdMemberList');
+    if (isOwner) {
+      let members = null;
+      try {
+        members = await host.listMembers();
+      } catch {
+        members = null;
+      }
+      renderMemberList(container, members?.members || [], 'OWNER', { onRevoke: handleRevokeMember });
+    } else if (container) {
+      container.replaceChildren();
+    }
+  }
+  function handleRevokeMember(member) {
+    openHouseholdConfirmDialog({
+      title: '移出家庭成员',
+      message: '确定将「' + (member?.nickname || member?.id || '该成员') + '」移出家庭吗？',
+      accept: async () => {
+        const host = householdHost();
+        if (!host || typeof host.revokeMember !== 'function' || !member?.id) return;
+        await host.revokeMember(member.id);
+        await refreshHousehold();
+      }
+    });
+  }
+  function wireHouseholdSettings() {
+    const card = householdEl('householdSyncCard');
+    if (!card) return;
+    if (card.dataset.householdWired === 'true') return;
+    const host = householdHost();
+    if (!host) {
+      setHouseholdHidden('householdUnavailable', false);
+      setHouseholdHidden('householdUnbound', true);
+      setHouseholdHidden('householdBound', true);
+      return;
+    }
+    card.dataset.householdWired = 'true';
+    applyHouseholdModeVisibility();
+    const bindForm = householdEl('householdBindForm');
+    if (bindForm && !bindForm.dataset.householdBound) {
+      bindForm.dataset.householdBound = 'true';
+      bindForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        void submitHouseholdBind();
+      });
+    }
+    householdEl('householdBindSubmit')?.addEventListener('click', (event) => {
+      event.preventDefault();
+      void submitHouseholdBind();
+    });
+    householdEl('householdModeOwner')?.addEventListener('click', () => setBindMode('owner'));
+    householdEl('householdModeJoin')?.addEventListener('click', () => setBindMode('join'));
+    householdEl('householdOwnerModeCreate')?.addEventListener('click', () => setOwnerMode('create'));
+    householdEl('householdOwnerModeRecover')?.addEventListener('click', () => setOwnerMode('recover'));
+    householdEl('householdSyncNow')?.addEventListener('click', () => {
+      const syncHost = householdHost();
+      const button = householdEl('householdSyncNow');
+      if (!syncHost || householdState.syncNowBusy || !button || button.disabled) return;
+      householdState.syncNowBusy = true;
+      button.disabled = true;
+      button.setAttribute('aria-busy', 'true');
+      void Promise.resolve()
+        .then(() => syncHost.pushNow())
+        .then(() => refreshHousehold())
+        .catch((error) => showHouseholdActionError(describeHouseholdError(error)))
+        .finally(() => {
+          householdState.syncNowBusy = false;
+          button.disabled = false;
+          button.removeAttribute('aria-busy');
+        });
+    });
+    householdEl('householdInviteButton')?.addEventListener('click', () => void createInvite());
+    householdEl('householdInviteCopy')?.addEventListener('click', () => void copyHouseholdInvite());
+    householdEl('householdLeaveButton')?.addEventListener('click', () => leaveHousehold());
+    householdEl('householdConflictReselect')?.addEventListener('click', () => void resolvePlanConflictReselect());
+    householdEl('householdConflictReplace')?.addEventListener('click', () => void resolvePlanConflictReplace());
+    householdEl('householdConflictClose')?.addEventListener('click', () => {
+      if (householdState.planConflict) clearConflictState('plan');
+      else clearConflictState('ingredient');
+      showHouseholdConflictBar(null);
+    });
+    const overwriteNodes = householdOverwriteDialogNodes();
+    if (overwriteNodes.root && !overwriteNodes.root.dataset.householdBound) {
+      overwriteNodes.root.dataset.householdBound = 'true';
+      overwriteNodes.cancel.addEventListener('click', () => closeHouseholdOverwriteDialog());
+      overwriteNodes.close.addEventListener('click', () => closeHouseholdOverwriteDialog());
+      overwriteNodes.export.addEventListener('click', () => {
+        const placeholder = document.createElement('button');
+        placeholder.type = 'button';
+        void exportBackup(placeholder).catch(() => undefined);
+      });
+      overwriteNodes.confirm.addEventListener('click', () => {
+        const action = householdOverwriteConfirmAction;
+        closeHouseholdOverwriteDialog();
+        void Promise.resolve()
+          .then(action)
+          .catch((error) => showHouseholdActionError(describeHouseholdError(error)));
+      });
+    }
+    householdEl('householdRemovedClose')?.addEventListener('click', () => closeHouseholdModal('modalHouseholdRemoved'));
+    window.addEventListener('dafan:sync:state', (event) => {
+      const detail = event?.detail;
+      if (detail && typeof detail === 'object') {
+        householdState.lastStatus = detail;
+        renderSyncBadge();
+        renderSyncMeta(detail);
+      }
+    });
+    window.addEventListener('dafan:security-wiped', () => {
+      householdState.lastStatus = {
+        ...(householdState.lastStatus || {}),
+        bound: true,
+        phase: 'revoked',
+        lastErrorCode: 'MEMBER_REVOKED'
+      };
+      renderSyncBadge();
+    });
+    window.addEventListener('dafan:sync:plan-slot-conflict', (event) => {
+      handlePlanConflict(event?.detail);
+    });
+    window.addEventListener('dafan:sync:ingredient-conflict', (event) => {
+      handleIngredientConflict(event?.detail);
+    });
+    patchBentoModalCloseOnce();
+    void refreshHousehold();
+    void consumeRemovedNotice();
+  }
+  function getConflictState() {
+    return {
+      plan: !!householdState.planConflict,
+      ingredient: !!householdState.ingredientConflict
+    };
   }
   function blockUnconnectedWrites() {
     const service = window.BentoService;
@@ -5671,6 +6499,27 @@
     refreshDashboard,
     isHomeVisible,
     installDashboardRefresh
+  };
+  window.DafanHouseholdAdapter = {
+    validateWorkerOrigin,
+    deriveSyncBadge,
+    formatMemberJoinedAt,
+    buildInviteShareText,
+    renderMemberList,
+    renderPlanConflict: (container, detail) => {
+      if (container) container.textContent = planConflictText(detail);
+    },
+    setBindMode,
+    setOwnerMode,
+    wireHouseholdSettings,
+    refreshHousehold,
+    submitHouseholdBind,
+    createInvite,
+    leaveHousehold,
+    handlePlanConflict,
+    handleIngredientConflict,
+    consumeRemovedNotice,
+    getConflictState
   };
   window.DafanSettingsAdapter = { loadSettings, wireSettings, openPinSettings, closePinSettings, submitPinSettings };
   window.DafanDinerAdapter = {

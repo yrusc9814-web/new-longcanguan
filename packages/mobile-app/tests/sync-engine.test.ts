@@ -12,7 +12,11 @@ import {
 import { isLedgerEmpty, pendingOutbox, readSyncState, tableOrder } from '../src/sync/ledger.js';
 import { pushOutbox } from '../src/sync/push.js';
 import { pullUntilIdle, rollbackLocalPlan } from '../src/sync/pull.js';
-import { downloadSnapshot, uploadInitialSnapshot } from '../src/sync/snapshot.js';
+import {
+  downloadSnapshot,
+  stageInitialUpload,
+  uploadInitialSnapshot,
+} from '../src/sync/snapshot.js';
 import { createSafetyBackup } from '../src/sync/safety-backup.js';
 import { createImageSyncQueue } from '../src/sync/images.js';
 import { createMemoryUploadsFiles } from '../src/native/upload-files.js';
@@ -778,7 +782,10 @@ describe('engine：绑定与代际切换', () => {
     );
     await engine.syncOnce();
     expect(revocations).toEqual(['m1']);
-    expect((await engine.status()).phase).toBe('revoked');
+    expect(await engine.status()).toMatchObject({
+      phase: 'revoked',
+      lastErrorCode: 'MEMBER_REVOKED',
+    });
 
     const limited = await boundEngine(database, async (url) =>
       url.includes('/api/sync/ws-ticket')
@@ -788,5 +795,130 @@ describe('engine：绑定与代际切换', () => {
     await limited.engine.syncOnce();
     expect((await limited.engine.status()).phase).toBe('error');
     expect(revocations).toEqual(['m1']);
+  });
+});
+
+async function failingEngine(database: DatabaseHandle, fail: () => Response) {
+  const { engine } = await boundEngine(database, async (url) =>
+    url.includes('/api/sync/ws-ticket') ? json(401, { code: 'UNAUTHORIZED' }) : fail(),
+  );
+  await engine.syncOnce();
+  return engine.status();
+}
+
+describe('engine：状态快照扩展', () => {
+  it('status 暴露 cloudOrigin，并把待推 UploadAsset 计入 pendingImageUploads', async () => {
+    const database = await db();
+    const { engine } = await boundEngine(database, async () => json(200, {}));
+    let baseline: Awaited<ReturnType<typeof engine.status>>;
+    try {
+      baseline = await engine.status();
+      expect(baseline).toMatchObject({
+        cloudOrigin: 'https://cloud.example',
+        pendingInitialUpload: false,
+        pendingImageUploads: 0,
+        lastErrorCode: null,
+      });
+
+      await database.withWriteTransaction((tx) =>
+        tx.enqueue({
+          opId: 'asset-op-1',
+          entity: 'UploadAsset',
+          entityId: 'asset-1',
+          kind: 'upsert',
+          baseVersion: null,
+          payload: { id: 'asset-1', sha256: 'a'.repeat(64), storagePath: 'a.webp' },
+        }),
+      );
+
+      const snapshot = await engine.status();
+      expect(snapshot.pendingImageUploads).toBeGreaterThan(0);
+    } finally {
+      await database.close();
+    }
+  });
+
+  it('暂存初始上传后 pendingInitialUpload=true 且资产数计入 pendingImageUploads', async () => {
+    const database = await db();
+    const { engine } = await boundEngine(database, async () => json(200, {}));
+    try {
+      await database.withWriteTransaction(async (tx) => {
+        await tx.run(
+          `INSERT INTO "UploadAsset"
+            ("id","filename","storagePath","thumbnailPath","mimeType","sizeBytes","sha256","updatedAt")
+           VALUES ('asset-init','init.webp','init.webp',NULL,'image/webp',3,?,?)`,
+          ['b'.repeat(64), NOW.toISOString()],
+        );
+        await stageInitialUpload(tx, EPOCH);
+      });
+
+      const snapshot = await engine.status();
+      expect(snapshot.pendingInitialUpload).toBe(true);
+      expect(snapshot.pendingImageUploads).toBe(1);
+    } finally {
+      await database.close();
+    }
+  });
+
+  it('429 映射 RATE_LIMITED，成功路径清空 lastErrorCode', async () => {
+    const database = await db();
+    let failing = true;
+    try {
+      const { engine } = await boundEngine(database, async (url) => {
+        if (url.includes('/api/sync/ws-ticket')) return json(401, { code: 'UNAUTHORIZED' });
+        if (failing) return json(429, { code: 'RATE_LIMITED' });
+        if (url.includes('/api/sync/push')) {
+          return json(200, { acceptedOperationIds: [], rejected: [] });
+        }
+        return json(200, { epoch: EPOCH, entries: [], nextSeq: 0, hasMore: false });
+      });
+      await engine.syncOnce();
+      expect(await engine.status()).toMatchObject({
+        phase: 'error',
+        lastErrorCode: 'RATE_LIMITED',
+      });
+
+      failing = false;
+      await engine.syncOnce();
+      expect(await engine.status()).toMatchObject({ phase: 'ok', lastErrorCode: null });
+    } finally {
+      await database.close();
+    }
+  });
+
+  it('普通 403 映射 FORBIDDEN，即使 body 是 MEMBER_REVOKED 也不进 revoked', async () => {
+    const database = await db();
+    const revocations: string[] = [];
+    try {
+      const { engine } = await boundEngine(
+        database,
+        async (url) => {
+          if (url.includes('/api/sync/ws-ticket')) return json(401, { code: 'UNAUTHORIZED' });
+          return json(403, { code: 'MEMBER_REVOKED', householdId: 'other', memberId: 'm1' });
+        },
+        { onRevoked: (evidence) => void revocations.push(evidence.memberId) },
+      );
+      await engine.syncOnce();
+      const snapshot = await engine.status();
+      expect(snapshot.lastErrorCode).toBe('FORBIDDEN');
+      expect(snapshot.phase).not.toBe('revoked');
+      expect(revocations).toEqual([]);
+
+      const plain = await failingEngine(database, () => json(403, { code: 'FORBIDDEN' }));
+      expect(plain.lastErrorCode).toBe('FORBIDDEN');
+    } finally {
+      await database.close();
+    }
+  });
+
+  it('5xx 映射 SERVER_ERROR', async () => {
+    const database = await db();
+    try {
+      expect(
+        (await failingEngine(database, () => json(503, { code: 'INTERNAL_ERROR' }))).lastErrorCode,
+      ).toBe('SERVER_ERROR');
+    } finally {
+      await database.close();
+    }
   });
 });

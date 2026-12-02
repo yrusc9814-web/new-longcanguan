@@ -1,8 +1,11 @@
 import { CapacitorSQLite } from '@capacitor-community/sqlite';
 import { Capacitor } from '@capacitor/core';
 import type {
+  HouseholdIdentity,
   HouseholdInitRequest,
+  HouseholdInviteResponse,
   HouseholdJoinRequest,
+  HouseholdMembersResponse,
   HouseholdOwnerRecoverRequest,
 } from '@dafan/shared/sync';
 import { openCapacitorDatabase } from '../db/index.js';
@@ -253,6 +256,12 @@ export interface DafanHouseholdSyncHost {
   pushNow(): Promise<void>;
   pullNow(): Promise<void>;
   status(): Promise<SyncStatusSnapshot>;
+  getMe(): Promise<HouseholdIdentity>;
+  listMembers(): Promise<HouseholdMembersResponse>;
+  createInvite(): Promise<HouseholdInviteResponse>;
+  revokeMember(memberId: string): Promise<void>;
+  /** 普通成员主动退出家庭：停同步 → 擦除本机 → 重载；不写被移出提示。 */
+  leaveAndWipe(): Promise<void>;
   consumeRemovedNotice(): Promise<MemberRemovedNotice | null>;
 }
 
@@ -284,7 +293,40 @@ export function createHouseholdSyncHost(
     pushNow: () => engine.pushNow(),
     pullNow: () => engine.pullNow(),
     status: () => engine.status(),
-    consumeRemovedNotice: () => consumeMemberRemovedNotice(),
+    getMe: () => engine.http.request('/api/household/me') as Promise<HouseholdIdentity>,
+    listMembers: () =>
+      engine.http.request('/api/household/members') as Promise<HouseholdMembersResponse>,
+    createInvite: () =>
+      engine.http.request('/api/household/invites', {
+        method: 'POST',
+      }) as Promise<HouseholdInviteResponse>,
+    async revokeMember(memberId) {
+      const id = memberId.trim();
+      if (!id) throw new Error('成员 ID 不能为空');
+      await engine.http.request(`/api/household/members/${encodeURIComponent(id)}/revoke`, {
+        method: 'POST',
+      });
+    },
+    async leaveAndWipe() {
+      const current = await engine.status();
+      if (!(current.bound === true && current.role === 'MEMBER')) {
+        throw new Error('仅普通成员可退出家庭并清理本机');
+      }
+      // 先清掉可能残留的一次性被移出提示，避免主动退家后误弹“已被馆主移出”。
+      try {
+        await appSecurity.consumeMemberRemovedNotice();
+      } catch {
+        // 提示清理失败不阻断退家。
+      }
+      engine.stop();
+      await memberRevocationWipe.wipe(undefined, { writeNotice: false });
+      scheduleReloadAfterWipe();
+    },
+    async consumeRemovedNotice() {
+      // 启动门禁与物理擦除完成前读到的提示可能来自旧会话，必须等门禁初始化成功。
+      await initializeGate();
+      return consumeMemberRemovedNotice();
+    },
   };
 }
 

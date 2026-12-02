@@ -153,6 +153,45 @@ describe('撤权清退状态机', () => {
     expect(world.events.filter((event) => event === 'notice:write')).toHaveLength(1);
   });
 
+  it('writeNotice:false（主动退家）不写提示、不改 world.notice，仍完整擦除并解锁', async () => {
+    const { world, deps } = createHarness();
+    const wipe = createMemberRevocationWipe(deps);
+
+    const outcome = await wipe.wipe(undefined, { writeNotice: false });
+
+    expect(world.events).not.toContain('notice:write');
+    expect(world.notice).toBeNull();
+    expect(outcome.notice).toBeNull();
+    expect(outcome.unlocked).toBe(true);
+    expect(world.purges).toBe(2);
+    expect(world.uploads).toEqual([]);
+    expect(world.uploadsRestore).toEqual([]);
+    expect(world.safetyBackups).toEqual([]);
+    expect(world.token).toBeNull();
+    expect(world.gate).toEqual({
+      lockedPendingWipe: false,
+      pinRequired: false,
+      pinUnlocked: false,
+    });
+  });
+
+  it('writeNotice:false 时保留调用方已有的残留提示内容', async () => {
+    const { world, deps } = createHarness();
+    const stale = {
+      version: 1,
+      householdId: 'hh-old',
+      memberId: 'm-old',
+      wipedAt: '2026-03-01T00:00:00.000Z',
+    };
+    world.notice = { ...stale };
+    const wipe = createMemberRevocationWipe(deps);
+
+    await wipe.wipe(undefined, { writeNotice: false });
+
+    expect(world.notice).toEqual(stale);
+    expect(world.events).not.toContain('notice:write');
+  });
+
   it('物理删除不完整时抛错、保持锁定、不解锁也不 reset 数据库', async () => {
     const { world, deps } = createHarness();
     world.pendingLateWrites = ['thumb/a.webp'];
