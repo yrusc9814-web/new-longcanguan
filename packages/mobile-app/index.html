@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>搭饭小馆</title>
   <script src="/assets/tailwind/tailwindcss-3.4.17.browser.min.js"></script>
   <style>
@@ -735,8 +735,23 @@
       .viewport-frame.mobile-mode .app-scroller {
         height: 100vh;
         max-height: none;
-        padding-bottom: calc(90px + env(safe-area-inset-bottom, 0px));
+        padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
       }
+
+      /* 底部弹层为 Home Indicator / 手势条预留安全区。
+         注意：#sheetChannelConfirm / #mobileDestructiveConfirmOverlay 是 body 级
+         fixed 层（不在 #appViewport 内），不能用 .viewport-frame 后代选择器，否则永不匹配。
+         仅真实窄屏生效：桌面宽屏手机壳模拟器保持原几何测量不受影响。 */
+      #sheetChannelConfirm .modal-dialog,
+      #mobileConfirmModalBox {
+        padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+      }
+    }
+
+    /* 宽屏原生容器（平板/横屏）：由脚本在原生环境给 html 挂 dafan-native。 */
+    html.dafan-native #sheetChannelConfirm .modal-dialog,
+    html.dafan-native #mobileConfirmModalBox {
+      padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
     }
 
     .sidebar-brand {
@@ -801,7 +816,7 @@
     .mobile-floating-dock {
       display: none;
       position: absolute;
-      bottom: 14px;
+      bottom: calc(14px + env(safe-area-inset-bottom, 0px));
       left: 14px;
       right: 14px;
       height: 62px;
@@ -825,6 +840,7 @@
       align-items: center;
       justify-content: space-between;
       padding: 8px 16px;
+      padding-top: calc(8px + env(safe-area-inset-top, 0px));
       background: #FFFFFF;
       border-bottom: 1px solid var(--color-border);
       position: sticky;
@@ -876,6 +892,11 @@
 
     .mobile-drawer-inner-panel {
       animation: drawerSlideIn 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    /* 提高特异性压过 Tailwind 运行时 .p-2.5 的 padding 简写，保证刘海安全区不被覆盖。 */
+    #mobileDrawerRoot .mobile-drawer-inner-panel {
+      padding-top: calc(10px + env(safe-area-inset-top, 0px));
     }
 
     @keyframes drawerSlideIn {
@@ -933,6 +954,7 @@
 
     .mobile-mode .app-scroller {
       padding: 16px 16px 90px;
+      padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
     }
 
     /* 卡片通用类 (麻薯便当软糯卡片) */
@@ -2237,6 +2259,14 @@
     .household-conflict-global {
       top: 64px;
     }
+    /* 真机刘海/状态栏：冲突条整体下移安全区高度，模拟器（桌面宽屏）不受影响 */
+    .viewport-frame.mobile-mode .household-conflict-global {
+      top: calc(64px + env(safe-area-inset-top, 0px));
+    }
+  }
+  /* 宽屏原生容器（平板/横屏）：无移动顶栏时避免冲突条压到状态栏/挖孔。 */
+  html.dafan-native .household-conflict-global {
+    top: calc(12px + env(safe-area-inset-top, 0px));
   }
   .household-conflict-close {
     width: 22px;
@@ -10966,6 +10996,7 @@
           if (key.startsWith(planId + '|')) this.activeReminderOccurrences.delete(key);
         });
         this.pendingReminderQueue = this.pendingReminderQueue.filter(item => item.planId !== planId);
+        this.syncSystemNotifications();
       },
 
       clearRemindState(planId) {
@@ -11000,6 +11031,7 @@
         this.scheduleMidnightCheck();
         this.checkAndDispatch();
         this.rescheduleNextWake();
+        this.syncSystemNotifications();
 
         // 监听跨标签/后台恢复与前台焦点
         window.addEventListener('focus', () => {
@@ -11010,6 +11042,7 @@
           if (document.visibilityState === 'visible') {
             this.checkAndDispatch();
             this.rescheduleNextWake();
+            this.syncSystemNotifications();
           }
         });
 
@@ -11018,7 +11051,38 @@
           this.cleanStaleStates();
           this.checkAndDispatch();
           this.rescheduleNextWake();
+          this.syncSystemNotifications();
         });
+      },
+
+      /**
+       * 把未来未完成排餐同步到系统通知（原生门面由 bootstrap 挂载）。
+       * 已 Snooze 的排餐以 snoozeUntil 作为新的触发时间；只保留真正未来的提醒。
+       * 整个链路 fire-and-forget，任何异常都不影响页面提醒逻辑。
+       */
+      syncSystemNotifications() {
+        try {
+          const bridge = window.DafanNativeNotifications;
+          if (!bridge || typeof bridge.syncPlanReminders !== 'function') return;
+          const plans = BentoService.plans.data || [];
+          const now = Date.now();
+          const states = this.getRemindStates();
+          const reminders = [];
+          plans.forEach(plan => {
+            if (!plan || plan.isCompleted) return;
+            let triggerAt = getScheduledTimestamp(plan);
+            if (!Number.isFinite(triggerAt)) return;
+            const state = states[plan.id];
+            if (state && state.snoozeUntil > now) triggerAt = state.snoozeUntil;
+            if (!(triggerAt > now)) return;
+            const body = `${plan.title ?? ''} · ${plan.time || ''} ${plan.slot || ''}`.trim();
+            reminders.push({ planId: plan.id, triggerAt, title: '🍱 排餐提醒', body });
+          });
+          const result = bridge.syncPlanReminders(reminders, {
+            knownPlanIds: plans.map(p => p.id)
+          });
+          if (result && typeof result.catch === 'function') result.catch(() => undefined);
+        } catch (e) {}
       },
 
       scheduleMidnightCheck() {
@@ -11042,12 +11106,16 @@
       onPlanCompleted(planId) {
         this.clearRemindState(planId);
         this.refreshModalContent();
+        this.cancelSystemPlanReminder(planId);
+        this.syncSystemNotifications();
       },
 
       onPlanRemoved(planId) {
         this.clearRemindState(planId);
         this.refreshModalContent();
         this.drainPendingReminderQueue();
+        this.cancelSystemPlanReminder(planId);
+        this.syncSystemNotifications();
       },
 
       onPlanRescheduled(plan) {
@@ -11056,7 +11124,13 @@
           this.clearRemindState(plan.id);
           this.refreshModalContent();
           this.drainPendingReminderQueue();
+          this.cancelSystemPlanReminder(plan.id);
+          this.syncSystemNotifications();
         }
+      },
+
+      cancelSystemPlanReminder(planId) {
+        fireNativeNotification('cancelPlanReminder', planId);
       },
 
       onModalStackEmptied() {
@@ -11273,6 +11347,7 @@
         BentoModal.close(true);
         this.rescheduleNextWake();
         this.drainPendingReminderQueue();
+        this.syncSystemNotifications();
       },
 
       handleModalDismiss() {
@@ -11287,6 +11362,7 @@
         BentoModal.close(true);
         this.rescheduleNextWake();
         this.drainPendingReminderQueue();
+        this.syncSystemNotifications();
       },
 
       rescheduleNextWake() {
@@ -11654,6 +11730,54 @@
     // -------------------------------------------------------------------------
     let activeStepTimers = {}; // { [stepKey]: { stepIdx, totalSec, remainingSec, endTime, intervalId, isPaused, title, recipeName } }
 
+    // 原生系统通知桥接（门面由 bootstrap 挂载，可能不存在）：fire-and-forget，绝不抛出
+    function fireNativeNotification(method, ...args) {
+      try {
+        const bridge = window.DafanNativeNotifications;
+        if (!bridge || typeof bridge[method] !== 'function') return;
+        const result = bridge[method](...args);
+        if (result && typeof result.catch === 'function') result.catch(() => undefined);
+      } catch (e) {}
+    }
+
+    function scheduleNativeStepTimer(stepKey) {
+      const timer = activeStepTimers[stepKey];
+      if (!timer) return;
+      // 前台可见时不排系统通知：到点由页面闹铃提醒，彻底避免系统通知 + 页面音频双响。
+      // 切后台时由 visibilitychange 重新补排，锁屏/切走仍能收到提醒。
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        cancelNativeStepTimer(stepKey);
+        return;
+      }
+      fireNativeNotification('scheduleStepTimer', {
+        stepKey,
+        endTime: timer.endTime,
+        title: '⏱️ 做菜计时完成',
+        body: `${timer.recipeName} · 步骤 ${timer.stepIdx + 1} ${timer.title} 时间到，点击回到搭饭小馆`
+      });
+    }
+
+    function cancelNativeStepTimer(stepKey) {
+      fireNativeNotification('cancelStepTimer', stepKey);
+    }
+
+    /** 后台/锁屏时为所有未完成的做菜计时补排系统通知；回到前台则全部撤掉（页面闹铃负责）。 */
+    function syncNativeStepTimers() {
+      const visible = typeof document !== 'undefined' && document.visibilityState === 'visible';
+      Object.keys(activeStepTimers).forEach((stepKey) => {
+        const timer = activeStepTimers[stepKey];
+        if (!timer || timer.isPaused) {
+          cancelNativeStepTimer(stepKey);
+          return;
+        }
+        if (visible) cancelNativeStepTimer(stepKey);
+        else scheduleNativeStepTimer(stepKey);
+      });
+    }
+
+    document.addEventListener('visibilitychange', syncNativeStepTimers);
+    window.addEventListener('pagehide', syncNativeStepTimers);
+
     function toggleGlobalStepTimer(recipeId, stepIdx, durationMinutes, title = '', recipeName = '') {
       const stepKey = `${recipeId || 'recipe'}_step_${stepIdx}`;
       const btn = document.getElementById(`stepTimerBtn-${stepIdx}`);
@@ -11668,6 +11792,7 @@
         activeStepTimers[stepKey].isPaused = true;
         if (btn) btn.textContent = `▶ 继续计时 (${formatSeconds(activeStepTimers[stepKey].remainingSec)})`;
         updateGlobalTimerCapsule();
+        cancelNativeStepTimer(stepKey);
         showToast(`步骤 ${stepIdx + 1} 计时已暂停`, 'info');
         return;
       }
@@ -11679,6 +11804,7 @@
         activeStepTimers[stepKey].isPaused = false;
         startTimerLoop(stepKey, stepIdx, activeStepTimers[stepKey].totalSec, btn, barWrap, bar);
         updateGlobalTimerCapsule();
+        scheduleNativeStepTimer(stepKey);
         showToast(`步骤 ${stepIdx + 1} 计时已继续`, '🔥');
         return;
       }
@@ -11700,6 +11826,7 @@
       playTick();
       startTimerLoop(stepKey, stepIdx, totalSeconds, btn, barWrap, bar);
       updateGlobalTimerCapsule();
+      scheduleNativeStepTimer(stepKey);
     }
 
     function startTimerLoop(stepKey, stepIdx, totalSeconds, btn, barWrap, bar) {
@@ -11725,6 +11852,7 @@
             btn.textContent = '✓ 计时完成！(点击关闭闹铃)';
             btn.classList.add('animate-bounce');
             btn.addEventListener('click', () => {
+              cancelNativeStepTimer(stepKey);
               BentoAudioManager.stopTimerAlarm(stepKey);
               btn.textContent = '✓ 计时已完成';
               btn.classList.remove('animate-bounce');
@@ -11733,7 +11861,12 @@
 
           if (bar) bar.style.width = '0%';
 
-          BentoAudioManager.playTimerAlarm(stepKey);
+          // 前台：撤掉可能已弹出的系统通知再响页面音频，避免双响；
+          // 后台/锁屏：不播放页面音频、不取消，交由系统通知提醒用户。
+          if (document.visibilityState === 'visible') {
+            cancelNativeStepTimer(stepKey);
+            BentoAudioManager.playTimerAlarm(stepKey);
+          }
           if (navigator.vibrate) {
             try { navigator.vibrate([300, 150, 300, 150, 400]); } catch(e) {}
           }
@@ -12573,6 +12706,9 @@
       } else {
         document.documentElement.removeAttribute('data-theme');
       }
+      try {
+        window.DafanStatusBar?.apply?.(mode === 'dark' ? 'dark' : 'light');
+      } catch (e) {}
     }
 
     function initAppTheme() {
@@ -12656,12 +12792,18 @@
     // 【统一 UI 环境判断与全局安全删除确认门禁引擎】
     // -------------------------------------------------------------------------
     function getUIContext() {
+      // 原生容器最高优先：无论窗口宽度如何（平板/横屏/桌面调试）都按真机布局处理，
+      // 避免在宽屏 WebView 里误判成桌面模拟器，导致圆角遮罩与安全区偏移穿帮。
+      if (window.Capacitor?.isNativePlatform?.() === true) {
+        return 'responsive-mobile';
+      }
+      // 真实窄屏（含带 .mobile-mode 的真机/浏览器窄视口）先于模拟器判定
+      if (window.innerWidth <= 640) {
+        return 'responsive-mobile';
+      }
       const viewport = document.getElementById('appViewport');
       if (viewport && viewport.classList.contains('mobile-mode')) {
         return 'simulator';
-      }
-      if (window.innerWidth <= 640) {
-        return 'responsive-mobile';
       }
       return 'desktop';
     }
@@ -13067,6 +13209,167 @@
     window.getLocalDateKey = getLocalDateKey;
     window.normalizePlanEntity = normalizePlanEntity;
 
+    // -------------------------------------------------------------------------
+    // 【原生返回键宿主 (Back Button Host)】
+    // 只提供状态快照与 UI 执行层；监听/决策由 bootstrap 的原生返回键决策器负责。
+    // -------------------------------------------------------------------------
+    let lastHomeBackAt = null;
+    const backButtonGate = {
+      lockedPendingWipe: false,
+      pinRequired: false,
+      pinUnlocked: false
+    };
+    // Fail-closed：原生门禁状态回传前（bootstrap 初始化耗时/失败）若 PIN 弹窗已出现，
+    // 一律视为「首次未解锁」，返回键只最小化，绝不关闭解锁框露出底层界面。
+    let initialPinLocked = true;
+
+    function isElementVisible(id) {
+      const el = document.getElementById(id);
+      return !!el && !el.classList.contains('hidden');
+    }
+
+    const SECURITY_MODAL_ORDER = [
+      { kind: 'pinUnlock', id: 'modalPinUnlock' },
+      { kind: 'pinSettings', id: 'modalPinSettings' },
+      { kind: 'tabooSettings', id: 'modalTabooSettings' },
+      { kind: 'backupRestore', id: 'modalBackupRestore' },
+      { kind: 'householdOverwrite', id: 'modalHouseholdOverwrite' },
+      { kind: 'householdConfirm', id: 'modalHouseholdConfirm' },
+      { kind: 'householdRemoved', id: 'modalHouseholdRemoved' }
+    ];
+
+    function collectSecurityModal() {
+      for (const entry of SECURITY_MODAL_ORDER) {
+        if (entry.kind === 'pinUnlock' && initialPinLocked) continue;
+        if (!isElementVisible(entry.id)) continue;
+        const busy = window.DafanOverlayAdapter?.isBusy?.(entry.kind) === true;
+        return { kind: entry.kind, busy };
+      }
+      return null;
+    }
+
+    function getActivePageId() {
+      const panel = document.querySelector('.view-panel.active');
+      if (panel && panel.id && panel.id.startsWith('page-')) return panel.id.slice('page-'.length);
+      return 'home';
+    }
+
+    function setSecurityState(state) {
+      const next = state && typeof state === 'object' ? state : {};
+      backButtonGate.lockedPendingWipe = next.lockedPendingWipe === true;
+      backButtonGate.pinRequired = next.pinRequired === true;
+      backButtonGate.pinUnlocked = next.pinUnlocked === true;
+      initialPinLocked =
+        backButtonGate.pinRequired &&
+        !backButtonGate.pinUnlocked &&
+        !backButtonGate.lockedPendingWipe;
+    }
+
+    function markPinUnlocked() {
+      backButtonGate.pinUnlocked = true;
+      initialPinLocked = false;
+    }
+
+    function getBackState() {
+      const securityModal = collectSecurityModal();
+      return {
+        lockedPendingWipe: backButtonGate.lockedPendingWipe,
+        initialPinLocked,
+        pinUnlockVisible: isElementVisible('modalPinUnlock'),
+        destructiveConfirmVisible: isElementVisible('mobileDestructiveConfirmOverlay'),
+        securityModals: securityModal ? [securityModal] : [],
+        securityModalBusy: securityModal ? securityModal.busy === true : false,
+        imageLightboxVisible: isElementVisible('modalImageLightbox'),
+        formGuardVisible: isElementVisible('modalFormGuardConfirm'),
+        channelSheetVisible: isElementVisible('sheetChannelConfirm'),
+        comboboxVisible: isElementVisible('comboboxDropdown'),
+        bentoModalDepth: BentoModal.modalStack ? BentoModal.modalStack.length : 0,
+        drawerVisible: isElementVisible('mobileDrawerRoot'),
+        activePage: getActivePageId(),
+        lastHomeBackAt,
+        now: Date.now()
+      };
+    }
+
+    function performBackAction(action) {
+      const name =
+        action && typeof action === 'object' ? (action.kind ?? action.action) : action;
+      const modal = action && typeof action === 'object' ? action.modal : undefined;
+      try {
+        switch (name) {
+          case 'minimize-app':
+            window.DafanNativeBack?.minimize?.();
+            break;
+          case 'cancel-destructive-confirm':
+            document.getElementById('mobileConfirmCancelBtn')?.click();
+            break;
+          case 'close-security-modal':
+            window.DafanOverlayAdapter?.close?.(modal);
+            break;
+          case 'close-image-lightbox':
+            window.closeImageLightbox?.();
+            break;
+          case 'dismiss-form-guard':
+            BentoModal.dismissFormGuardConfirm();
+            break;
+          case 'close-channel-sheet':
+            BentoModal.close();
+            break;
+          case 'close-combobox':
+            BentoModal.closePlanCombobox();
+            break;
+          case 'close-bento-modal':
+            BentoModal.close();
+            break;
+          case 'close-drawer':
+            toggleDrawer(false);
+            break;
+          case 'go-home':
+            switchPage('home');
+            break;
+          case 'confirm-exit':
+            lastHomeBackAt = Date.now();
+            showToast('再按一次返回键退出搭饭小馆', '🍱');
+            break;
+          case 'exit-app':
+            window.DafanNativeBack?.exit?.();
+            break;
+          case 'noop':
+          default:
+            // 无动作/未知动作：不改动任何状态，也不清退出窗口计时
+            return true;
+        }
+        if (name !== 'confirm-exit') lastHomeBackAt = null;
+        return true;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    window.DafanBackButtonHost = {
+      setSecurityState,
+      markPinUnlocked,
+      getState: getBackState,
+      perform: performBackAction
+    };
+    window.addEventListener('dafan:pin-unlocked', markPinUnlocked);
+
+    // -------------------------------------------------------------------------
+    // 【软键盘焦点避让】：弹窗内输入控件获得焦点时滚到可视区中部。
+    // 只滚动容器，不改任何表单布局；异常静默。
+    // -------------------------------------------------------------------------
+    document.addEventListener('focusin', (event) => {
+      const target = event.target;
+      if (!target || !target.matches) return;
+      if (!target.matches('input:not([type=hidden]), textarea, select')) return;
+      if (!target.closest('div[id^="modal"]')) return;
+      setTimeout(() => {
+        try {
+          target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        } catch (e) {}
+      }, 300);
+    });
+
     document.addEventListener('DOMContentLoaded', () => {
       BentoService.plans.data.forEach(normalizePlanEntity);
       resizeConfetti();
@@ -13094,6 +13397,12 @@
 
     // 真机宽度探测：初始进入 + 旋转/窗口尺寸变化（防抖 150ms）
     applyAutoMobileMode();
+    // 原生容器标记：供安全区 CSS 在宽屏（平板/横屏）下也生效
+    try {
+      if (window.Capacitor?.isNativePlatform?.() === true) {
+        document.documentElement.classList.add('dafan-native');
+      }
+    } catch (e) {}
     let autoMobileModeResizeTimer = null;
     window.addEventListener('resize', () => {
       if (autoMobileModeResizeTimer) clearTimeout(autoMobileModeResizeTimer);

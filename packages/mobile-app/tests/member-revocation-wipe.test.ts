@@ -48,6 +48,8 @@ function createHarness() {
     notice: null as MemberRemovedNotice | null,
     webViewClearable: true,
     purges: 0,
+    notificationClears: 0,
+    notificationClearFails: false,
     /** 下一次 purge 时“顺手”重新落盘的文件，用来模拟过了门禁检查的延迟写。 */
     pendingLateWrites: [] as string[],
     events: [] as string[],
@@ -96,6 +98,11 @@ function createHarness() {
       world.events.push('webview:clear');
       return world.webViewClearable;
     },
+    async clearNotifications() {
+      world.events.push('notifications:clear');
+      world.notificationClears += 1;
+      if (world.notificationClearFails) throw new Error('NOTIFICATION_CLEAR_FAILED');
+    },
     async readNotice() {
       return world.notice;
     },
@@ -126,7 +133,9 @@ describe('撤权清退状态机', () => {
     // 门禁与令牌先于任何删除动作；提示在擦除前就落盘，崩溃也能读出真实身份。
     expect(world.events[0]).toBe('gate:{"lockedPendingWipe":true,"pinUnlocked":false}');
     expect(world.events[1]).toBe('token:clear');
-    expect(world.events[2]).toBe('notice:write');
+    expect(world.events[2]).toBe('notifications:clear');
+    expect(world.events[3]).toBe('notice:write');
+    expect(world.notificationClears).toBe(1);
     expect(world.events.indexOf('sync:stop')).toBeLessThan(world.events.indexOf('db:close'));
     expect(world.events.indexOf('db:close')).toBeLessThan(world.events.indexOf('purge'));
     expect(world.events.indexOf('purge')).toBeLessThan(world.events.indexOf('webview:clear'));
@@ -190,6 +199,35 @@ describe('撤权清退状态机', () => {
 
     expect(world.notice).toEqual(stale);
     expect(world.events).not.toContain('notice:write');
+  });
+
+  it('清退开始时清空全部待触发本地通知；主动退家与冷启动补完同样清理', async () => {
+    const online = createHarness();
+    await createMemberRevocationWipe(online.deps).wipe({ householdId: 'hh-1', memberId: 'm-1' });
+    expect(online.world.notificationClears).toBe(1);
+    expect(online.world.events.indexOf('notifications:clear')).toBeLessThan(
+      online.world.events.indexOf('purge'),
+    );
+
+    const leave = createHarness();
+    await createMemberRevocationWipe(leave.deps).wipe(undefined, { writeNotice: false });
+    expect(leave.world.notificationClears).toBe(1);
+
+    const recover = createHarness();
+    recover.world.gate = { lockedPendingWipe: true, pinRequired: true, pinUnlocked: false };
+    await createMemberRevocationWipe(recover.deps).recoverAtStartup();
+    expect(recover.world.notificationClears).toBe(1);
+  });
+
+  it('通知清理失败不阻断物理擦除与解锁', async () => {
+    const { world, deps } = createHarness();
+    world.notificationClearFails = true;
+    const wipe = createMemberRevocationWipe(deps);
+
+    await expect(wipe.wipe()).resolves.toMatchObject({ unlocked: true });
+    expect(world.notificationClears).toBe(1);
+    expect(world.uploads).toEqual([]);
+    expect(world.gate.lockedPendingWipe).toBe(false);
   });
 
   it('物理删除不完整时抛错、保持锁定、不解锁也不 reset 数据库', async () => {

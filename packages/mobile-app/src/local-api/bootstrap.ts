@@ -1,4 +1,5 @@
 import { CapacitorSQLite } from '@capacitor-community/sqlite';
+import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
 import type {
   HouseholdIdentity,
@@ -12,8 +13,22 @@ import { openCapacitorDatabase } from '../db/index.js';
 import { recoverBackupFiles } from '../modules/backup/service.js';
 import { createSettingsService } from '../modules/settings/service.js';
 import { appSecurity, type NativeMemberRemovedNotice } from '../native/app-security.js';
+import {
+  decideBackAction,
+  installAndroidBackButton,
+  type BackAction,
+  type BackStateSnapshot,
+} from '../native/back-button.js';
+import { createBackupShare, createCapacitorBackupShareDeps } from '../native/backup-share.js';
 import { androidCloudFetch } from '../native/cloud-fetch.js';
+import {
+  createCapacitorNotificationBridge,
+  createNotificationScheduler,
+  type PlanReminderNotificationInput,
+  type TimerNotificationInput,
+} from '../native/notifications.js';
 import { createPinSession } from '../native/pin-session.js';
+import { createCapacitorStatusBarBridge, createStatusBarController } from '../native/status-bar.js';
 import { createSyncEngine } from '../sync/engine.js';
 import type { SyncStatusSnapshot } from '../sync/events.js';
 import { installSyncCacheRefresh } from './sync-cache.js';
@@ -28,6 +43,39 @@ import { createLocalApiFetch, createLocalApiRouter } from './router.js';
 
 const isAndroid = Capacitor.getPlatform() === 'android';
 let database: ReturnType<typeof openCapacitorDatabase> | undefined;
+
+/** 原生桥接宿主；Web/测试环境不创建，index.html 的可选链调用自动降级。 */
+let notificationScheduler: ReturnType<typeof createNotificationScheduler> | undefined;
+
+interface DafanBackButtonHostWindow {
+  getState(): BackStateSnapshot;
+  perform(action: BackAction): void | Promise<void>;
+  setSecurityState?(state: {
+    lockedPendingWipe: boolean;
+    pinRequired: boolean;
+    pinUnlocked: boolean;
+  }): void;
+}
+
+interface DafanNativeWindow {
+  DafanBackButtonHost?: DafanBackButtonHostWindow;
+  DafanNativeBack?: { minimize(): void; exit(): void };
+  DafanStatusBar?: { apply(theme: 'light' | 'dark'): Promise<boolean> };
+  DafanNativeNotifications?: {
+    scheduleStepTimer(input: TimerNotificationInput): Promise<boolean>;
+    cancelStepTimer(stepKey: string): Promise<void>;
+    syncPlanReminders(
+      reminders: readonly PlanReminderNotificationInput[],
+      options?: { knownPlanIds?: readonly string[] },
+    ): Promise<void>;
+    cancelPlanReminder(planId: string): Promise<void>;
+  };
+  DafanBackupShare?: { exportBlob(blob: Blob): Promise<'shared' | 'downloaded'> };
+}
+
+function nativeWindow(): DafanNativeWindow | undefined {
+  return typeof window === 'undefined' ? undefined : (window as unknown as DafanNativeWindow);
+}
 
 /**
  * 清退进行中：期间任何 `getDatabase()` 都直接失败，避免把刚删的库重新建出来给在途请求用。
@@ -115,10 +163,85 @@ export const memberRevocationWipe: MemberRevocationWipe = createMemberRevocation
   closeDatabase,
   purgeLocalData: () => appSecurity.purgeLocalData(),
   clearWebViewData,
+  clearNotifications: () => notificationScheduler?.cancelAll(),
   readNotice: readMemberRemovedNotice,
   writeNotice: writeMemberRemovedNotice,
   resetDatabase,
 });
+
+/** 冷启动或在线撤权开始前，返回键必须立即进入 minimize 语义（不关闭解锁框/不清界面）。 */
+function lockBackButtonForWipe(): void {
+  nativeWindow()?.DafanBackButtonHost?.setSecurityState?.({
+    lockedPendingWipe: true,
+    pinRequired: true,
+    pinUnlocked: false,
+  });
+}
+
+/**
+ * 原生适配运行时：本地通知、系统分享、状态栏与 Android 返回键。
+ *
+ * 只在 Android WebView 内拉起；任一插件不可用时静默降级，绝不阻断单机版启动。
+ */
+function installNativeRuntime(): void {
+  const host = nativeWindow();
+  if (!isAndroid || !host) return;
+  try {
+    notificationScheduler = createNotificationScheduler({
+      bridge: createCapacitorNotificationBridge(),
+      now: () => Date.now(),
+      appVisible: () => typeof document !== 'undefined' && document.visibilityState === 'visible',
+    });
+    void notificationScheduler.initialize().catch(() => undefined);
+    host.DafanNativeNotifications = {
+      scheduleStepTimer: (input) => notificationScheduler!.scheduleStepTimer(input),
+      cancelStepTimer: (stepKey) => notificationScheduler!.cancelStepTimer(stepKey),
+      syncPlanReminders: (reminders, options) =>
+        notificationScheduler!.syncPlanReminders(reminders, options),
+      cancelPlanReminder: (planId) => notificationScheduler!.cancelPlanReminder(planId),
+    };
+
+    const backupShare = createBackupShare(createCapacitorBackupShareDeps());
+    host.DafanBackupShare = { exportBlob: (blob) => backupShare.export(blob) };
+
+    const statusBar = createStatusBarController(createCapacitorStatusBarBridge(), () => isAndroid);
+    host.DafanStatusBar = { apply: (theme) => statusBar.apply(theme) };
+
+    host.DafanNativeBack = {
+      minimize: () => {
+        void App.minimizeApp().catch(() => undefined);
+      },
+      exit: () => {
+        void App.exitApp().catch(() => undefined);
+      },
+    };
+
+    void installAndroidBackButton({
+      isNativeAndroid: () => isAndroid,
+      addListener: (callback) =>
+        App.addListener('backButton', () => {
+          void callback();
+        }),
+      handleBack: async () => {
+        const current = host.DafanBackButtonHost;
+        if (!current?.getState || !current?.perform) return;
+        const action = decideBackAction(current.getState());
+        await current.perform(action);
+      },
+    }).catch(() => undefined);
+
+    // 拍照/选图插件尚未接入时，恢复结果也必须被消费，避免未处理异常。
+    void App.addListener('appRestoredResult', () => undefined).catch(() => undefined);
+
+    // 主题可能已在 DOMContentLoaded 完成；此时补一次状态栏色彩，之后由 index 的主题切换继续同步。
+    const isDark =
+      typeof document !== 'undefined' &&
+      document.documentElement.getAttribute('data-theme') === 'dark';
+    void statusBar.apply(isDark ? 'dark' : 'light');
+  } catch {
+    // 原生桥安装失败不得阻断应用启动。
+  }
+}
 
 /**
  * 同步代理确认可信撤权后的唯一清退入口。
@@ -136,6 +259,7 @@ export async function handleTrustedMemberRevocation(
   identity?: { householdId?: string | null; memberId?: string | null },
 ): Promise<void> {
   stopSyncRuntime = stopSync;
+  lockBackButtonForWipe();
   await memberRevocationWipe.wipe(identity);
   // 清退成功后丢弃整个 JS 堆里的旧视图（旧库数据、旧图片缓存），让页面在新空库上重新启动。
   scheduleReloadAfterWipe();
@@ -319,6 +443,7 @@ export function createHouseholdSyncHost(
         // 提示清理失败不阻断退家。
       }
       engine.stop();
+      lockBackButtonForWipe();
       await memberRevocationWipe.wipe(undefined, { writeNotice: false });
       scheduleReloadAfterWipe();
     },
@@ -345,9 +470,20 @@ if (householdSyncHost && typeof window !== 'undefined') {
 }
 
 registerDomainRoutes(localApi, getDatabase, settings, householdSync);
-if (isAndroid && typeof window !== 'undefined') installSyncCacheRefresh(window);
+if (isAndroid && typeof window !== 'undefined') {
+  installSyncCacheRefresh(window);
+  installNativeRuntime();
+}
 void initializeGate()
-  .then(() => householdSync?.start())
+  .then(async () => {
+    const gate = await appSecurity.getGateState();
+    nativeWindow()?.DafanBackButtonHost?.setSecurityState?.({
+      lockedPendingWipe: gate.lockedPendingWipe,
+      pinRequired: gate.pinRequired,
+      pinUnlocked: gate.pinUnlocked,
+    });
+    await householdSync?.start();
+  })
   .catch(() => undefined);
 globalThis.fetch = createLocalApiFetch({ router: localApi, nativeFetch });
 export type { NativeMemberRemovedNotice };

@@ -1,0 +1,119 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  STATUS_BAR_BACKGROUNDS,
+  createCapacitorStatusBarBridge,
+  createStatusBarController,
+  resolveThemeForStatusBar,
+  statusBarAppearance,
+  type StatusBarBridge,
+} from '../src/native/status-bar.js';
+
+describe('statusBarAppearance', () => {
+  it('light → style DARK + 白色背景', () => {
+    expect(statusBarAppearance('light')).toEqual({
+      style: 'DARK',
+      backgroundColor: STATUS_BAR_BACKGROUNDS.light,
+    });
+    expect(STATUS_BAR_BACKGROUNDS.light).toBe('#FFFFFF');
+  });
+
+  it('dark → style LIGHT + 深色背景', () => {
+    expect(statusBarAppearance('dark')).toEqual({
+      style: 'LIGHT',
+      backgroundColor: STATUS_BAR_BACKGROUNDS.dark,
+    });
+    expect(STATUS_BAR_BACKGROUNDS.dark).toBe('#1C1917');
+  });
+});
+
+describe('resolveThemeForStatusBar', () => {
+  it('system 跟随 prefersDark；light/dark 原样返回', () => {
+    expect(resolveThemeForStatusBar('system', true)).toBe('dark');
+    expect(resolveThemeForStatusBar('system', false)).toBe('light');
+    expect(resolveThemeForStatusBar('light', true)).toBe('light');
+    expect(resolveThemeForStatusBar('dark', false)).toBe('dark');
+  });
+});
+
+describe('createStatusBarController.apply', () => {
+  function createBridge(): StatusBarBridge & { calls: string[] } {
+    const calls: string[] = [];
+    return {
+      calls,
+      async setStyle(options) {
+        calls.push(`style:${options.style}`);
+      },
+      async setBackgroundColor(options) {
+        calls.push(`bg:${options.color}`);
+      },
+      async setOverlaysWebView(options) {
+        calls.push(`overlay:${options.overlay}`);
+      },
+    };
+  }
+
+  it('非原生返回 false 且不调用桥', async () => {
+    const bridge = createBridge();
+    const controller = createStatusBarController(bridge, () => false);
+    expect(await controller.apply('light')).toBe(false);
+    expect(bridge.calls).toEqual([]);
+  });
+
+  it('无桥（undefined）返回 false', async () => {
+    const controller = createStatusBarController(undefined, () => true);
+    expect(await controller.apply('dark')).toBe(false);
+  });
+
+  it('调用顺序：setOverlaysWebView → setBackgroundColor → setStyle', async () => {
+    const bridge = createBridge();
+    const controller = createStatusBarController(bridge, () => true);
+    expect(await controller.apply('light')).toBe(true);
+    expect(bridge.calls).toEqual(['overlay:false', 'bg:#FFFFFF', 'style:DARK']);
+
+    bridge.calls.length = 0;
+    expect(await controller.apply('dark')).toBe(true);
+    expect(bridge.calls).toEqual(['overlay:false', 'bg:#1C1917', 'style:LIGHT']);
+  });
+
+  it('setOverlaysWebView 或 setBackgroundColor 抛错仍继续 setStyle', async () => {
+    const bridge = createBridge();
+    vi.spyOn(bridge, 'setOverlaysWebView').mockRejectedValue(new Error('overlay failure'));
+    const controller = createStatusBarController(bridge, () => true);
+    expect(await controller.apply('light')).toBe(true);
+    expect(bridge.calls).toEqual(['bg:#FFFFFF', 'style:DARK']);
+
+    const bridge2 = createBridge();
+    vi.spyOn(bridge2, 'setBackgroundColor').mockRejectedValue(new Error('bg failure'));
+    const controller2 = createStatusBarController(bridge2, () => true);
+    expect(await controller2.apply('dark')).toBe(true);
+    expect(bridge2.calls).toEqual(['overlay:false', 'style:LIGHT']);
+  });
+
+  it('setStyle 抛错返回 false 且不抛出', async () => {
+    const bridge = createBridge();
+    vi.spyOn(bridge, 'setStyle').mockRejectedValue(new Error('style failure'));
+    const controller = createStatusBarController(bridge, () => true);
+    expect(await controller.apply('light')).toBe(false);
+  });
+
+  it('只实现 setStyle 的最小桥也能工作', async () => {
+    const calls: string[] = [];
+    const minimal: StatusBarBridge = {
+      async setStyle(options) {
+        calls.push(options.style);
+      },
+    };
+    const controller = createStatusBarController(minimal, () => true);
+    expect(await controller.apply('dark')).toBe(true);
+    expect(calls).toEqual(['LIGHT']);
+  });
+});
+
+describe('createCapacitorStatusBarBridge', () => {
+  it('返回具备三个方法的桥对象且不抛错（适配器工厂本身不访问插件）', () => {
+    const bridge = createCapacitorStatusBarBridge();
+    expect(typeof bridge.setStyle).toBe('function');
+    expect(typeof bridge.setBackgroundColor).toBe('function');
+    expect(typeof bridge.setOverlaysWebView).toBe('function');
+  });
+});

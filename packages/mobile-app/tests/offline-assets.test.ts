@@ -81,6 +81,29 @@ describe('离线资产迁移完整性', () => {
     expect(adapter).toContain("const PIN_KEY = 'dafan_google2_pin_token'");
     expect(adapter).toContain('window.DafanDomainAdapter');
   });
+
+  it('移动端原生外壳：viewport 安全区、返回键宿主、通知与状态栏钩子', () => {
+    const html = read('index.html');
+    expect(html).toContain('viewport-fit=cover');
+    expect(html).toContain('env(safe-area-inset-top');
+    expect(html).toContain('env(safe-area-inset-bottom');
+    expect(html).toContain('window.DafanBackButtonHost');
+    expect(html).toContain('window.DafanNativeNotifications');
+    expect(html).toContain('window.DafanStatusBar');
+    expect(html).toContain("document.addEventListener('focusin'");
+    expect(html).toContain('isNativePlatform');
+    expect(html).toContain('innerWidth <= 640');
+  });
+
+  it('适配器接入原生备份分享、overlay 门面与 PIN 解锁标记', () => {
+    const adapter = read('public/google2-adapter.js');
+    expect(adapter).toContain('DafanBackupShare');
+    expect(adapter).toContain('exportBlob');
+    expect(adapter).toContain('window.DafanOverlayAdapter');
+    expect(adapter).toContain('markPinUnlocked');
+    expect(adapter).toContain('window.DafanBackupAdapter');
+    expect(adapter).toContain('if (!file) return false;');
+  });
 });
 
 describe('Vite 构建产物', () => {
@@ -131,6 +154,8 @@ describe('Capacitor Android 外壳约束', () => {
     const manifest = read('android/app/src/main/AndroidManifest.xml');
     expect(manifest).toContain('android:allowBackup="false"');
     expect(manifest).toContain('android:fullBackupContent="false"');
+    expect(manifest).toContain('android:dataExtractionRules="@xml/data_extraction_rules"');
+    expect(manifest).toContain('android:windowSoftInputMode="adjustResize"');
     expect(manifest).toContain('android:screenOrientation="portrait"');
     expect(manifest).toContain('android:label="@string/app_name"');
   });

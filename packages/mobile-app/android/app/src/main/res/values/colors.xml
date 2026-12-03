@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Brand palette -->
+    <color name="colorPrimary">#E8927C</color>
+    <color name="colorPrimaryDark">#D97B63</color>
+    <color name="colorAccent">#F4B8A0</color>
+    <color name="splash_background">#FCFAF7</color>
+</resources>

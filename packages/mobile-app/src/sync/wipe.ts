@@ -48,6 +48,11 @@ export interface WipeDependencies {
   readonly purgeLocalData: () => Promise<LocalDataPurgeReport>;
   /** 主线程清理在跑 WebView 的 localStorage/cookie/缓存；返回 false 即视为擦除未完成。 */
   readonly clearWebViewData: () => Promise<boolean>;
+  /**
+   * 清空所有待触发/已展示的本地系统通知（做菜计时、排餐提醒）。
+   * 可选：通知插件不可用或清理失败都不得阻断物理擦除，由调用方降级为 no-op。
+   */
+  readonly clearNotifications?: () => Promise<void> | void;
   /** 读取已持久化的原生提示（冷启动补完用来保留真实身份）。 */
   readonly readNotice: () => Promise<MemberRemovedNotice | null>;
   /** 写入原生一次性提示；写入失败保持锁定。 */
@@ -172,7 +177,14 @@ export function createMemberRevocationWipe(deps: WipeDependencies): MemberRevoca
     // ① 持久化原生门禁并清 Keystore 令牌。二者都在任何删除之前，失败也不会有数据被删。
     await deps.applyGateState({ lockedPendingWipe: true, pinUnlocked: false });
     await deps.clearMemberToken();
-    // ② 身份先落原生私有目录（不在擦除范围内）：清退中途被强杀后，冷启动补完仍能读出真实
+    // ② 门禁上锁后立刻清空旧家庭的待触发本地通知，防止清退后仍弹出旧排餐/计时提醒。
+    //    通知只是本地展示，清理失败不影响数据擦除，也不能让清退卡住。
+    try {
+      await deps.clearNotifications?.();
+    } catch {
+      // 克隆通知失败的降级：继续清退。
+    }
+    // ③ 身份先落原生私有目录（不在擦除范围内）：清退中途被强杀后，冷启动补完仍能读出真实
     //    `householdId`/`memberId`。本次没带身份时沿用已持久化的那份，绝不用空值覆盖。
     //    主动退家（writeNotice=false）完全跳过读写提示，也不写 notice:write。
     let written: MemberRemovedNotice | null = null;
@@ -183,19 +195,19 @@ export function createMemberRevocationWipe(deps: WipeDependencies): MemberRevoca
       written = identityKnown || !persisted ? notice : persisted;
       await deps.writeNotice(written);
     }
-    // ③ 停用同步器/WS，再关闭 SQLite（close 排队在写锁之后，等在途事务结束）。
+    // ④ 停用同步器/WS，再关闭 SQLite（close 排队在写锁之后，等在途事务结束）。
     await deps.stopBackground();
     await deps.closeDatabase();
-    // ④ 原生物理删除并校验；跑两遍，让“门禁落地前已通过检查”的在途写入无法在下一轮复活。
+    // ⑤ 原生物理删除并校验；跑两遍，让“门禁落地前已通过检查”的在途写入无法在下一轮复活。
     const first = await deps.purgeLocalData();
     if (!first.complete) throw new PendingWipeIncompleteError(first);
     const second = await deps.purgeLocalData();
     if (!second.complete) throw new PendingWipeIncompleteError(second);
-    // ⑤ 清当前进程 WebView 的 localStorage/cookie/缓存；失败说明旧会话内容仍在，必须保持锁定。
+    // ⑥ 清当前进程 WebView 的 localStorage/cookie/缓存；失败说明旧会话内容仍在，必须保持锁定。
     if (!(await deps.clearWebViewData())) {
       throw new PendingWipeIncompleteError(incompleteAfter(second, 'webview'));
     }
-    // ⑥ 门禁解锁并丢弃旧库句柄：线上被踢当场恢复单机可用，下一次 `getDatabase()` 重建空库。
+    // ⑦ 门禁解锁并丢弃旧库句柄：线上被踢当场恢复单机可用，下一次 `getDatabase()` 重建空库。
     await deps.applyGateState(UNLOCKED_GATE);
     deps.resetDatabase();
     return { status: 'wiped', report: second, notice: written, unlocked: true };

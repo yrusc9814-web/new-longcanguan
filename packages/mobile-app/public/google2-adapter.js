@@ -152,6 +152,15 @@
     pinUnlockPromise = pinUnlockResolve = pinUnlockReject = null;
     pinUnlockVerifying = false;
     closePinUnlockDialog();
+    // 通知返回键宿主：解锁成功后「初始 PIN 锁」解除
+    try {
+      window.DafanBackButtonHost?.markPinUnlocked?.();
+    } catch {}
+    try {
+      if (typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('dafan:pin-unlocked'));
+      }
+    } catch {}
     resolve(token);
   }
   function cancelPinUnlock() {
@@ -3352,6 +3361,17 @@
     button.disabled = true;
     try {
       const blob = await ApiClient.requestBlob('/backups/export');
+      const nativeShare = window.DafanBackupShare;
+      if (
+        window.Capacitor?.isNativePlatform?.() === true &&
+        nativeShare &&
+        typeof nativeShare.exportBlob === 'function'
+      ) {
+        // 临时文件由原生模块在自己的 finally 中清理，这里不重复处理。
+        const result = await nativeShare.exportBlob(blob);
+        toast(result === 'shared' ? '备份已打开系统分享' : '备份下载已开始', 'success');
+        return;
+      }
       const href = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = href;
@@ -3365,11 +3385,15 @@
       button.disabled = false;
     }
   }
+  // 自动化测试与内部入口共用同一实现
+  window.DafanBackupAdapter = { exportBackup };
   function setRestoreState(state) {
     const node = document.getElementById('google2RestoreState');
     if (node) node.textContent = state || '';
   }
   let restoreDialogVersion = 0;
+  // 恢复提交在途：返回键/关闭门面据此拒绝关闭弹窗
+  let restoreSubmitPending = false;
   function closeRestoreDialog() {
     restoreDialogVersion += 1;
     document.getElementById('modalBackupRestore')?.classList.add('hidden');
@@ -3439,6 +3463,7 @@
     const button = document.getElementById('google2RestoreSubmit');
     let restored = false;
     if (button) button.disabled = true;
+    restoreSubmitPending = true;
     try {
       setRestoreState('正在读取设置并申请高风险授权…');
       const settings = await ApiClient.get('/settings');
@@ -3472,6 +3497,7 @@
       if (restored) toast(`备份已恢复，会话尚未同步：${error?.message || '请稍后重新解锁'}`, 'warning');
       else setRestoreState(error?.message || '恢复失败，请检查备份文件');
     } finally {
+      restoreSubmitPending = false;
       if (button) button.disabled = false;
     }
   }
@@ -6613,6 +6639,84 @@
   sanitizeStaticBusinessState();
   window.DafanApiClient = ApiClient;
   window.DafanPinAdapter = { ensurePinUnlock, cancelPinUnlock, syncPinSession, pinCooldownSeconds };
+  // ---------------------------------------------------------------------------
+  // 【z255 独立弹窗门面】：供原生返回键决策器查询忙碌/可见并按 kind 关闭。
+  // 只做状态查询与既有关闭函数复用，不改变任何弹窗自身行为。
+  // ---------------------------------------------------------------------------
+  const OVERLAY_KINDS = {
+    pinUnlock: 'modalPinUnlock',
+    pinSettings: 'modalPinSettings',
+    tabooSettings: 'modalTabooSettings',
+    backupRestore: 'modalBackupRestore',
+    householdOverwrite: 'modalHouseholdOverwrite',
+    householdConfirm: 'modalHouseholdConfirm',
+    householdRemoved: 'modalHouseholdRemoved'
+  };
+  function overlayRoot(kind) {
+    const id = OVERLAY_KINDS[kind];
+    return id ? document.getElementById(id) : null;
+  }
+  function householdSubmitBusy() {
+    const submit = householdEl('householdBindSubmit');
+    return !!submit && (submit.getAttribute('aria-busy') === 'true' || submit.disabled === true);
+  }
+  function overlayBusy(kind) {
+    switch (kind) {
+      case 'pinUnlock':
+        return pinUnlockVerifying === true;
+      case 'pinSettings':
+        return pinSettingsPending === true;
+      case 'tabooSettings':
+        return tabooPending === true;
+      case 'backupRestore':
+        return restoreSubmitPending === true;
+      case 'householdOverwrite':
+      case 'householdConfirm':
+        return householdSubmitBusy();
+      default:
+        return false;
+    }
+  }
+  function overlayVisible(kind) {
+    const root = overlayRoot(kind);
+    return !!root && !root.classList.contains('hidden');
+  }
+  function closeOverlay(kind) {
+    if (!overlayVisible(kind) || overlayBusy(kind)) return false;
+    switch (kind) {
+      case 'pinUnlock':
+        // 仅会话中途的独立解锁弹窗可取消；初始解锁弹窗由返回键①（最小化/锁定）处理
+        if (!pinUnlockReject) return false;
+        if (window.DafanBackButtonHost?.getState?.()?.initialPinLocked === true) return false;
+        cancelPinUnlock();
+        return true;
+      case 'pinSettings':
+        closePinSettings();
+        return true;
+      case 'tabooSettings':
+        closeTabooSettings();
+        return !overlayBusy(kind);
+      case 'backupRestore':
+        closeRestoreDialog();
+        return true;
+      case 'householdOverwrite':
+        closeHouseholdOverwriteDialog();
+        return true;
+      case 'householdConfirm':
+        closeHouseholdConfirmDialog();
+        return true;
+      case 'householdRemoved':
+        closeHouseholdModal('modalHouseholdRemoved');
+        return true;
+      default:
+        return false;
+    }
+  }
+  window.DafanOverlayAdapter = {
+    isBusy: (kind) => overlayBusy(kind),
+    isVisible: (kind) => overlayVisible(kind),
+    close: (kind) => closeOverlay(kind)
+  };
   window.DafanDashboardAdapter = {
     mapDashboard,
     loadDashboard,
