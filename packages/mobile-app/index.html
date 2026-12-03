@@ -11062,9 +11062,11 @@
        */
       syncSystemNotifications() {
         try {
+          const plansService = window.BentoService && window.BentoService.plans;
+          if (!plansService || plansService._hydrated !== true) return;
           const bridge = window.DafanNativeNotifications;
           if (!bridge || typeof bridge.syncPlanReminders !== 'function') return;
-          const plans = BentoService.plans.data || [];
+          const plans = plansService.data || [];
           const now = Date.now();
           const states = this.getRemindStates();
           const reminders = [];

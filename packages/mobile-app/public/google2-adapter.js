@@ -2101,6 +2101,7 @@
       const values = await ApiClient.get('/plans');
       if (seq !== listSeq) return service.data;
       service.data = (Array.isArray(values) ? values : []).map(mapPlan);
+      service._hydrated = true;
       emit('plans:changed');
       return service.data;
     };
@@ -5050,6 +5051,8 @@
       Object.keys(service).forEach((key) => {
         if (service[key] && Array.isArray(service[key].data)) service[key].data = [];
       });
+    const plansService = service && service.plans;
+    if (plansService) plansService._hydrated = false;
     window.__dafanGoogle2BootCleared = true;
   }
   const submitGuardPending = new WeakMap();

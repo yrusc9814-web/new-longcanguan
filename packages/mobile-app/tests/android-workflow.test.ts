@@ -275,5 +275,40 @@ describe('android APK workflow contract', () => {
       expect(run).toContain('keytool -printcert -jarfile');
       expect(run).toContain('unavailable');
     });
+
+    it('setup-android step pins explicit packages without the removed legacy tools package', () => {
+      const job = (parsed?.jobs?.['android-apk'] ?? {}) as unknown as JobLike;
+      const steps = job.steps ?? [];
+      const sdkStep = firstStepUsing(steps, 'android-actions/setup-android@v3');
+      expect(sdkStep).toBeDefined();
+      const packages = sdkStep?.with?.['packages'];
+      expect(typeof packages).toBe('string');
+      const packagesText = packages as string;
+      const tokens = packagesText.split(/\s+/);
+      expect(tokens).toContain('platform-tools');
+      expect(tokens).toContain('platforms;android-35');
+      expect(tokens).toContain('build-tools;35.0.0');
+      expect(tokens).not.toContain('tools');
+    });
+
+    it('summary step extracts cert fingerprint via apksigner first with keytool fallback', () => {
+      const job = (parsed?.jobs?.['android-apk'] ?? {}) as unknown as JobLike;
+      const steps = job.steps ?? [];
+      const summary = steps.find(
+        (step) =>
+          typeof step.run === 'string' && (step.run as string).includes('GITHUB_STEP_SUMMARY'),
+      );
+      expect(summary).toBeDefined();
+      const run = (summary?.run as string) ?? '';
+      // 必须用解析出的绝对路径调用 apksigner，否则不在 PATH 时会静默回退到 keytool（v2/v3 签名取不到指纹）。
+      expect(run).toContain('"$APKSIGNER" verify --print-certs');
+      expect(run).not.toMatch(/(^|[^"$\w])apksigner verify --print-certs/m);
+      expect(run).toContain('Signer #1 certificate SHA-256 digest');
+      expect(run).toContain('keytool -printcert -jarfile');
+      const apksignerIndex = run.indexOf('"$APKSIGNER" verify --print-certs');
+      const keytoolIndex = run.indexOf('keytool -printcert -jarfile');
+      expect(apksignerIndex).toBeGreaterThan(-1);
+      expect(keytoolIndex).toBeGreaterThan(apksignerIndex);
+    });
   });
 });

@@ -39,6 +39,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
       - name: Install dependencies
         run: npm ci
@@ -105,9 +107,21 @@ jobs:
           APK_SIZE=$(du -h "$APK_PATH" | cut -f1)
           SHA256=$(sha256sum "$APK_PATH" | awk '{print $1}')
           CERT_SHA256="unavailable"
-          KEYTOOL_PRINT=$(keytool -printcert -jarfile "$APK_PATH" 2>/dev/null | grep 'SHA256:' | head -n 1 || true)
-          if [ -n "$KEYTOOL_PRINT" ]; then
-            CERT_SHA256=$(echo "$KEYTOOL_PRINT" | sed 's/^[[:space:]]*//')
+          APKSIGNER="$(command -v apksigner || true)"
+          if [ -z "$APKSIGNER" ]; then
+            APKSIGNER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -n "$APKSIGNER" ]; then
+            SIGNER_PRINT=$("$APKSIGNER" verify --print-certs "$APK_PATH" 2>/dev/null | grep 'Signer #1 certificate SHA-256 digest:' | head -n 1 || true)
+            if [ -n "$SIGNER_PRINT" ]; then
+              CERT_SHA256=$(echo "$SIGNER_PRINT" | sed 's/^.*digest:[[:space:]]*//')
+            fi
+          fi
+          if [ "$CERT_SHA256" = "unavailable" ]; then
+            KEYTOOL_PRINT=$(keytool -printcert -jarfile "$APK_PATH" 2>/dev/null | grep 'SHA256:' | head -n 1 || true)
+            if [ -n "$KEYTOOL_PRINT" ]; then
+              CERT_SHA256=$(echo "$KEYTOOL_PRINT" | sed 's/^[[:space:]]*//')
+            fi
           fi
           ARTIFACT_NAME="android-apk-${GITHUB_SHA::7}"
           echo "APK_PATH=$APK_PATH" >> "$GITHUB_ENV"
