@@ -542,7 +542,9 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       initError = error instanceof Error ? error.message : String(error);
       console.warn(`[chromium-safe-area] 环境准备失败：${initError}`);
     }
-  });
+    // CI runner（2 vCPU）上 Chrome 冷启动 + 首次导航可能超过 10s 默认钩子预算，
+    // 显式放宽到 60s，避免整套用例被判为失败（套件内部仍有 15s 级别的分步超时）。
+  }, 60000);
 
   afterAll(async () => {
     chrome?.ws.close();
