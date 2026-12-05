@@ -12,6 +12,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 
 /**
  * Unit tests for the fixed-root physical erasure used by {@code LOCKED_PENDING_WIPE}.
@@ -40,6 +42,73 @@ public class LocalDataPurgeTest {
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new IOException("mkdirs");
         try (FileOutputStream out = new FileOutputStream(file)) {
             out.write(content.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    /**
+     * Creates a real ancestor alias for {@code target} and returns the aliased view of it.
+     *
+     * <p>The alias is needed because on Android {@code /data/user/0} is an alias of
+     * {@code /data/data}: the purge roots must be reachable under two path spellings, and the
+     * JVM must see {@code getCanonicalPath()} differ from {@code getAbsolutePath()} while the
+     * entry itself is an ordinary directory. A symlink or NTFS junction cannot model this on
+     * Windows because {@code File.getCanonicalPath()} does not resolve reparse points (it keeps
+     * the junction path), so a junction would not look like an alias at all. Instead, a path
+     * spelling through the 8.3 short name of an ancestor is used: it is the same directory
+     * under another absolute path whose canonical form differs, exactly the ancestor-alias
+     * property under test. On Linux/CI a true symbolic link is created, which has the same
+     * property.</p>
+     *
+     * @throws IOException when no alias mechanism is available, so the caller fails the test
+     *     with a clear message instead of silently skipping an alias-dependent scenario.
+     */
+    private static File createAncestorAlias(File target) throws IOException {
+        try {
+            File linkParent = target.getParentFile();
+            File link = new File(linkParent, target.getName() + "-alias");
+            Files.createSymbolicLink(link.toPath(), target.toPath());
+            File aliased = new File(link, "probe-entry");
+            if (!aliased.getAbsolutePath().equals(aliased.getCanonicalPath())) return link;
+            // A JVM whose canonical form resolves the link is fine too, but only if the link
+            // itself still canonicalizes differently somewhere along the path (Linux behavior).
+        } catch (UnsupportedOperationException | IOException | SecurityException ignored) {
+            // Windows without symlink privilege: fall through to the 8.3 short-name alias.
+        }
+        File parent = target.getParentFile();
+        ProcessBuilder builder = new ProcessBuilder(
+            "cmd", "/c", "for %I in (\"" + parent.getAbsolutePath() + "\") do @echo %~sI"
+        ).redirectErrorStream(true);
+        Process process = builder.start();
+        String output;
+        try {
+            output = new String(process.getInputStream().readAllBytes()).trim();
+        } catch (IOException ex) {
+            throw new IOException("could not read 8.3 short-name probe output", ex);
+        }
+        try {
+            if (process.waitFor() != 0 || !output.contains("\\")) {
+                throw new IOException("no 8.3 short-name alias available for " + parent
+                    + " (cmd output: " + output + ")");
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new IOException("8.3 short-name probe interrupted", ex);
+        }
+        File aliasedParent = new File(output);
+        if (aliasedParent.getAbsolutePath().equals(aliasedParent.getCanonicalPath())) {
+            throw new IOException("8.3 short name does not produce a distinct canonical path for " + parent);
+        }
+        return new File(aliasedParent, target.getName());
+    }
+
+    /** Verifies the alias is live: same directory, different absolute vs canonical spelling. */
+    private static void assertLiveAlias(File aliasedTarget) throws IOException {
+        if (!aliasedTarget.isDirectory()) {
+            throw new AssertionError("alias must reach the same directory: " + aliasedTarget);
+        }
+        if (aliasedTarget.getAbsolutePath().equals(aliasedTarget.getCanonicalPath())) {
+            throw new AssertionError("alias is not live: absolute=" + aliasedTarget.getAbsolutePath()
+                + " canonical=" + aliasedTarget.getCanonicalPath());
         }
     }
 
@@ -155,5 +224,83 @@ public class LocalDataPurgeTest {
         assertFalse(new LocalDataPurge.PurgeReport(true, false, true, true, java.util.Arrays.asList("uploads")).complete());
         assertFalse(new LocalDataPurge.PurgeReport(true, true, false, true, java.util.Arrays.asList("uploads-restore")).complete());
         assertFalse(new LocalDataPurge.PurgeReport(true, true, true, false, java.util.Arrays.asList("safety-backups")).complete());
+    }
+
+    @Test
+    public void purgesNonEmptyTargetsUnderAnAncestorPathAlias() throws IOException {
+        // Simulates Android's /data/user/0 → /data/data ancestor alias: the purge roots are
+        // reached through an aliased ancestor, which must not disable child traversal.
+        File realRootData = folder.newFolder("real-root");
+        File aliasedRoot = createAncestorAlias(realRootData);
+        assertLiveAlias(aliasedRoot);
+        File aliasFiles = new File(aliasedRoot, "files");
+        File aliasDatabases = new File(aliasedRoot, "databases");
+
+        LocalDataPurge purge = new LocalDataPurge(aliasDatabases, aliasFiles);
+        write(new File(aliasFiles, "uploads/main/a.webp"), "main");
+        write(new File(aliasFiles, "uploads/deep/nested/b.webp"), "nested");
+        write(new File(aliasFiles, "uploads-restore/b.webp"), "restore");
+        write(new File(aliasFiles, "safety-backups/c.zip"), "zip");
+        write(new File(aliasDatabases, "dafanSQLite.db"), "db");
+        write(new File(aliasDatabases, "dafanSQLite.db-wal"), "wal");
+        write(new File(aliasDatabases, "dafanSQLite.db-shm"), "shm");
+
+        LocalDataPurge.PurgeReport report = purge.run();
+
+        assertTrue(report.complete());
+        assertTrue(report.failed().isEmpty());
+        assertFalse(new File(aliasFiles, "uploads").exists());
+        assertFalse(new File(aliasFiles, "uploads-restore").exists());
+        assertFalse(new File(aliasFiles, "safety-backups").exists());
+        assertFalse(new File(aliasDatabases, "dafanSQLite.db").exists());
+        assertFalse(new File(aliasDatabases, "dafanSQLite.db-wal").exists());
+        assertFalse(new File(aliasDatabases, "dafanSQLite.db-shm").exists());
+        // The same targets must be gone when reached through the real path too, proving the
+        // contents were deleted rather than only the alias entry.
+        assertFalse(new File(realRootData, "files/uploads").exists());
+        assertFalse(new File(realRootData, "files/uploads-restore").exists());
+        assertFalse(new File(realRootData, "files/safety-backups").exists());
+        assertFalse(new File(realRootData, "databases/dafanSQLite.db").exists());
+    }
+
+    @Test
+    public void neverTraversesIntoExternalDirectoriesBehindRealLinks() throws IOException {
+        // An entry that is itself a real link to a directory outside the purge roots must be
+        // removed as an entry but never followed, so the linked external content survives.
+        File outsideDir = folder.newFolder("outside");
+        File secret = new File(outsideDir, "secret.txt");
+        write(secret, "keep");
+
+        File uploadsLink = new File(filesDir, "uploads");
+        File restoreLink = new File(filesDir, "uploads-restore");
+        boolean linked;
+        try {
+            Files.createSymbolicLink(uploadsLink.toPath(), outsideDir.toPath());
+            Files.createSymbolicLink(restoreLink.toPath(), outsideDir.toPath());
+            linked = true;
+        } catch (UnsupportedOperationException | IOException | SecurityException ex) {
+            // Windows without SeCreateSymbolicLinkPrivilege (no admin, no developer mode) and
+            // without the Windows 11 sudo path cannot create a real link. An NTFS junction is
+            // NOT a substitute: probing on this host shows File.getCanonicalPath() keeps the
+            // junction path, so the JVM reports it as an ordinary directory and the link guard
+            // would never be exercised. The Linux CI runner executes this case for real; on a
+            // Windows host the equivalent guard is covered by the on-device run (a real symlink
+            // is created in the emulator's app-private tree with root) recorded in the M5-1
+            // evidence. Skipping here is explicit, not a silent pass of the guard.
+            System.out.println(
+                "Skipping real-link no-traversal case on this host: " + ex.getMessage());
+            org.junit.Assume.assumeTrue(
+                "Real symbolic links are unavailable on this host", false);
+            return;
+        }
+        // Precondition: the JVM must actually see the links as links (canonical != absolute).
+        assertTrue("uploads link must be seen as a real link by the JVM",
+            !uploadsLink.getCanonicalPath().equals(uploadsLink.getAbsolutePath()));
+
+        LocalDataPurge.PurgeReport report = purge.run();
+
+        assertFalse(Files.exists(uploadsLink.toPath(), LinkOption.NOFOLLOW_LINKS));
+        assertFalse(Files.exists(restoreLink.toPath(), LinkOption.NOFOLLOW_LINKS));
+        assertTrue("external content behind the link must never be traversed", secret.isFile());
     }
 }

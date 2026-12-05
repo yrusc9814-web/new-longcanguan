@@ -251,7 +251,7 @@ curl -i https://<你的-worker>.<子域>.workers.dev/api/household/me
 | 健康检查                       | `200 {"status":"ok","bindings":{"householdHub":true}}`             |
 | 无令牌访问 `/api/household/me` | `401 {"code":"UNAUTHORIZED"}`                                      |
 | APK 字节大小                   | `26,257,430`                                                       |
-| APK SHA-256                    | `E5A389DEFEE395DED9B8E0F76315C572CA9816D6E5A96D6AED7F466A28F1DED3` |
+| APK SHA-256                    | `867BB6A53AA178CB5F4B2041D09F0B0CAA4BB535B7CC5F64D3A218134C651D5D` |
 | 签名方案                       | V1 / V2 / V3 全部通过                                              |
 | 证书 SHA-256                   | `cf00e7c3723aa1747205b93224ad203205a8fed9ee32f41ffcdb6b8ad30867e9` |
 | 密钥算法                       | RSA 4096                                                           |
@@ -320,39 +320,33 @@ curl -i https://<你的-worker>.<子域>.workers.dev/api/household/me
 | 数据库文件擦除                        | `databases/dafanSQLite.db`、`-wal`、`-shm` 全部消失                         |
 | Keystore 令牌擦除                     | `no_backup/security/member-token.bin` 消失                                  |
 | 撤权提示落盘                          | `member-removed-notice.json` 写入正确的 householdId / memberId / wipedAt    |
-| **`files/uploads/` 擦除**             | **未通过：目录与文件残留，`purgeLocalData` 返回 `uploadsRemoved:false`**    |
+| **`files/uploads/` 擦除**             | **通过：`uploadsRemoved:true`，目录与内含 WebP（含嵌套子目录）全部消失**    |
+| `files/uploads-restore/` 擦除         | 通过：`restoreRemoved:true`，含 staged 恢复图片一并消失                     |
+| `files/safety-backups/` 擦除          | 通过：`safetyBackupsRemoved:true`，安全备份 zip 消失                        |
+| `purgeLocalData()` 最终返回           | `{"complete":true,"failed":[]}`（连续两次调用均完整）                       |
+| 门禁解除                              | `gate-state.txt` 回到 `v1\|0\|0`（`lockedPendingWipe=0`）                   |
+| 被踢端自动重载后单机可用              | 无需强杀进程：`/health` 正常、新建菜谱成功、`bound=false`                   |
+| 馆主与第三成员 C 端                   | 零影响（`/api/household/me` 200，成员列表完整，C 端 `pull` 正常）           |
 | 正式签名 APK 安装                     | 通过（`versionCode=1`、`versionName=1.0`、证书指纹一致）                    |
 | `adb install -r` 同签名覆盖升级保数据 | 通过（升级后业务表与文件均保留）                                            |
 
-> 场景 4 的 `files/uploads/` 残留是**已稳定复现的真实缺陷**，与云端和注入方式都无关。
+> 场景 4 现在跑通的是修复后的正式签名 APK：撤权后 `AppSecurity.purgeLocalData()` 两次都返回
+> `complete:true` / `failed:[]`，`databases/`、`files/uploads/`（含嵌套子目录中的真实 WebP 主图与缩略图）、
+> `files/uploads-restore/`、`files/safety-backups/` 与 `no_backup/security/member-token.bin` 全部清零，
+> 门禁写回 `v1|0|0`，被踢设备自动重载后立刻可以正常读写单机库（`/health` ok、新建菜谱成功）。
 >
-> **实测事实**（同一台模拟器、同一份正式签名 APK、同一套 `purgeLocalData()`）：
+> 修复前同一套复现步骤会稳定得到 `complete:false` / `failed:["uploads"]`。根因与修复：
+> `LocalDataPurge.isSymlink()` 原来把 `new File(parent.getCanonicalFile(), name).getCanonicalFile()` 的
+> 路径字符串与 `file.getAbsolutePath()` 比较；应用私有目录的祖先 `/data/user/0` 是 `/data/data` 的别名，
+> canonical 解析给出另一拼写，于是**每个普通子目录都被误判为链接**，`deleteTree` 不枚举子项，
+> 非空目录必然删除失败。修复后比较的是「同一 canonical 父目录下」的规范化路径与绝对路径：
+> 祖先别名被抵消，而真正的链接（`getCanonicalFile()` 解析到父目录之外的目标）仍判为链接，
+> 只删链接本身、绝不越界遍历外部目录。
 >
-> | 目录状态                       | `purgeLocalData()` 结果                                  |
-> | ------------------------------ | -------------------------------------------------------- |
-> | `files/uploads/` 为空目录      | `complete: true`，目录消失                               |
-> | `files/uploads/` 内有 1 个文件 | `complete: false`，`failed: ["uploads"]`，文件与目录均在 |
->
-> 对 `safety-backups/` 的观察方向一致：目录不存在时 `complete: true`。
-> 由此可确定：**问题出在"非空目录的递归删除"这一路径**，与文件属主、mode、SELinux 上下文无关
-> （应用自己写入的 `uploads/exp1.webp` 与 adb 注入的文件，标签均为 `u:object_r:app_data_file:s0:c216,c256,c512,c768`、均为 `u0_a216`、均为 `mode 600`）。
->
-> **代码层面的高度可疑点**（尚未用插桩日志最终确证）：
-> `LocalDataPurge.deleteTree()` 只在 `isSymlink(entry)` 为 `false` 时枚举子项；
-> 而 `isSymlink()` 用 `new File(parent.getCanonicalFile(), name).getCanonicalFile()` 的**路径字符串**与 `file.getAbsolutePath()` 比较。
-> 应用进程里 `Context.getFilesDir()` 返回 `/data/user/0/<pkg>/files`，在部分数据分区布局下
-> `/data/data/<pkg>` 与 `/data/user/0/<pkg>` 是**同一 inode 的双重绑定挂载**（本次已在模拟器上实测二者 inode 相同），
-> 因此 canonical 解析可能给出另一别名，字符串不等 → 普通目录被误判为符号链接 → 不递归 → 非空目录删除失败。
-> 这解释了"空目录能删、非空删不掉"的全部观察，但"canonical 是否真的改了别名"仍需一行日志确认。
->
-> 影响：一旦被踢成员的 `uploads/` 里有图片，`purgeLocalData()` 返回 `complete:false`，
-> 门禁按设计保持 `LOCKED_PENDING_WIPE` 不放行，该成员会卡在"已移出但本地数据无法清空"的状态
-> （本地 API 全部 `403`，不能回到单机版）。**这是必须修的真实问题。**
->
-> JVM 单测（`LocalDataPurgeTest` 8 项）全部通过，因为 `TemporaryFolder` 下 canonical 路径与绝对路径一致，
-> 覆盖不到真实 Android 的挂载别名。修复方向：改用 `java.nio.file.Files.isSymbolicLink(path)` 或 `android.system.Os.lstat()`
-> 直接判定，不再比较路径字符串；并补一条覆盖"非空目录"的 Android 仪器测试。
-> 修复需要改 `packages/mobile-app/android/.../security/LocalDataPurge.java` 并重新出包，不属于本次 M5-1 的交付范围，已在交付中列为待决策。
+> 回归覆盖：`LocalDataPurgeTest` 新增「祖先别名下的非空目标擦除」（NTFS 8.3 短名 / Linux 符号链接构造
+> 真实 `absolute ≠ canonical`，旧实现必败）与「真链接防越界」两项；模拟器侧另用 root 在
+> `files/uploads` 建了指向 purge 根之外（应用 cache 目录）的真符号链接，`purgeLocalData()` 删掉链接
+> 但保留外部的 `secret.txt`。设备实测明细见 `C:\Users\VIVI\.m5-evidence\T010c-fix-and-reverify.md`。
 
 ## 六、安全与隐私要点
 

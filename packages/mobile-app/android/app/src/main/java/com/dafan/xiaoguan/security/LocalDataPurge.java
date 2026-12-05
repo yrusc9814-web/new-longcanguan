@@ -107,13 +107,19 @@ public final class LocalDataPurge {
         entry.delete();
     }
 
+    /**
+     * Detects whether a path is a real link pointing outside its parent.
+     *
+     * <p>The comparison normalizes the path against the canonical parent only, so an ancestor
+     * alias such as Android's {@code /data/user/0 → /data/data} does not make every ordinary
+     * directory look like a link; a genuine link to an external location is still detected.</p>
+     */
     private static boolean isSymlink(File file) {
         try {
-            File canonicalParent = file.getParentFile() == null
-                ? null
-                : file.getParentFile().getCanonicalFile();
-            File canonical = new File(canonicalParent, file.getName()).getCanonicalFile();
-            return !canonical.getPath().equals(file.getAbsolutePath());
+            File fileInCanonicalParent = file.getParentFile() == null
+                ? file
+                : new File(file.getParentFile().getCanonicalFile(), file.getName());
+            return !fileInCanonicalParent.getCanonicalFile().equals(fileInCanonicalParent.getAbsoluteFile());
         } catch (Exception ex) {
             // Unknown paths are treated as links, so they are deleted but never traversed.
             return true;
