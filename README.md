@@ -324,20 +324,35 @@ curl -i https://<你的-worker>.<子域>.workers.dev/api/household/me
 | 正式签名 APK 安装                     | 通过（`versionCode=1`、`versionName=1.0`、证书指纹一致）                    |
 | `adb install -r` 同签名覆盖升级保数据 | 通过（升级后业务表与文件均保留）                                            |
 
-> 场景 4 的 `files/uploads/` 残留是一个**已定位的真实缺陷**，与云端无关：
-> `LocalDataPurge.isSymlink()` 用「父目录 canonical 路径 + 文件名」与「绝对路径」比较来判断符号链接。
-> 在 Android 应用进程的挂载命名空间中，`Context.getFilesDir()` 给出 `/data/user/0/<pkg>/files`，
-> 而 `getCanonicalFile()` 会解析成 `/data/data/<pkg>/files`，两者字符串不等，
-> 于是**任何普通目录都被误判为符号链接**，`deleteTree` 不递归子项、只删目录本身，非空目录必然删不掉。
-> `uploads/` 为空时现象隐藏（空目录能删），一旦里面有图片，被踢成员就会被永久锁在 `LOCKED_PENDING_WIPE`。
+> 场景 4 的 `files/uploads/` 残留是**已稳定复现的真实缺陷**，与云端和注入方式都无关。
 >
-> 复现与排除过程：应用自己写入的 `uploads/repro-app-written.webp` 与 adb 注入的文件表现完全一致（同 SELinux 标签、同属主、同 mode 600），
-> 说明与注入方式无关；用 `adb root` 手工删除该文件后同一 `purgeLocalData()` 立刻返回 `complete:true`，
-> 从而锁定问题在 `deleteTree` 对非空目录的处理。JVM 单测（`LocalDataPurgeTest` 8 项）全部通过，
-> 因为 `TemporaryFolder` 的 canonical 路径与绝对路径一致，无法覆盖真实 Android 挂载命名空间。
+> **实测事实**（同一台模拟器、同一份正式签名 APK、同一套 `purgeLocalData()`）：
 >
-> 该缺陷需要改 `packages/mobile-app/android/.../security/LocalDataPurge.java`（不再用 `getCanonicalFile()` 判链，
-> 改用 `Files.isSymbolicLink()` / `Os.lstat`）并重新出包，属于本次 M5-1 交付范围之外，已在交付中列为待决策。
+> | 目录状态                       | `purgeLocalData()` 结果                                  |
+> | ------------------------------ | -------------------------------------------------------- |
+> | `files/uploads/` 为空目录      | `complete: true`，目录消失                               |
+> | `files/uploads/` 内有 1 个文件 | `complete: false`，`failed: ["uploads"]`，文件与目录均在 |
+>
+> 对 `safety-backups/` 的观察方向一致：目录不存在时 `complete: true`。
+> 由此可确定：**问题出在"非空目录的递归删除"这一路径**，与文件属主、mode、SELinux 上下文无关
+> （应用自己写入的 `uploads/exp1.webp` 与 adb 注入的文件，标签均为 `u:object_r:app_data_file:s0:c216,c256,c512,c768`、均为 `u0_a216`、均为 `mode 600`）。
+>
+> **代码层面的高度可疑点**（尚未用插桩日志最终确证）：
+> `LocalDataPurge.deleteTree()` 只在 `isSymlink(entry)` 为 `false` 时枚举子项；
+> 而 `isSymlink()` 用 `new File(parent.getCanonicalFile(), name).getCanonicalFile()` 的**路径字符串**与 `file.getAbsolutePath()` 比较。
+> 应用进程里 `Context.getFilesDir()` 返回 `/data/user/0/<pkg>/files`，在部分数据分区布局下
+> `/data/data/<pkg>` 与 `/data/user/0/<pkg>` 是**同一 inode 的双重绑定挂载**（本次已在模拟器上实测二者 inode 相同），
+> 因此 canonical 解析可能给出另一别名，字符串不等 → 普通目录被误判为符号链接 → 不递归 → 非空目录删除失败。
+> 这解释了"空目录能删、非空删不掉"的全部观察，但"canonical 是否真的改了别名"仍需一行日志确认。
+>
+> 影响：一旦被踢成员的 `uploads/` 里有图片，`purgeLocalData()` 返回 `complete:false`，
+> 门禁按设计保持 `LOCKED_PENDING_WIPE` 不放行，该成员会卡在"已移出但本地数据无法清空"的状态
+> （本地 API 全部 `403`，不能回到单机版）。**这是必须修的真实问题。**
+>
+> JVM 单测（`LocalDataPurgeTest` 8 项）全部通过，因为 `TemporaryFolder` 下 canonical 路径与绝对路径一致，
+> 覆盖不到真实 Android 的挂载别名。修复方向：改用 `java.nio.file.Files.isSymbolicLink(path)` 或 `android.system.Os.lstat()`
+> 直接判定，不再比较路径字符串；并补一条覆盖"非空目录"的 Android 仪器测试。
+> 修复需要改 `packages/mobile-app/android/.../security/LocalDataPurge.java` 并重新出包，不属于本次 M5-1 的交付范围，已在交付中列为待决策。
 
 ## 六、安全与隐私要点
 
