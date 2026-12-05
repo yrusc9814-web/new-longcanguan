@@ -4,6 +4,9 @@ coverage/
 .wrangler/
 *.tsbuildinfo
 
+# Locally exported install packages and signing material must never be committed.
+/release/
+
 .env
 .env.*
 .dev.vars
