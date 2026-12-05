@@ -254,6 +254,19 @@ curl -i https://<你的-worker>.<子域>.workers.dev/api/household/me
 | APK SHA-256                    | `E5A389DEFEE395DED9B8E0F76315C572CA9816D6E5A96D6AED7F466A28F1DED3` |
 | 签名方案                       | V1 / V2 / V3 全部通过                                              |
 | 证书 SHA-256                   | `cf00e7c3723aa1747205b93224ad203205a8fed9ee32f41ffcdb6b8ad30867e9` |
+| 密钥算法                       | RSA 4096                                                           |
+
+同签名的云端产线交叉核对（`Android APK` 工作流，commit `f135f56`）：
+
+| 项目         | 值                                                                  |
+| ------------ | ------------------------------------------------------------------- |
+| 签名来源     | `Signing: Release keystore (GitHub Secrets)`                        |
+| 证书 SHA-256 | `cf00e7c3723aa1747205b93224ad203205a8fed9ee32f41ffcdb6b8ad30867e9`  |
+| 签名方案     | V1 / V2 通过（v3 由本地产线 v3 签署，二者证书相同、可互相覆盖升级） |
+| 产物字节大小 | `26,257,236`                                                        |
+| 产物 SHA-256 | `00408134207B01D2C3C0B56CAAD6EF39438F41EC83C9E5F2303B28421D0B5C39`  |
+
+> 两个 APK 字节不同（构建环境差异），但证书指纹完全相同，因此 `adb install -r` 覆盖升级会被 Android 视为同一签名，数据保留。
 
 ### 场景 1：纯离线全业务 + 本地提交耗时
 
@@ -317,7 +330,14 @@ curl -i https://<你的-worker>.<子域>.workers.dev/api/household/me
 > 而 `getCanonicalFile()` 会解析成 `/data/data/<pkg>/files`，两者字符串不等，
 > 于是**任何普通目录都被误判为符号链接**，`deleteTree` 不递归子项、只删目录本身，非空目录必然删不掉。
 > `uploads/` 为空时现象隐藏（空目录能删），一旦里面有图片，被踢成员就会被永久锁在 `LOCKED_PENDING_WIPE`。
-> 该缺陷需要改 `packages/mobile-app/android/.../security/LocalDataPurge.java` 并重新出包，属于本次 M5-1 范围之外，已在交付中列为待决策。
+>
+> 复现与排除过程：应用自己写入的 `uploads/repro-app-written.webp` 与 adb 注入的文件表现完全一致（同 SELinux 标签、同属主、同 mode 600），
+> 说明与注入方式无关；用 `adb root` 手工删除该文件后同一 `purgeLocalData()` 立刻返回 `complete:true`，
+> 从而锁定问题在 `deleteTree` 对非空目录的处理。JVM 单测（`LocalDataPurgeTest` 8 项）全部通过，
+> 因为 `TemporaryFolder` 的 canonical 路径与绝对路径一致，无法覆盖真实 Android 挂载命名空间。
+>
+> 该缺陷需要改 `packages/mobile-app/android/.../security/LocalDataPurge.java`（不再用 `getCanonicalFile()` 判链，
+> 改用 `Files.isSymbolicLink()` / `Os.lstat`）并重新出包，属于本次 M5-1 交付范围之外，已在交付中列为待决策。
 
 ## 六、安全与隐私要点
 
