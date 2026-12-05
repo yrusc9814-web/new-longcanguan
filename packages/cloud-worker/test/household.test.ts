@@ -2,7 +2,7 @@
  * VAN-206 家庭管理路由的真实 workerd 集成验收（HTTP 面）。
  *
  * 所有断言都打在真实 Miniflare/workerd 上：SQLite Durable Object、真实
- * WebSocket、真实 R2。本文件只做 HTTP 契约与权限矩阵；WebSocket/休眠/图片
+ * WebSocket、真实 SQLite 分块图片存储。本文件只做 HTTP 契约与权限矩阵；WebSocket/休眠/图片
  * 生命周期在 `household-ws.test.ts`。
  */
 

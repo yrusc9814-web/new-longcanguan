@@ -19,7 +19,13 @@ export type MemberRevokedFailure = MemberRevokedResponse & {
   readonly status: 403;
 };
 
-export type CloudFailure = CloudErrorFailure | MemberRevokedFailure;
+/**
+ * 图片存储配额失败。`STORAGE_QUOTA_EXCEEDED` 不在 shared 的 CloudErrorCode 中
+ * （shared 严禁修改），因此本地扩展 failure 联合类型。
+ */
+export type StorageQuotaFailure = { readonly code: 'STORAGE_QUOTA_EXCEEDED'; readonly status: 413 };
+
+export type CloudFailure = CloudErrorFailure | MemberRevokedFailure | StorageQuotaFailure;
 
 export function cloudError(failure: CloudFailure): Response {
   const headers: Record<string, string> = { 'cache-control': 'no-store' };
@@ -35,6 +41,11 @@ export function cloudError(failure: CloudFailure): Response {
   if (failure.code === 'EPOCH_MISMATCH') {
     const body: EpochMismatchResponse = { code: failure.code, currentEpoch: failure.currentEpoch };
     return Response.json(body, { status: failure.status, headers });
+  }
+
+  if (failure.code === 'STORAGE_QUOTA_EXCEEDED') {
+    // 配额失败不在 shared 的 CloudErrorResponse 契约内，本地直接输出同形状响应。
+    return Response.json({ code: failure.code }, { status: failure.status, headers });
   }
 
   if (failure.code === 'RATE_LIMITED') {

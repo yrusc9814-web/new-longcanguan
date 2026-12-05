@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -5,8 +6,21 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
 import worker, { HouseholdHub, type Env } from '../src/index';
+import { IMAGE_CHUNK_BYTES } from '../src/image-protocol';
 
 const SRC_DIR = fileURLToPath(new URL('../src/', import.meta.url).href);
+
+type HubRpc = Partial<
+  Pick<
+    HouseholdHub,
+    | 'readImage'
+    | 'readImageChunk'
+    | 'preflightImage'
+    | 'putImageChunk'
+    | 'commitImage'
+    | 'deleteImageChunks'
+  >
+>;
 
 interface Harness {
   env: Env;
@@ -18,10 +32,7 @@ interface Harness {
   response: Response;
 }
 
-function createHarness(
-  rpc: Partial<Pick<HouseholdHub, 'readImage' | 'preflightImage' | 'commitImage'>> = {},
-  bucket: Partial<Pick<R2Bucket, 'get' | 'put' | 'delete'>> = {},
-): Harness {
+function createHarness(rpc: HubRpc = {}): Harness {
   const forwarded: Request[] = [];
   const names: string[] = [];
   const response = new Response(JSON.stringify({ ok: true, at: 'stub' }), {
@@ -47,9 +58,10 @@ function createHarness(
     },
   };
 
+  // 图片分块存在 DO 自己的 SQLite，外层只持有 DO namespace。
   const env = {
     HOUSEHOLD_HUB: namespace,
-    PRIVATE_BUCKET: bucket,
+    MAX_IMAGE_STORAGE_BYTES: undefined,
   };
 
   return { env: env as unknown as Env, forwarded, names, response };
@@ -131,7 +143,8 @@ function stripDurableObjectClasses(source: string): string {
   return out + source.slice(cursor);
 }
 
-const OUTER_BODY_ACCESS: ReadonlyArray<readonly [string, RegExp]> = [
+/** `index.ts` 仍必须是纯转发：不读 body、不解析、不哈希。 */
+const INDEX_BODY_ACCESS: ReadonlyArray<readonly [string, RegExp]> = [
   ['request.json()', /\b(?:request|req)\s*\.\s*json\s*\(/],
   ['request.text()', /\b(?:request|req)\s*\.\s*text\s*\(/],
   ['request.arrayBuffer()', /\b(?:request|req)\s*\.\s*arrayBuffer\s*\(/],
@@ -145,6 +158,41 @@ const OUTER_BODY_ACCESS: ReadonlyArray<readonly [string, RegExp]> = [
   ['sha256() helper', /\bsha256(?:Hex|Of|Digest|Base64)?\s*\(/i],
 ];
 
+/**
+ * `image-proxy.ts` 必须读取整段图片字节并算 SHA-256（外层完整性校验），
+ * 因此允许 body 读取与 digest；但仍不得解析任何结构化载荷。
+ * 内存上限由生产侧限制在 10 MiB 的单张图片大小内。
+ */
+const IMAGE_PROXY_STRUCTURE_ACCESS: ReadonlyArray<readonly [string, RegExp]> = [
+  ['request.json()', /\b(?:request|req)\s*\.\s*json\s*\(/],
+  ['request.text()', /\b(?:request|req)\s*\.\s*text\s*\(/],
+  ['JSON.parse()', /\bJSON\s*\.\s*parse\s*\(/],
+];
+
+function sha256Hex(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function imageBytes(length: number, seed = 7): Uint8Array<ArrayBuffer> {
+  const body = new Uint8Array(length);
+  for (let index = 0; index < length; index += 1) {
+    body[index] = (index * 31 + seed) & 0xff;
+  }
+  return body;
+}
+
+function foundImage(overrides: Partial<Record<string, unknown>> = {}) {
+  return {
+    kind: 'found',
+    objectKey: 'images/object/main/key',
+    contentSha256: 'a'.repeat(64),
+    sizeBytes: 5,
+    mimeType: 'image/webp',
+    chunkCount: 1,
+    ...overrides,
+  };
+}
+
 describe('GET /api/cloud/health', () => {
   it('returns ok payload with binding status', async () => {
     const res = await call(createHarness(), '/api/cloud/health');
@@ -154,7 +202,7 @@ describe('GET /api/cloud/health', () => {
     await expect(res.json()).resolves.toEqual({
       status: 'ok',
       service: 'cloud-worker',
-      bindings: { householdHub: true, privateBucket: true },
+      bindings: { householdHub: true },
     });
   });
 
@@ -296,15 +344,23 @@ describe('image and WebSocket routes', () => {
     },
   );
 
-  it('reads the R2 stream in the Worker with DO RPC authorization before and after bucket.get', async () => {
-    const readImage = vi.fn().mockResolvedValue({ kind: 'found', objectKey: 'object-key' });
-    const get = vi.fn().mockResolvedValue({
-      body: streamingBody([new Uint8Array(BODY_BYTES)]),
-      size: BODY_BYTES.length,
-      httpEtag: 'fixture-etag',
-      writeHttpMetadata: vi.fn(),
+  it('authorizes twice around chunk reads and assembles the response from image_chunks', async () => {
+    // 分块按下标 * 1 MiB 定位，因此二块图必须跨过 1 MiB 边界。
+    const body = imageBytes(IMAGE_CHUNK_BYTES + 2);
+    const sha = sha256Hex(body);
+    const first = foundImage({
+      contentSha256: sha,
+      sizeBytes: body.byteLength,
+      chunkCount: 2,
     });
-    const harness = createHarness({ readImage }, { get });
+    const readImage = vi.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(first);
+    const readImageChunk = vi
+      .fn()
+      .mockImplementation(
+        async (_key: string, index: number) =>
+          body.slice(index * IMAGE_CHUNK_BYTES, (index + 1) * IMAGE_CHUNK_BYTES).buffer,
+      );
+    const harness = createHarness({ readImage, readImageChunk });
     const authorization = 'Bearer fixture';
 
     const response = await call(harness, '/api/sync/images/abc?variant=thumb', {
@@ -312,21 +368,46 @@ describe('image and WebSocket routes', () => {
     });
 
     expect(response.status).toBe(200);
-    expect(Array.from(new Uint8Array(await response.arrayBuffer()))).toEqual(BODY_BYTES);
+    const received = new Uint8Array(await response.arrayBuffer());
+    expect(received.byteLength).toBe(body.byteLength);
+    expect(sha256Hex(received)).toBe(sha);
+    expect(response.headers.get('content-type')).toBe('image/webp');
+    expect(response.headers.get('content-length')).toBe(String(body.byteLength));
+    expect(response.headers.get('etag')).toBe(`"${sha}"`);
+    expect(response.headers.get('x-content-sha256')).toBe(sha);
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+
     expect(readImage.mock.calls).toEqual([
       [authorization, { assetSha256: 'abc', variant: 'thumb' }],
       [authorization, { assetSha256: 'abc', variant: 'thumb' }],
     ]);
-    expect(get).toHaveBeenCalledExactlyOnceWith('object-key');
-    expect(readImage.mock.invocationCallOrder[0]).toBeLessThan(get.mock.invocationCallOrder[0]);
-    expect(get.mock.invocationCallOrder[0]).toBeLessThan(readImage.mock.invocationCallOrder[1]);
+    expect(readImageChunk.mock.calls).toEqual([
+      [first.objectKey, 0],
+      [first.objectKey, 1],
+    ]);
+    // readImage → readImageChunk(0,1) → readImage 复核。
+    const order = [
+      readImage.mock.invocationCallOrder[0],
+      readImageChunk.mock.invocationCallOrder[0],
+      readImageChunk.mock.invocationCallOrder[1],
+      readImage.mock.invocationCallOrder[1],
+    ];
+    expect([...order].sort((left, right) => left - right)).toEqual(order);
     expect(harness.forwarded).toEqual([]);
   });
 
   it('checks upload metadata by DO RPC and leaves the body unread on an idempotent write', async () => {
     const preflightImage = vi.fn().mockResolvedValue({ kind: 'existing' });
-    const put = vi.fn();
-    const harness = createHarness({ preflightImage }, { put });
+    const putImageChunk = vi.fn();
+    const commitImage = vi.fn();
+    const deleteImageChunks = vi.fn();
+    const harness = createHarness({
+      preflightImage,
+      putImageChunk,
+      commitImage,
+      deleteImageChunks,
+    });
     const authorization = 'Bearer fixture';
     const { request } = bodyRequest('https://cloud.dafan.test/api/sync/images/abc', 'PUT', {
       authorization,
@@ -344,9 +425,153 @@ describe('image and WebSocket routes', () => {
       contentLength: String(BODY_BYTES.length),
       contentSha256: null,
     });
-    expect(put).not.toHaveBeenCalled();
+    expect(putImageChunk).not.toHaveBeenCalled();
+    expect(commitImage).not.toHaveBeenCalled();
+    expect(deleteImageChunks).not.toHaveBeenCalled();
     expect(harness.forwarded).toEqual([]);
     await expectUntouchedBody(request);
+  });
+
+  it('rejects an upload whose bytes do not match the declared length or digest, staging nothing', async () => {
+    const body = imageBytes(64);
+    const sha = sha256Hex(body);
+    const staged = (sizeBytes: number) => ({
+      assetSha256: sha,
+      variant: 'main',
+      contentSha256: sha,
+      sizeBytes,
+      mimeType: 'image/webp',
+      epoch: 1,
+      objectKey: `images/${sha}/main/key`,
+    });
+
+    const put = async (overrides: { declared: number; actual: Uint8Array }) => {
+      const putImageChunk = vi.fn().mockResolvedValue({ ok: true });
+      const commitImage = vi.fn();
+      const deleteImageChunks = vi.fn();
+      const harness = createHarness({
+        preflightImage: vi
+          .fn()
+          .mockResolvedValue({ kind: 'upload', upload: staged(overrides.declared) }),
+        putImageChunk,
+        commitImage,
+        deleteImageChunks,
+      });
+      const response = await worker.fetch(
+        new Request(`https://cloud.dafan.test/api/sync/images/${sha}`, {
+          method: 'PUT',
+          headers: {
+            authorization: 'Bearer fixture',
+            'content-type': 'image/webp',
+            'content-length': String(overrides.declared),
+            'x-household-epoch': '1',
+          },
+          body: overrides.actual,
+        }),
+        harness.env,
+      );
+      return { response, putImageChunk, commitImage, deleteImageChunks, harness };
+    };
+
+    // body 比声明长：外层必须提前截断并拒绝，不写任何块。
+    const longer = await put({ declared: body.byteLength, actual: imageBytes(65) });
+    expect(longer.response.status).toBe(400);
+    await expect(longer.response.json()).resolves.toEqual({ code: 'INVALID_FILE' });
+    expect(longer.putImageChunk).not.toHaveBeenCalled();
+    expect(longer.commitImage).not.toHaveBeenCalled();
+
+    // body 比声明短：读完发现字节不足，同样拒绝且零块。
+    const shorter = await put({ declared: body.byteLength + 1, actual: body });
+    expect(shorter.response.status).toBe(400);
+    await expect(shorter.response.json()).resolves.toEqual({ code: 'INVALID_FILE' });
+    expect(shorter.putImageChunk).not.toHaveBeenCalled();
+    expect(shorter.commitImage).not.toHaveBeenCalled();
+
+    // 内容哈希不匹配：路径 sha 与真实字节不符。
+    const digestPutChunk = vi.fn().mockResolvedValue({ ok: true });
+    const digestCommit = vi.fn();
+    const digestHarness = createHarness({
+      preflightImage: vi
+        .fn()
+        .mockResolvedValue({ kind: 'upload', upload: staged(body.byteLength) }),
+      putImageChunk: digestPutChunk,
+      commitImage: digestCommit,
+      deleteImageChunks: vi.fn(),
+    });
+    const tampered = body.slice();
+    tampered[0] ^= 0xff;
+    const badDigest = await worker.fetch(
+      new Request(`https://cloud.dafan.test/api/sync/images/${sha}`, {
+        method: 'PUT',
+        headers: {
+          authorization: 'Bearer fixture',
+          'content-type': 'image/webp',
+          'content-length': String(body.byteLength),
+          'x-household-epoch': '1',
+        },
+        body: tampered,
+      }),
+      digestHarness.env,
+    );
+    expect(badDigest.status).toBe(400);
+    await expect(badDigest.json()).resolves.toEqual({ code: 'INVALID_FILE' });
+    expect(digestPutChunk).not.toHaveBeenCalled();
+    expect(digestCommit).not.toHaveBeenCalled();
+  });
+
+  it('slices a verified upload into 1 MiB chunks, commits it and cleans up on conflict', async () => {
+    const body = imageBytes(Math.round(IMAGE_CHUNK_BYTES * 2.5));
+    const sha = sha256Hex(body);
+    const upload = {
+      assetSha256: sha,
+      variant: 'main',
+      contentSha256: sha,
+      sizeBytes: body.byteLength,
+      mimeType: 'image/webp',
+      epoch: 1,
+      objectKey: `images/${sha}/main/key`,
+    };
+    const preflightImage = vi.fn().mockResolvedValue({ kind: 'upload', upload });
+    const putImageChunk = vi.fn().mockResolvedValue({ ok: true });
+    const commitImage = vi.fn().mockResolvedValue({ code: 'CONFLICT', status: 409 });
+    const deleteImageChunks = vi.fn().mockResolvedValue(undefined);
+    const harness = createHarness({
+      preflightImage,
+      putImageChunk,
+      commitImage,
+      deleteImageChunks,
+    });
+
+    const response = await worker.fetch(
+      new Request(`https://cloud.dafan.test/api/sync/images/${sha}`, {
+        method: 'PUT',
+        headers: {
+          authorization: 'Bearer fixture',
+          'content-type': 'image/webp',
+          'content-length': String(body.byteLength),
+          'x-household-epoch': '1',
+        },
+        body,
+      }),
+      harness.env,
+    );
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ code: 'CONFLICT' });
+    expect(putImageChunk).toHaveBeenCalledTimes(3);
+    for (const [index, callArgs] of putImageChunk.mock.calls.entries()) {
+      const [key, chunkIndex, data] = callArgs as [string, number, ArrayBuffer];
+      expect(key).toBe(upload.objectKey);
+      expect(chunkIndex).toBe(index);
+      const start = index * IMAGE_CHUNK_BYTES;
+      const expected = body.slice(start, Math.min(start + IMAGE_CHUNK_BYTES, body.byteLength));
+      // 逐字节等价的紧凑断言：长度 + SHA-256 全等（避免 1 MiB 数组的逐元素深比较开销）。
+      expect(data.byteLength).toBe(expected.byteLength);
+      expect(sha256Hex(new Uint8Array(data))).toBe(sha256Hex(expected));
+    }
+    expect(commitImage).toHaveBeenCalledExactlyOnceWith('Bearer fixture', upload);
+    expect(deleteImageChunks).toHaveBeenCalledExactlyOnceWith(upload.objectKey);
+    expect(harness.forwarded).toEqual([]);
   });
 
   it('forwards the original WebSocket upgrade and its ticket query', async () => {
@@ -365,22 +590,24 @@ describe('outer Worker stays CPU-cheap (static)', () => {
     const outer = stripComments(
       stripDurableObjectClasses(readFileSync(join(SRC_DIR, 'index.ts'), 'utf8')),
     );
-    const violations = OUTER_BODY_ACCESS.filter(([, pattern]) => pattern.test(outer)).map(
+    const violations = INDEX_BODY_ACCESS.filter(([, pattern]) => pattern.test(outer)).map(
       ([label]) => label,
     );
 
-    expect(violations, 'index.ts must stay a streaming proxy').toEqual([]);
+    expect(violations, 'index.ts must stay a pure forwarding proxy').toEqual([]);
   });
 
-  it('src/image-proxy.ts streams image bytes without buffering or hashing them in JavaScript', () => {
+  it('src/image-proxy.ts reads bytes for integrity but never parses structured payloads', () => {
+    // 读取整段 body 与计算 SHA-256 已移到外层（内存上限受生产侧 10 MiB 图片大小约束），
+    // 但这里仍禁止任何 JSON/文本解析，保持“外层不解析结构”的意图。
     const outer = stripComments(
       stripDurableObjectClasses(readFileSync(join(SRC_DIR, 'image-proxy.ts'), 'utf8')),
     );
-    const violations = OUTER_BODY_ACCESS.filter(([, pattern]) => pattern.test(outer)).map(
-      ([label]) => label,
-    );
+    const violations = IMAGE_PROXY_STRUCTURE_ACCESS.filter(([, pattern]) =>
+      pattern.test(outer),
+    ).map(([label]) => label);
 
-    expect(violations, 'image-proxy.ts must stream image bytes to R2').toEqual([]);
+    expect(violations, 'image-proxy.ts must not parse structured payloads').toEqual([]);
   });
 
   it('keeps the default worker, named Env and HouseholdHub exports', () => {

@@ -22,8 +22,10 @@ import {
 import { AuthAttempts } from './auth-attempts';
 import { cloudError, type CloudFailure } from './http';
 import {
+  IMAGE_CHUNK_BYTES,
   parseImageTarget,
   parseImageUpload,
+  resolveMaxImageStorageBytes,
   type ImageCommit,
   type ImagePreflight,
   type ImageRead,
@@ -44,7 +46,8 @@ const UNAUTHORIZED = { code: 'UNAUTHORIZED', status: 401 } as const;
 const INVITE_TTL_MS = 24 * 60 * 60 * 1000;
 const WS_TICKET_TTL_MS = 30_000;
 const MAX_AUTH_BODY_BYTES = 16_384;
-const R2_DELETE_BATCH_SIZE = 1000;
+const STALE_CHUNK_TTL_MS = 10 * 60 * 1000;
+const MAX_OBJECT_KEY_BYTES = 512;
 const HUB_METHODS = ['GET', 'POST', 'PUT', 'DELETE'];
 const NO_STORE = { 'cache-control': 'no-store' };
 
@@ -94,22 +97,8 @@ export class HouseholdHub extends DurableObject<Env> {
     if (isSyncRoute(pathname)) {
       const expected = SYNC_ROUTES[pathname];
       if (method !== expected) return methodNotAllowed(method, pathname, [expected]);
-      return serveSync(
-        this.ctx.storage,
-        request,
-        url,
-        pathname,
-        (frame, source) => this.#publish(frame, source),
-        {
-          deleteObjects: async (keys) => {
-            if (!keys.length) return;
-            const list = [...keys];
-            // R2 单次 delete 最多 1000 个 key，超出必须分批串行。
-            for (let index = 0; index < list.length; index += R2_DELETE_BATCH_SIZE) {
-              await this.env.PRIVATE_BUCKET.delete(list.slice(index, index + R2_DELETE_BATCH_SIZE));
-            }
-          },
-        },
+      return serveSync(this.ctx.storage, request, url, pathname, (frame, source) =>
+        this.#publish(frame, source),
       );
     }
 
@@ -605,8 +594,88 @@ export class HouseholdHub extends DurableObject<Env> {
       return existing.content_sha256 === image.contentSha256 ? { kind: 'existing' } : CONFLICT;
     }
 
+    // 清理整组暂存块都已超过暂存期的孤儿分块：以 object_key 为单位判断，
+    // 避免把正在上传的其他块误删（同一组里较新的块会阻止整组清理）。
+    sql.exec(
+      `DELETE FROM image_chunks WHERE object_key IN (
+        SELECT chunk.object_key FROM image_chunks AS chunk
+        WHERE NOT EXISTS (
+          SELECT 1 FROM image_objects WHERE image_objects.object_key = chunk.object_key
+        )
+        GROUP BY chunk.object_key
+        HAVING MAX(chunk.created_at) <= ?
+      )`,
+      Date.now() - STALE_CHUNK_TTL_MS,
+    );
+
+    // 第一道容量门禁：按已登记对象的总字节预估，超限直接拒绝写入暂存块。
+    const quota = this.#quotaExceeded(image.sizeBytes);
+    if (quota) return quota;
+
     const objectKey = `images/${image.assetSha256}/${image.variant}/${crypto.randomUUID()}`;
     return { kind: 'upload', upload: { ...image, epoch, objectKey } };
+  }
+
+  /** 已登记图片总字节 + 新对象超过配额时返回 413。 */
+  #quotaExceeded(incomingBytes: number): CloudFailure | undefined {
+    const { used } = this.ctx.storage.sql
+      .exec<{ used: number }>('SELECT COALESCE(SUM(size_bytes), 0) AS used FROM image_objects')
+      .one();
+    const max = resolveMaxImageStorageBytes(this.env.MAX_IMAGE_STORAGE_BYTES);
+    return used + incomingBytes > max ? { code: 'STORAGE_QUOTA_EXCEEDED', status: 413 } : undefined;
+  }
+
+  /** 写入单个暂存分块；非法输入返回 400。 */
+  async putImageChunk(
+    objectKey: string,
+    chunkIndex: number,
+    data: ArrayBuffer,
+  ): Promise<{ ok: true } | CloudFailure> {
+    if (
+      !objectKey.startsWith('images/') ||
+      objectKey.length > MAX_OBJECT_KEY_BYTES ||
+      !Number.isSafeInteger(chunkIndex) ||
+      chunkIndex < 0 ||
+      data.byteLength < 1 ||
+      data.byteLength > IMAGE_CHUNK_BYTES
+    ) {
+      return VALIDATION_ERROR;
+    }
+    this.ctx.storage.sql.exec(
+      'INSERT OR REPLACE INTO image_chunks (object_key, chunk_index, byte_length, data, created_at) VALUES (?, ?, ?, ?, ?)',
+      objectKey,
+      chunkIndex,
+      data.byteLength,
+      new Uint8Array(data),
+      Date.now(),
+    );
+    return { ok: true };
+  }
+
+  /** 读取单个分块；无对应行返回 null。 */
+  async readImageChunk(objectKey: string, chunkIndex: number): Promise<ArrayBuffer | null> {
+    const row = this.ctx.storage.sql
+      .exec<{ data: ArrayBuffer }>(
+        'SELECT data FROM image_chunks WHERE object_key = ? AND chunk_index = ?',
+        objectKey,
+        chunkIndex,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    const copy = new ArrayBuffer(row.data.byteLength);
+    new Uint8Array(copy).set(new Uint8Array(row.data));
+    return copy;
+  }
+
+  /** 删除暂存分块；仅当 objectKey 尚未被 image_objects 登记时生效。 */
+  async deleteImageChunks(objectKey: string): Promise<void> {
+    this.ctx.storage.sql.exec(
+      `DELETE FROM image_chunks WHERE object_key = ? AND NOT EXISTS (
+        SELECT 1 FROM image_objects WHERE object_key = ?
+      )`,
+      objectKey,
+      objectKey,
+    );
   }
 
   async commitImage(authorization: string | null, image: PendingImageUpload): Promise<ImageCommit> {
@@ -624,6 +693,29 @@ export class HouseholdHub extends DurableObject<Env> {
         if (existing.object_key === image.objectKey) return { kind: 'registered' };
         return existing.content_sha256 === image.contentSha256 ? { kind: 'existing' } : CONFLICT;
       }
+
+      // 暂存块完整性：块数、总字节、索引范围必须与声明的 sizeBytes 完全吻合。
+      const chunkCount = Math.ceil(image.sizeBytes / IMAGE_CHUNK_BYTES);
+      const integrity = sql
+        .exec<{ chunks: number; bytes: number; minIndex: number; maxIndex: number }>(
+          `SELECT COUNT(*) AS chunks, COALESCE(SUM(byte_length),0) AS bytes,
+            COALESCE(MIN(chunk_index),-1) AS minIndex, COALESCE(MAX(chunk_index),-1) AS maxIndex
+           FROM image_chunks WHERE object_key = ?`,
+          image.objectKey,
+        )
+        .one();
+      if (
+        integrity.chunks !== chunkCount ||
+        integrity.bytes !== image.sizeBytes ||
+        integrity.minIndex !== 0 ||
+        integrity.maxIndex !== chunkCount - 1
+      ) {
+        return { code: 'INVALID_FILE', status: 400 };
+      }
+
+      // 第二道容量门禁：与 preflight 同口径，在事务内原子复核。
+      const quota = this.#quotaExceeded(image.sizeBytes);
+      if (quota) return quota;
 
       sql.exec(
         `INSERT INTO image_objects
@@ -656,15 +748,30 @@ export class HouseholdHub extends DurableObject<Env> {
     const image = parseImageTarget(target);
     if (!image) return { code: 'VALIDATION_ERROR', status: 400 } satisfies CloudFailure;
     const entry = this.#findImage(image.assetSha256, image.variant);
-    return entry
-      ? { kind: 'found', objectKey: entry.object_key, contentSha256: entry.content_sha256 }
-      : NOT_FOUND;
+    if (!entry) return NOT_FOUND;
+    const chunkCount = this.#chunkCount(entry.object_key);
+    if (chunkCount === 0) return NOT_FOUND;
+    return {
+      kind: 'found',
+      objectKey: entry.object_key,
+      contentSha256: entry.content_sha256,
+      sizeBytes: entry.size_bytes,
+      mimeType: entry.mime_type,
+      chunkCount,
+    };
+  }
+
+  #chunkCount(objectKey: string): number {
+    const { n } = this.ctx.storage.sql
+      .exec<{ n: number }>('SELECT COUNT(*) AS n FROM image_chunks WHERE object_key = ?', objectKey)
+      .one();
+    return n;
   }
 
   #findImage(assetSha256: string, variant: string) {
     return this.ctx.storage.sql
-      .exec<{ content_sha256: string; object_key: string }>(
-        'SELECT content_sha256, object_key FROM image_objects WHERE asset_sha256 = ? AND variant = ?',
+      .exec<{ content_sha256: string; object_key: string; size_bytes: number; mime_type: string }>(
+        'SELECT content_sha256, object_key, size_bytes, mime_type FROM image_objects WHERE asset_sha256 = ? AND variant = ?',
         assetSha256,
         variant,
       )

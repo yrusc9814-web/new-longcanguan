@@ -120,6 +120,13 @@ export interface Snapshot {
   attempts: AttemptRow[];
   sockets: (SocketSummary | null)[];
   images: { object_key: string }[];
+  imageChunks: {
+    object_key: string;
+    chunk_index: number;
+    byte_length: number;
+    data_bytes: number;
+  }[];
+  imageChunkSummary: { object_key: string; chunkCount: number; totalBytes: number }[];
   settings: { id: number; version: number };
   shopping: { id: string; name: string; status: string; version: number }[];
   syncLog: { epoch: number; sync_seq: number; entity_id: string }[];
@@ -131,6 +138,8 @@ export interface Snapshot {
     attempts: number;
     syncLog: number;
     images: number;
+    imageObjects: number;
+    imageChunks: number;
   };
 }
 
@@ -422,7 +431,7 @@ export async function waitFor(predicate: () => boolean | Promise<boolean>, timeo
   return false;
 }
 
-/** 打开 R2 可见性窗口：让下一次图片提交停在 R2 写完、DO 登记之前。 */
+/** 打开可见性窗口：让下一次图片提交停在分块写完、DO 登记之前。 */
 export async function holdCommit(runtime: WorkerdHarness): Promise<void> {
   const response = await call(runtime, '/__test/hold-commit', { method: 'POST' });
   expect(response.status).toBe(204);
@@ -433,9 +442,46 @@ export async function releaseCommit(runtime: WorkerdHarness): Promise<void> {
   expect(response.status).toBe(204);
 }
 
-/** R2 桶内以 `images/` 开头的对象键（按 key 排序）。 */
-export async function bucketKeys(runtime: WorkerdHarness): Promise<string[]> {
-  const bucket = await runtime.getR2Bucket();
-  const listed = await bucket.list({ prefix: 'images/' });
-  return listed.objects.map(({ key }) => key).sort();
+/** SQLite 分块表里有块的 object_key（按 key 排序）。 */
+export async function imageChunkKeys(runtime: WorkerdHarness): Promise<string[]> {
+  const response = await call(runtime, '/__test/inspect');
+  expect(response.status).toBe(200);
+  const body = (await response.json()) as Pick<Snapshot, 'imageChunkSummary'>;
+  return body.imageChunkSummary.map(({ object_key }) => object_key).sort();
+}
+
+export interface ChunkSummary {
+  key: string;
+  chunkCount: number;
+  totalBytes: number;
+  chunks: { index: number; byteLength: number }[];
+}
+
+/** 读取分块元数据；不传 objectKey 时返回全部对象的汇总。 */
+export async function imageChunks(
+  runtime: WorkerdHarness,
+  objectKey?: string,
+): Promise<ChunkSummary[]> {
+  const path =
+    objectKey === undefined
+      ? '/__test/chunks'
+      : `/__test/chunks?key=${encodeURIComponent(objectKey)}`;
+  const response = await call(runtime, path);
+  expect(response.status).toBe(200);
+  if (objectKey !== undefined) return [(await response.json()) as ChunkSummary];
+  return (await response.json()) as ChunkSummary[];
+}
+
+/** 清空图片登记与分块（测试隔离用）。 */
+export async function clearImages(runtime: WorkerdHarness): Promise<void> {
+  const response = await call(runtime, '/__test/clear-images', { method: 'POST' });
+  expect(response.status).toBe(204);
+}
+
+/** 只删某个 object_key 的分块（伪造/清理暂存块用）。 */
+export async function deleteImageChunks(runtime: WorkerdHarness, key: string): Promise<void> {
+  const response = await call(runtime, `/__test/delete-chunks?key=${encodeURIComponent(key)}`, {
+    method: 'POST',
+  });
+  expect(response.status).toBe(204);
 }

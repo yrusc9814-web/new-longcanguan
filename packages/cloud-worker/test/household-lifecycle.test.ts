@@ -3,7 +3,6 @@ import { expect, it } from 'vitest';
 import {
   auth,
   BOOTSTRAP_SECRET,
-  bucketKeys,
   bytes,
   call,
   closeAllSockets,
@@ -11,6 +10,7 @@ import {
   digest,
   expectFailure,
   holdCommit,
+  imageChunkKeys,
   invite,
   issueTicket,
   join,
@@ -149,13 +149,15 @@ it('atomically binds all three identities and preserves their data across recove
     }
 
     const ownerSocket = await connect(runtime, (await ticket(runtime, owner.token)).ticket);
-    const committedKeys = await bucketKeys(runtime);
+    const committedKeys = await imageChunkKeys(runtime);
     const inFlight = bytes('pending member A');
     await holdCommit(runtime);
     const pending = upload(runtime, memberA.token, inFlight);
     try {
       expect(
-        await waitFor(async () => (await bucketKeys(runtime)).length === committedKeys.length + 1),
+        await waitFor(
+          async () => (await imageChunkKeys(runtime)).length === committedKeys.length + 1,
+        ),
       ).toBe(true);
       expect((await snapshot(runtime)).images).toEqual(existing.images);
       expect((await revoke(runtime, owner.token, memberA.memberId)).status).toBe(204);
@@ -168,7 +170,7 @@ it('atomically binds all three identities and preserves their data across recove
       memberId: memberA.memberId,
     };
     expect(await expectFailure(await pending, 403, revoked.code)).toEqual(revoked);
-    expect(await bucketKeys(runtime)).toEqual(committedKeys);
+    expect(await imageChunkKeys(runtime)).toEqual(committedKeys);
 
     expect(await socketA.waitForClose()).toEqual({ code: 4003, reason: 'MEMBER_REVOKED' });
     expect(socketA.frames).toHaveLength(2);

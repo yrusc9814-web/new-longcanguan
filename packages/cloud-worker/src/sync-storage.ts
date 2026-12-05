@@ -365,7 +365,7 @@ export function acceptSnapshotPage(
   action: 'init' | 'reset',
   upload: SyncSnapshotUpload,
   fingerprint: string,
-): { result: SyncSnapshotUploadResult; changed: boolean; deletedObjectKeys: string[] } {
+): { result: SyncSnapshotUploadResult; changed: boolean } {
   const now = Date.now();
   // 保留本代际已完成的首次上传回执，供客户端断网后重放原分页。
   sql.exec(
@@ -398,7 +398,7 @@ export function acceptSnapshotPage(
       session.result_json && page === session.next_page - 1
         ? (JSON.parse(session.result_json) as SyncSnapshotUploadResult)
         : { epoch, seq: 0, complete: false };
-    return { result, changed: false, deletedObjectKeys: [] };
+    return { result, changed: false };
   }
   if (session?.result_json || page !== (session?.next_page ?? 0)) throw new SyncStateConflict();
   if (
@@ -432,8 +432,7 @@ export function acceptSnapshotPage(
     now + SESSION_TTL_MS,
     uploadId,
   );
-  if (!finalize)
-    return { result: { epoch, seq: 0, complete: false }, changed: false, deletedObjectKeys: [] };
+  if (!finalize) return { result: { epoch, seq: 0, complete: false }, changed: false };
 
   replaceLedger(sql, uploadId);
   clearReplayHistory(sql);
@@ -498,20 +497,14 @@ export function acceptSnapshotPage(
   sql.exec('DELETE FROM sync_snapshots');
   sql.exec('DELETE FROM sync_uploads WHERE id <> ?', uploadId);
   sql.exec('DELETE FROM sync_upload_rows WHERE upload_id = ?', uploadId);
-  // 先取出将随行删除而失去引用的对象键：DO 事务内不能访问 R2，
-  // 由调用方在事务提交后清理，避免留下孤儿对象。
-  const orphanObjectKeys = sql
-    .exec<{ object_key: string }>(
-      `SELECT object_key FROM image_objects WHERE NOT EXISTS (
-    SELECT 1 FROM UploadAsset WHERE deletedAt IS NULL AND sha256 = image_objects.asset_sha256
-      AND (image_objects.variant = 'main' OR thumbnailPath IS NOT NULL)
-  )`,
-    )
-    .toArray()
-    .map(({ object_key }) => object_key);
+  // 删除随整库替换失去引用的图片登记；随后在同一事务内清理失去归属的分块。
   sql.exec(`DELETE FROM image_objects WHERE NOT EXISTS (
     SELECT 1 FROM UploadAsset WHERE deletedAt IS NULL AND sha256 = image_objects.asset_sha256
       AND (image_objects.variant = 'main' OR thumbnailPath IS NOT NULL)
+  )`);
+  // 无引用对象删除后，同一事务内清理失去归属的暂存分块，避免留下孤儿块。
+  sql.exec(`DELETE FROM image_chunks WHERE NOT EXISTS (
+    SELECT 1 FROM image_objects WHERE image_objects.object_key = image_chunks.object_key
   )`);
   sql.exec('UPDATE image_objects SET epoch = ?', nextEpoch);
   const result = { epoch: nextEpoch, seq, complete: true };
@@ -520,5 +513,5 @@ export function acceptSnapshotPage(
     JSON.stringify(result),
     uploadId,
   );
-  return { result, changed: true, deletedObjectKeys: orphanObjectKeys };
+  return { result, changed: true };
 }

@@ -48,6 +48,19 @@ export class HouseholdHub extends ProductionHouseholdHub {
           shopping: sql.exec('SELECT id, name, status, version FROM "ShoppingList"').toArray(),
           syncLog: sql.exec('SELECT * FROM sync_log ORDER BY epoch, sync_seq').toArray(),
           images: sql.exec('SELECT * FROM image_objects ORDER BY variant').toArray(),
+          // 分块只暴露元数据与真实字节数，绝不把 BLOB 倒进 JSON。
+          imageChunks: sql
+            .exec(
+              `SELECT object_key, chunk_index, byte_length, LENGTH(data) AS data_bytes
+                 FROM image_chunks ORDER BY object_key, chunk_index`,
+            )
+            .toArray(),
+          imageChunkSummary: sql
+            .exec(
+              `SELECT object_key, COUNT(*) AS chunkCount, SUM(byte_length) AS totalBytes
+                 FROM image_chunks GROUP BY object_key ORDER BY object_key`,
+            )
+            .toArray(),
           members: sql
             .exec(
               `SELECT id, nickname, role, status, revoked_at, token_hash
@@ -81,6 +94,8 @@ export class HouseholdHub extends ProductionHouseholdHub {
             attempts: sql.exec('SELECT COUNT(*) AS n FROM household_auth_attempts').one().n,
             syncLog: sql.exec('SELECT COUNT(*) AS n FROM sync_log').one().n,
             images: sql.exec('SELECT COUNT(*) AS n FROM image_objects').one().n,
+            imageObjects: sql.exec('SELECT COUNT(*) AS n FROM image_objects').one().n,
+            imageChunks: sql.exec('SELECT COUNT(*) AS n FROM image_chunks').one().n,
           },
         });
       case '/__test/close-sockets': {
@@ -168,12 +183,76 @@ export class HouseholdHub extends ProductionHouseholdHub {
         sql.exec("UPDATE household_members SET status = 'REVOKED' WHERE id = ?", memberId);
         return new Response(null, { status: 204 });
       }
+      case '/__test/chunks': {
+        const key = searchParams.get('key');
+        const summary = (where = '', ...args: unknown[]) =>
+          sql
+            .exec<{ object_key: string; chunkCount: number; totalBytes: number }>(
+              `SELECT object_key, COUNT(*) AS chunkCount, SUM(byte_length) AS totalBytes
+                 FROM image_chunks ${where} GROUP BY object_key ORDER BY object_key`,
+              ...args,
+            )
+            .toArray();
+        const chunks = (objectKey: string) =>
+          sql
+            .exec<{ chunk_index: number; byte_length: number }>(
+              `SELECT chunk_index, byte_length FROM image_chunks
+                 WHERE object_key = ? ORDER BY chunk_index`,
+              objectKey,
+            )
+            .toArray()
+            .map(({ chunk_index, byte_length }) => ({
+              index: chunk_index,
+              byteLength: byte_length,
+            }));
+        if (key === null) {
+          // 不带 key：返回全部 object_key 的汇总数组。
+          return Response.json(
+            summary().map(({ object_key, chunkCount, totalBytes }) => ({
+              key: object_key,
+              chunkCount,
+              totalBytes,
+              chunks: chunks(object_key),
+            })),
+          );
+        }
+        const total = summary('WHERE object_key = ?', key)[0];
+        return Response.json({
+          key,
+          chunkCount: total?.chunkCount ?? 0,
+          totalBytes: total?.totalBytes ?? 0,
+          chunks: chunks(key),
+        });
+      }
+      case '/__test/delete-chunks': {
+        // 只删分块，不动 image_objects：用于伪造/清理未被引用的暂存块。
+        sql.exec('DELETE FROM image_chunks WHERE object_key = ?', searchParams.get('key'));
+        return new Response(null, { status: 204 });
+      }
+      case '/__test/seed-chunk': {
+        // 伪造一个从未登记到 image_objects 的孤立块，验证下载侧不泄漏与陈旧清理。
+        const key = searchParams.get('key') ?? 'images/orphan/main/seed';
+        const data = new TextEncoder().encode(searchParams.get('text') ?? 'orphan');
+        const createdAt = Number(searchParams.get('createdAt') ?? Date.now());
+        sql.exec(
+          `INSERT INTO image_chunks (object_key, chunk_index, byte_length, data, created_at)
+           VALUES (?, 0, ?, ?, ?)`,
+          key,
+          data.byteLength,
+          data,
+          createdAt,
+        );
+        return new Response(null, { status: 204 });
+      }
       case '/__test/clear-images':
+        sql.exec('DELETE FROM image_chunks');
         sql.exec('DELETE FROM image_objects');
         return new Response(null, { status: 204 });
       case '/__test/reset-household':
         // Full reset for test isolation: drop the household bootstrap state so
         // init/join flows can be exercised repeatedly inside one harness.
+        sql.exec('DELETE FROM image_chunks');
+        sql.exec('DELETE FROM image_objects');
         sql.exec('DELETE FROM ws_tickets');
         sql.exec('DELETE FROM household_auth_attempts');
         sql.exec('DELETE FROM household_invites');
@@ -189,7 +268,7 @@ export class HouseholdHub extends ProductionHouseholdHub {
         await storage.put(`image-hook:${searchParams.get('digest')}`, searchParams.get('action'));
         return new Response(null, { status: 204 });
       case '/__test/hold-commit': {
-        // 让下一次 commitImage 停在 R2 写入之后、DO 登记之前，给另一条真实请求
+        // 让下一次 commitImage 停在分块已落库、DO 登记之前，给另一条真实请求
         // （馆主撤权）留出自然的并发窗口。
         await storage.put('commit-gate', 'held');
         return new Response(null, { status: 204 });
@@ -220,8 +299,15 @@ export class HouseholdHub extends ProductionHouseholdHub {
     const action = await storage.get<string>(key);
     if (action) {
       await storage.delete(key);
-      if (!(await this.env.PRIVATE_BUCKET.head(image.objectKey))) {
-        throw new Error('Commit hook expected a completed R2 write');
+      const staged = storage.sql
+        .exec<{ n: number; bytes: number }>(
+          `SELECT COUNT(*) AS n, COALESCE(SUM(byte_length), 0) AS bytes
+             FROM image_chunks WHERE object_key = ?`,
+          image.objectKey,
+        )
+        .one();
+      if (staged.n === 0 || staged.bytes !== image.sizeBytes) {
+        throw new Error('Commit hook expected staged image chunks');
       }
       if (action === 'revoke') {
         storage.sql.exec(

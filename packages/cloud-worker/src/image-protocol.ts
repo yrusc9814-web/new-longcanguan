@@ -22,8 +22,28 @@ export interface PendingImageUpload extends ImageMetadata {
 export type ImagePreflight =
   { kind: 'existing' } | { kind: 'upload'; upload: PendingImageUpload } | CloudFailure;
 
+export const IMAGE_CHUNK_BYTES = 1_048_576; // 1 MiB
+export const DEFAULT_MAX_IMAGE_STORAGE_BYTES = 4 * 1024 * 1024 * 1024; // 4 GiB = 4_294_967_296
+
+/** 解析 MAX_IMAGE_STORAGE_BYTES 环境变量；非法值回退到默认 4 GiB。 */
+export function resolveMaxImageStorageBytes(raw: string | undefined): number {
+  if (raw === undefined || !/^\d+$/.test(raw)) return DEFAULT_MAX_IMAGE_STORAGE_BYTES;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value <= 0) return DEFAULT_MAX_IMAGE_STORAGE_BYTES;
+  return value;
+}
+
 export type ImageCommit = { kind: 'registered' | 'existing' } | CloudFailure;
-export type ImageRead = { kind: 'found'; objectKey: string; contentSha256: string } | CloudFailure;
+export type ImageRead =
+  | {
+      kind: 'found';
+      objectKey: string;
+      contentSha256: string;
+      sizeBytes: number;
+      mimeType: string;
+      chunkCount: number;
+    }
+  | CloudFailure;
 
 export function parseImageTarget({ assetSha256, variant }: ImageTarget) {
   const resolvedVariant = variant ?? 'main';

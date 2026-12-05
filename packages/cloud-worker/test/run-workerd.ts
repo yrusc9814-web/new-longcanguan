@@ -12,10 +12,10 @@
  * - 工作区位于 `D:\Vanta-pro\搭饭` 这类非 ASCII 路径，`workerd` 与持久化目录可能
  *   对此敏感，因此 bundle、Miniflare 持久化目录全部落在系统 ASCII 临时目录，
  *   `dispose()` 时整体 `rm -rf`。
- * - `HOUSEHOLD_HUB` / `PRIVATE_BUCKET` / `compatibility_date` 从 `wrangler.toml`
- *   读取，避免脚手架与生产配置漂移；DO 以 SQLite 类注册。
+ * - `HOUSEHOLD_HUB` / `compatibility_date` 从 `wrangler.toml` 读取，避免脚手架与
+ *   生产配置漂移；DO 以 SQLite 类注册，图片分块存在 DO 自己的 SQLite 里。
  * - harness 暴露真实的 `Miniflare` 实例与 `dispatchFetch`，便于测试自行访问
- *   DO namespace / R2 bucket 并断言持久化状态。
+ *   DO namespace 并断言持久化状态。
  */
 
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
@@ -25,11 +25,7 @@ import { isAbsolute, join } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-import type {
-  DurableObjectNamespace,
-  DurableObjectStub,
-  R2Bucket,
-} from '@cloudflare/workers-types';
+import type { DurableObjectNamespace, DurableObjectStub } from '@cloudflare/workers-types';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 
@@ -73,14 +69,13 @@ export interface WorkerdWorkerConfig {
   durableObjectBinding: string;
   /** Durable Object 类名，例如 `HouseholdHub`。 */
   durableObjectClass: string;
-  /** R2 绑定名，例如 `PRIVATE_BUCKET`。 */
-  r2Binding: string;
 }
 
 export interface StartWorkerdOptions {
   /**
    * 额外的 Worker 绑定（等同于 wrangler 的 `[vars]` / `wrangler secret`）。
-   * 用于把 `OWNER_BOOTSTRAP_SECRET` 这类部署期密钥注入真实 workerd。
+   * 用于注入 `OWNER_BOOTSTRAP_SECRET` 这类部署期密钥，以及
+   * `MAX_IMAGE_STORAGE_BYTES` 这类需要压低配额的测试阈值。
    */
   bindings?: Record<string, string>;
   /** 显式指定 Durable Object 实例名，默认 `default`（与生产单例一致）。 */
@@ -106,8 +101,6 @@ export interface WorkerdHarness {
   readonly durableObjectName: string;
   /** 取 Durable Object namespace（底层为真实 workerd）。 */
   getDurableObjectNamespace(): Promise<DurableObjectNamespace>;
-  /** 取 R2 bucket（底层为真实 workerd）。 */
-  getR2Bucket(): Promise<R2Bucket>;
   /**
    * 强制按 Cloudflare 的 hibernate 语义驱逐当前 DO 实例。
    *
@@ -259,19 +252,16 @@ export async function readWorkerConfig(): Promise<WorkerdWorkerConfig> {
 
   let durableObjectBinding: string | undefined;
   let durableObjectClass: string | undefined;
-  let r2Binding: string | undefined;
   for (const [name, values] of blocks) {
     if (name.startsWith('durable_objects.bindings')) {
       durableObjectBinding ??= values.get('name');
       durableObjectClass ??= values.get('class_name');
-    } else if (name.startsWith('r2_buckets')) {
-      r2Binding ??= values.get('binding');
     }
   }
 
-  if (!compatibilityDate || !durableObjectBinding || !durableObjectClass || !r2Binding) {
+  if (!compatibilityDate || !durableObjectBinding || !durableObjectClass) {
     throw new Error(
-      `startWorkerd: 无法从 ${configUrl.pathname} 解析 compatibility_date / DO 绑定 / R2 绑定。`,
+      `startWorkerd: 无法从 ${configUrl.pathname} 解析 compatibility_date / DO 绑定。`,
     );
   }
 
@@ -279,7 +269,6 @@ export async function readWorkerConfig(): Promise<WorkerdWorkerConfig> {
     compatibilityDate,
     durableObjectBinding,
     durableObjectClass,
-    r2Binding,
   };
 }
 
@@ -370,7 +359,6 @@ export async function startWorkerd(
           useSQLite: true,
         },
       },
-      r2Buckets: [config.r2Binding],
       // 生产密钥经 wrangler secret 注入；测试用 bindings 走同一条 vars 通道。
       bindings: { HOUSEHOLD_DO_NAME: durableObjectName, ...(options.bindings ?? {}) },
       // 持久化数据也落在 ASCII 临时目录，dispose 时清理。
@@ -413,7 +401,6 @@ export async function startWorkerd(
         instance.getDurableObjectNamespace(
           config.durableObjectBinding,
         ) as unknown as Promise<DurableObjectNamespace>,
-      getR2Bucket: () => instance.getR2Bucket(config.r2Binding) as unknown as Promise<R2Bucket>,
       evictDurableObject: () =>
         instance.unsafeEvictDurableObject('', config.durableObjectClass, {
           name: durableObjectName,

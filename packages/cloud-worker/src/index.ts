@@ -5,8 +5,8 @@ export { HouseholdHub };
 
 export interface Env {
   HOUSEHOLD_HUB: DurableObjectNamespace<HouseholdHub>;
-  PRIVATE_BUCKET: R2Bucket;
   OWNER_BOOTSTRAP_SECRET?: string;
+  MAX_IMAGE_STORAGE_BYTES?: string;
 }
 
 const SERVICE_NAME = 'cloud-worker';
@@ -35,7 +35,6 @@ export default {
         service: SERVICE_NAME,
         bindings: {
           householdHub: env.HOUSEHOLD_HUB != null,
-          privateBucket: env.PRIVATE_BUCKET != null,
         },
       });
     }
@@ -46,7 +45,7 @@ export default {
         return methodNotAllowed(request.method, pathname, IMAGE_METHODS);
       }
       const assetSha256 = pathname.slice(IMAGES_PATH.length + 1);
-      return proxyImage(request, url, assetSha256, defaultHub(env), env.PRIVATE_BUCKET);
+      return proxyImage(request, url, assetSha256, defaultHub(env));
     }
     if (pathname.startsWith('/api/household/') || pathname.startsWith('/api/sync/')) {
       return defaultHub(env).fetch(request);

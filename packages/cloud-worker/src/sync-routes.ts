@@ -363,18 +363,12 @@ function isConstraint(error: unknown): boolean {
   );
 }
 
-export interface SyncHooks {
-  /** 事务提交后清理失去引用的 R2 对象；DO 事务内不得访问 R2。 */
-  readonly deleteObjects?: (keys: readonly string[]) => Promise<void>;
-}
-
 export async function serveSync(
   storage: DurableObjectStorage,
   request: Request,
   url: URL,
   route: SyncRoute,
   publish: Publish,
-  hooks: SyncHooks = {},
 ): Promise<Response> {
   const { sql } = storage;
   const tokenHash = await hashBearer(request.headers.get('authorization'));
@@ -454,14 +448,9 @@ export async function serveSync(
     }
     if (!upload) throw new InvalidSyncData();
     const action = route === '/api/sync/init-upload' ? 'init' : 'reset';
-    const { result, changed, deletedObjectKeys } = storage.transactionSync(() =>
+    const { result, changed } = storage.transactionSync(() =>
       acceptSnapshotPage(sql, member.id, epoch, action, upload, fingerprint),
     );
-    if (deletedObjectKeys.length && hooks.deleteObjects) {
-      // 事务已提交：此处是唯一可以安全访问 R2 的时机。删除失败不回滚账本，
-      // 下次快照替换会重新算出同样的孤儿键并重试。
-      await hooks.deleteObjects(deletedObjectKeys).catch(() => undefined);
-    }
     if (changed)
       publish(
         action === 'reset'

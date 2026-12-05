@@ -2,7 +2,8 @@
  * VAN-206 的 WebSocket、票据、Hibernation 与图片中途撤权验收。
  *
  * 全部跑在真实 workerd 上：真实 `WebSocketPair` + Hibernation API、真实 DO
- * 驱逐（`unsafeEvictDurableObject(..., { webSockets: 'hibernate' })`）、真实 R2。
+ * 驱逐（`unsafeEvictDurableObject(..., { webSockets: 'hibernate' })`）、真实
+ * SQLite 分块图片存储。
  */
 
 import { HOUSEHOLD_EPOCH_HEADER, IMAGE_MIME_TYPE } from '@dafan/shared/sync';
@@ -11,15 +12,16 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import {
   auth,
   BOOTSTRAP_SECRET,
-  bucketKeys,
   bytes,
   call,
+  clearImages,
   closeAllSockets,
   connect,
   digest,
   expectFailure,
   expectUpgradeFailure,
   holdCommit,
+  imageChunkKeys,
   initOwner,
   invite,
   issueTicket,
@@ -56,13 +58,8 @@ beforeEach(async () => {
   // 上一个用例可能把提交闸门留在挂起状态；先释放，避免污染后续。
   await call(runtime, '/__test/release-commit', { method: 'POST' });
   await resetHousehold(runtime);
-  // 图片登记是跨用例的持久状态，单独清掉，避免上一用例的行影响计数断言。
-  const stub = await runtime.getStub();
-  const cleared = await stub.fetch('https://test.invalid/__test/clear-images', { method: 'POST' });
-  expect(cleared.status).toBe(204);
-  const bucket = await runtime.getR2Bucket();
-  const listed = await bucket.list();
-  if (listed.objects.length > 0) await bucket.delete(listed.objects.map(({ key }) => key));
+  // 图片登记与分块是跨用例的持久状态，单独清掉，避免上一用例的行影响计数断言。
+  await clearImages(runtime);
 });
 
 afterEach(async () => {
@@ -336,7 +333,7 @@ describe('真实 Hibernation 恢复', () => {
 });
 
 describe('A 在途 PUT 真正走 revoke 后被拦截并清理', () => {
-  it('revokes through the real route mid-upload, refuses the commit and deletes the R2 object', async () => {
+  it('revokes through the real route mid-upload, refuses the commit and deletes the staged chunks', async () => {
     const { owner, member } = await household();
     const body = bytes('in-flight-revoke');
     const sha = digest(body);
@@ -344,8 +341,8 @@ describe('A 在途 PUT 真正走 revoke 后被拦截并清理', () => {
     await holdCommit(runtime);
     const pending = upload(runtime, member.token, body);
 
-    // 等到 R2 已经落下对象、DO 尚未登记。
-    const written = await waitFor(async () => (await bucketKeys(runtime)).length === 1);
+    // 等到分块已经落库、DO 尚未登记。
+    const written = await waitFor(async () => (await imageChunkKeys(runtime)).length === 1);
     expect(written).toBe(true);
     expect((await snapshot(runtime)).counts.images).toBe(0);
 
@@ -356,8 +353,8 @@ describe('A 在途 PUT 真正走 revoke 后被拦截并清理', () => {
     const response = await pending;
     await expectFailure(response, 403, 'MEMBER_REVOKED');
 
-    // R2 临时对象被真正删除，SQL 无登记，读取被拒。
-    expect(await bucketKeys(runtime)).toEqual([]);
+    // 暂存分块被真正删除，SQL 无登记，读取被拒。
+    expect(await imageChunkKeys(runtime)).toEqual([]);
     expect((await snapshot(runtime)).counts.images).toBe(0);
     expect(
       (await call(runtime, `/api/sync/images/${sha}`, { headers: auth(owner.token) })).status,
@@ -373,7 +370,7 @@ describe('A 在途 PUT 真正走 revoke 后被拦截并清理', () => {
 
     await holdCommit(runtime);
     const pendingMember = upload(runtime, member.token, memberBody);
-    expect(await waitFor(async () => (await bucketKeys(runtime)).length === 1)).toBe(true);
+    expect(await waitFor(async () => (await imageChunkKeys(runtime)).length === 1)).toBe(true);
 
     // 馆主的上传走另一条真实请求，不经过闸门（闸门只作用于当前那一次 commit）。
     const ownerUpload = await upload(runtime, owner.token, ownerBody);
@@ -384,7 +381,7 @@ describe('A 在途 PUT 真正走 revoke 后被拦截并清理', () => {
 
     await expectFailure(await pendingMember, 403, 'MEMBER_REVOKED');
 
-    const keys = await bucketKeys(runtime);
+    const keys = await imageChunkKeys(runtime);
     expect(keys).toHaveLength(1);
     expect(keys[0]).toContain(digest(ownerBody));
 
@@ -399,7 +396,7 @@ describe('A 在途 PUT 真正走 revoke 后被拦截并清理', () => {
     const body = bytes('retry-after-revoke');
     await holdCommit(runtime);
     const pending = upload(runtime, member.token, body);
-    expect(await waitFor(async () => (await bucketKeys(runtime)).length === 1)).toBe(true);
+    expect(await waitFor(async () => (await imageChunkKeys(runtime)).length === 1)).toBe(true);
     expect((await revoke(runtime, owner.token, member.memberId)).status).toBe(204);
     await releaseCommit(runtime);
     await expectFailure(await pending, 403, 'MEMBER_REVOKED');
@@ -412,7 +409,7 @@ describe('A 在途 PUT 真正走 revoke 后被拦截并清理', () => {
   });
 });
 
-describe('三方 R2/WS 复核', () => {
+describe('三方 分块存储/WS 复核', () => {
   it('serves the same image bytes to owner and a second member', async () => {
     const { owner, member } = await household();
     const body = bytes('three-way');
@@ -432,7 +429,7 @@ describe('三方 R2/WS 复核', () => {
     expect((await revoke(runtime, owner.token, third.memberId)).status).toBe(204);
     await expectFailure(await readImage(runtime, third.token, body), 403, 'MEMBER_REVOKED');
 
-    const keys = await bucketKeys(runtime);
+    const keys = await imageChunkKeys(runtime);
     expect(keys).toHaveLength(1);
     expect(keys[0]).toContain(digest(body));
     expect((await snapshot(runtime)).counts.images).toBe(1);

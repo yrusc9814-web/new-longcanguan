@@ -26,6 +26,7 @@ const controlTables = [
   'sync_log',
   'executed_operations',
   'image_objects',
+  'image_chunks',
   'processed_ops',
   'sync_journal_rows',
   'sync_snapshots',
@@ -47,6 +48,12 @@ type ImageRow = {
   epoch: number;
   uploaded_by: string;
 };
+interface ChunkRow {
+  object_key: string;
+  chunk_index: number;
+  byte_length: number;
+  data_bytes: number;
+}
 interface DatabaseSnapshot {
   schema: SchemaRow[];
   logIndexes: { name: string }[];
@@ -55,6 +62,9 @@ interface DatabaseSnapshot {
   settings: { id: number; version: number };
   shopping: { id: string; name: string; status: string; version: number }[];
   images: ImageRow[];
+  imageChunks: ChunkRow[];
+  imageChunkSummary: { object_key: string; chunkCount: number; totalBytes: number }[];
+  counts: { images: number; imageObjects: number; imageChunks: number };
 }
 
 let runtime: WorkerdHarness;
@@ -126,10 +136,17 @@ function upload(
   });
 }
 
+/** 登记行与分块键都要为空/不变：任何一侧残留都会被抓到。 */
 async function imageState() {
-  const bucket = await runtime.getR2Bucket();
-  const [listed, db] = await Promise.all([bucket.list(), inspect()]);
-  return { bucketKeys: listed.objects.map(({ key }) => key).sort(), images: db.images };
+  const db = await inspect();
+  return {
+    chunkKeys: db.imageChunkSummary.map(({ object_key }) => object_key).sort(),
+    images: db.images,
+  };
+}
+
+async function clearImages(): Promise<void> {
+  expect((await call('/__test/clear-images', { method: 'POST' })).status).toBe(204);
 }
 
 beforeAll(async () => {
@@ -167,6 +184,9 @@ describe('HouseholdHub SQLite on workerd', () => {
     expect(logIndexes.map(({ name }) => name)).toContain('sync_log_epoch_sync_seq_idx');
     expect(schema.find(({ name }) => name === 'sync_log_epoch_sync_seq_idx')?.sql).toMatch(
       /\("epoch", "sync_seq"\)$/,
+    );
+    expect(schema.find(({ name }) => name === 'image_chunks_created_at_idx')?.sql).toMatch(
+      /^\s*CREATE\s+INDEX\s+"image_chunks_created_at_idx"\s+ON\s+"image_chunks"\s*\("created_at"\)\s*$/i,
     );
     expect(operationKey.map(({ name }) => name)).toEqual(['epoch', 'operation_id']);
     expect(household).toEqual({ id: 1, household_id: 'default', epoch: 1, initialized: 0 });
@@ -219,7 +239,7 @@ describe('HouseholdHub SQLite on workerd', () => {
   );
 });
 
-describe('private R2 images on workerd', () => {
+describe('private image chunks on workerd', () => {
   it('authorizes and streams bare and full image URLs in the outer Worker, never via HouseholdHub.fetch', async () => {
     const bare = '/api/sync/images';
 
@@ -255,22 +275,21 @@ describe('private R2 images on workerd', () => {
     expect(new Uint8Array(await read.arrayBuffer())).toEqual(body);
 
     // 本用例的图片对象与登记行不留给后续用例（它们从空状态起算）。
-    const bucket = await runtime.getR2Bucket();
-    const listed = await bucket.list({ prefix: `images/${digest(body)}/` });
-    if (listed.objects.length > 0) await bucket.delete(listed.objects.map(({ key }) => key));
-    const cleared = await stub.fetch('https://test.invalid/__test/clear-images', {
-      method: 'POST',
-    });
-    expect(cleared.status).toBe(204);
+    await clearImages();
   });
 
-  it('authorizes both verbs and refuses a raw unregistered R2 object', async () => {
+  it('authorizes both verbs and refuses a raw unregistered chunk object', async () => {
     const body = bytes('unregistered');
     const sha = digest(body);
     const path = `/api/sync/images/${sha}`;
-    const bucket = await runtime.getR2Bucket();
     const looseKey = `images/${sha}/main/unregistered`;
-    await bucket.put(looseKey, body);
+    expect(
+      (
+        await call(`/__test/seed-chunk?key=${encodeURIComponent(looseKey)}&text=loose`, {
+          method: 'POST',
+        })
+      ).status,
+    ).toBe(204);
     try {
       await expectCode(await call(path), 401, 'UNAUTHORIZED');
       await expectCode(await call(path, { headers: auth('fixture-unknown') }), 401, 'UNAUTHORIZED');
@@ -279,11 +298,21 @@ describe('private R2 images on workerd', () => {
       await expectCode(await call(path, { method: 'PUT', body }), 401, 'UNAUTHORIZED');
       await expectCode(await upload(body, path, {}, 'fixture-unknown'), 401, 'UNAUTHORIZED');
       await expectCode(await upload(body, path, {}, revokedToken), 403, 'MEMBER_REVOKED');
-      expect(await bucket.head(looseKey)).toBeTruthy();
-      expect((await inspect()).images).toHaveLength(0);
+      // 孤立块仍在库里，但没有登记行时下载必须 404，绝不泄漏字节。
+      const state = await inspect();
+      expect(state.imageChunkSummary.map(({ object_key }) => object_key)).toEqual([looseKey]);
+      expect(state.counts.imageObjects).toBe(0);
+      expect(state.images).toHaveLength(0);
     } finally {
-      await bucket.delete(looseKey);
+      expect(
+        (
+          await call(`/__test/delete-chunks?key=${encodeURIComponent(looseKey)}`, {
+            method: 'POST',
+          })
+        ).status,
+      ).toBe(204);
     }
+    expect((await inspect()).counts.imageChunks).toBe(0);
   });
 
   it('streams the main and thumbnail independently, with idempotence and conflict detection', async () => {
@@ -301,10 +330,15 @@ describe('private R2 images on workerd', () => {
     expect(concurrent.map(({ status }) => status)).toEqual([204, 204]);
     expect((await upload(thumbnail, thumbPath, thumbHeaders)).status).toBe(204);
     const registered = await imageState();
-    expect(registered.bucketKeys).toHaveLength(2);
-    expect(registered.bucketKeys).toEqual(
+    expect(registered.chunkKeys).toHaveLength(2);
+    expect(registered.chunkKeys).toEqual(
       registered.images.map(({ object_key }) => object_key).sort(),
     );
+    // 小图（< 1 MiB）每个登记对象恰好 1 块。
+    const chunks = (await inspect()).imageChunkSummary;
+    for (const { object_key } of registered.images) {
+      expect(chunks.find((entry) => entry.object_key === object_key)?.chunkCount).toBe(1);
+    }
     expect(registered.images).toMatchObject([
       {
         asset_sha256: digest(main),
@@ -342,18 +376,21 @@ describe('private R2 images on workerd', () => {
       expect(read.status).toBe(200);
       expect(read.headers.get('content-type')).toBe(IMAGE_MIME_TYPE);
       expect(read.headers.get('content-length')).toBe(String(body.length));
-      expect(read.headers.get('etag')).toMatch(/^".+"$/);
+      expect(read.headers.get('etag')).toBe(`"${digest(body)}"`);
+      expect(read.headers.get('x-content-sha256')).toBe(digest(body));
       expect(read.headers.get('cache-control')).toBe('private, no-store');
+      expect(read.headers.get('x-content-type-options')).toBe('nosniff');
       expect(new Uint8Array(await read.arrayBuffer())).toEqual(body);
     }
   });
 
-  it('rejects bad lengths, digests and metadata without adding any R2 object or SQL row', async () => {
+  it('rejects bad lengths, digests and metadata without staging any chunk or SQL row', async () => {
     const good = bytes('integrity-target');
     const bad = good.slice();
     bad[0] ^= 0xff;
     const path = `/api/sync/images/${digest(good)}`;
     const before = await imageState();
+    const beforeChunks = (await inspect()).counts.imageChunks;
     const cases: {
       body: Uint8Array<ArrayBuffer>;
       path: string;
@@ -447,6 +484,7 @@ describe('private R2 images on workerd', () => {
         scenario.code,
       );
       expect(await imageState()).toEqual(before);
+      expect((await inspect()).counts.imageChunks).toBe(beforeChunks);
     }
     await expectCode(await call(path, { headers: auth() }), 404, 'NOT_FOUND');
   });
@@ -455,28 +493,30 @@ describe('private R2 images on workerd', () => {
     ['revoke', 403, 'MEMBER_REVOKED'],
     ['epoch', 409, 'EPOCH_MISMATCH'],
     ['error', 500, 'INTERNAL_ERROR'],
-  ] as const)(
-    'deletes a completed R2 write when commit detects %s',
-    async (action, status, code) => {
-      const photo = bytes(`commit-${action}`);
-      const sha = digest(photo);
-      const path = `/api/sync/images/${sha}`;
-      const before = await imageState();
-      expect(
-        (await call(`/__test/arm?digest=${sha}&action=${action}`, { method: 'POST' })).status,
-      ).toBe(204);
-      try {
-        await expectCode(await upload(photo), status, code);
-        expect(await imageState()).toEqual(before);
-        await expectCode(await call(path, { headers: auth(ownerToken) }), 404, 'NOT_FOUND');
-        if (action === 'revoke') {
-          await expectCode(await call(path, { headers: auth() }), 403, 'MEMBER_REVOKED');
-        }
-        if (action === 'epoch') expect((await inspect()).household.epoch).toBe(2);
-      } finally {
-        await seed('member', memberToken);
-        expect((await call('/__test/reset-epoch', { method: 'POST' })).status).toBe(204);
+  ] as const)('deletes staged chunks when commit detects %s', async (action, status, code) => {
+    const photo = bytes(`commit-${action}`);
+    const sha = digest(photo);
+    const path = `/api/sync/images/${sha}`;
+    const before = await imageState();
+    const beforeChunks = (await inspect()).counts.imageChunks;
+    expect(
+      (await call(`/__test/arm?digest=${sha}&action=${action}`, { method: 'POST' })).status,
+    ).toBe(204);
+    try {
+      await expectCode(await upload(photo), status, code);
+      const after = await imageState();
+      expect(after).toEqual(before);
+      expect(after.chunkKeys).toEqual(before.chunkKeys);
+      expect(after.chunkKeys.some((key) => key.includes(sha))).toBe(false);
+      expect((await inspect()).counts.imageChunks).toBe(beforeChunks);
+      await expectCode(await call(path, { headers: auth(ownerToken) }), 404, 'NOT_FOUND');
+      if (action === 'revoke') {
+        await expectCode(await call(path, { headers: auth() }), 403, 'MEMBER_REVOKED');
       }
-    },
-  );
+      if (action === 'epoch') expect((await inspect()).household.epoch).toBe(2);
+    } finally {
+      await seed('member', memberToken);
+      expect((await call('/__test/reset-epoch', { method: 'POST' })).status).toBe(204);
+    }
+  });
 });

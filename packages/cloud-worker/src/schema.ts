@@ -2,7 +2,7 @@
  * `HouseholdHub` 权威库 schema 迁移器。
  *
  * 结构 = 27 张端云同源业务表与索引（`@dafan/shared/contracts` 逐字共享）
- * + 云端控制表（家庭、成员、邀请、票据、认证限流、同步日志、幂等操作、图片对象）。
+ * + 云端控制表（家庭、成员、邀请、票据、认证限流、同步日志、幂等操作、图片对象、图片分块）。
  *
  * 幂等约束：本函数在 DO 每次实例化（`blockConcurrencyWhile`）时执行一次，
  * 所有 DDL 以 `IF NOT EXISTS` 重放；种子数据以 `ON CONFLICT DO NOTHING` 预置，
@@ -98,6 +98,14 @@ const CONTROL_TABLE_DDL: readonly string[] = [
     PRIMARY KEY ("asset_sha256", "variant"),
     CONSTRAINT "image_objects_object_key_key" UNIQUE ("object_key")
   )`,
+  `CREATE TABLE "image_chunks" (
+    "object_key" TEXT NOT NULL,
+    "chunk_index" INTEGER NOT NULL,
+    "byte_length" INTEGER NOT NULL,
+    "data" BLOB NOT NULL,
+    "created_at" INTEGER NOT NULL,
+    PRIMARY KEY ("object_key", "chunk_index")
+  )`,
 ];
 
 const HOUSEHOLD_SCHEMA_DDL = [
@@ -108,6 +116,9 @@ const HOUSEHOLD_SCHEMA_DDL = [
   `CREATE UNIQUE INDEX "household_members_single_owner_idx" ON "household_members" ("role") WHERE "role" = 'OWNER'`,
   `CREATE INDEX "ws_tickets_expires_at_idx" ON "ws_tickets" ("expires_at")`,
   `CREATE INDEX "household_auth_attempts_expires_at_idx" ON "household_auth_attempts" ("expires_at")`,
+  // 上传流先写暂存分块、commit 后才登记 image_objects，因此 object_key 不加外键；
+  // created_at 索引服务于陈旧暂存孤儿的定期清理。
+  `CREATE INDEX "image_chunks_created_at_idx" ON "image_chunks" ("created_at")`,
 ];
 
 /**

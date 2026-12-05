@@ -1,7 +1,7 @@
 /**
  * 云端重放收敛的 HTTP 级验证：
  * - 冲突 409 响应直接携带被拒聚合根的权威行（含胜出计划与子行）；
- * - `epoch-reset` 整库替换后清理失去引用的 R2 对象。
+ * - `epoch-reset` 整库替换后清理失去引用的 SQLite 分块。
  */
 
 import { HOUSEHOLD_EPOCH_HEADER } from '@dafan/shared/sync';
@@ -10,9 +10,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   auth,
   BOOTSTRAP_SECRET,
-  bucketKeys,
   bytes,
   call,
+  imageChunkKeys,
   initOwner,
   resetHousehold,
   snapshot,
@@ -502,11 +502,11 @@ describe('跨批次同根后继提示（successorRoots）', () => {
   });
 });
 
-describe('epoch-reset 清理 R2 孤儿对象', () => {
-  it('整库替换后删除不再被引用的对象并清空 image_objects', async () => {
+describe('epoch-reset 清理 image_chunks 孤儿块', () => {
+  it('整库替换后删除不再被引用的分块并清空 image_objects', async () => {
     const body = bytes('epoch-orphan');
     expect((await upload(runtime, owner.token, body)).status).toBe(204);
-    expect(await bucketKeys(runtime)).toHaveLength(1);
+    expect(await imageChunkKeys(runtime)).toHaveLength(1);
     expect((await snapshot(runtime)).counts.images).toBe(1);
 
     const response = await call(runtime, '/api/sync/epoch-reset', {
@@ -557,6 +557,7 @@ describe('epoch-reset 清理 R2 孤儿对象', () => {
     expect(response.status, await response.clone().text()).toBe(200);
     expect(await response.json()).toEqual({ epoch: 2, seq: 0, complete: true });
     expect((await snapshot(runtime)).counts.images).toBe(0);
-    expect(await bucketKeys(runtime)).toEqual([]);
+    expect((await snapshot(runtime)).counts.imageChunks).toBe(0);
+    expect(await imageChunkKeys(runtime)).toEqual([]);
   });
 });

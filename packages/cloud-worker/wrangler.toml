@@ -2,7 +2,9 @@ name = "dafan-cloud-worker"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
 
-# 家庭权威库使用 SQLite Durable Object。
+# 家庭权威库使用 SQLite Durable Object，图片按 1 MiB 分块随库存储。
+# 图片总容量默认 4 GiB；如需调低，在部署环境以 var/secret 注入
+# MAX_IMAGE_STORAGE_BYTES（十进制字节数），非法值自动回退默认值。
 [[durable_objects.bindings]]
 name = "HOUSEHOLD_HUB"
 class_name = "HouseholdHub"
@@ -10,8 +12,3 @@ class_name = "HouseholdHub"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["HouseholdHub"]
-
-# 私有对象存储（占位；bucket_name 需在部署前按环境替换）
-[[r2_buckets]]
-binding = "PRIVATE_BUCKET"
-bucket_name = "dafan-private-placeholder"
