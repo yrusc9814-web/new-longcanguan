@@ -245,16 +245,16 @@ curl -i https://<你的-worker>.<子域>.workers.dev/api/household/me
 
 ### 云端与签名基线
 
-| 项目                           | 值                                                                 |
-| ------------------------------ | ------------------------------------------------------------------ |
-| 生产 Worker                    | `https://dafan-cloud-worker.qingdong-cloud-8419.workers.dev`       |
-| 健康检查                       | `200 {"status":"ok","bindings":{"householdHub":true}}`             |
-| 无令牌访问 `/api/household/me` | `401 {"code":"UNAUTHORIZED"}`                                      |
-| APK 字节大小                   | `26,257,430`                                                       |
-| APK SHA-256                    | `867BB6A53AA178CB5F4B2041D09F0B0CAA4BB535B7CC5F64D3A218134C651D5D` |
-| 签名方案                       | V1 / V2 / V3 全部通过                                              |
-| 证书 SHA-256                   | `cf00e7c3723aa1747205b93224ad203205a8fed9ee32f41ffcdb6b8ad30867e9` |
-| 密钥算法                       | RSA 4096                                                           |
+| 项目                           | 值                                                                              |
+| ------------------------------ | ------------------------------------------------------------------------------- |
+| 生产 Worker                    | `https://dafan-cloud-worker.qingdong-cloud-8419.workers.dev`                    |
+| 健康检查 `/api/cloud/health`   | `200 {"status":"ok","service":"cloud-worker","bindings":{"householdHub":true}}` |
+| 无令牌访问 `/api/household/me` | `401 {"code":"UNAUTHORIZED"}`                                                   |
+| APK 字节大小                   | `26,257,430`                                                                    |
+| APK SHA-256                    | `867BB6A53AA178CB5F4B2041D09F0B0CAA4BB535B7CC5F64D3A218134C651D5D`              |
+| 签名方案                       | V1 / V2 / V3 全部通过                                                           |
+| 证书 SHA-256                   | `cf00e7c3723aa1747205b93224ad203205a8fed9ee32f41ffcdb6b8ad30867e9`              |
+| 密钥算法                       | RSA 4096                                                                        |
 
 同签名的云端产线交叉核对（`Android APK` 工作流，commit `b4429c5`）：
 
@@ -344,9 +344,11 @@ curl -i https://<你的-worker>.<子域>.workers.dev/api/household/me
 > 只删链接本身、绝不越界遍历外部目录。
 >
 > 回归覆盖：`LocalDataPurgeTest` 新增「祖先别名下的非空目标擦除」（NTFS 8.3 短名 / Linux 符号链接构造
-> 真实 `absolute ≠ canonical`，旧实现必败）与「真链接防越界」两项；模拟器侧另用 root 在
-> `files/uploads` 建了指向 purge 根之外（应用 cache 目录）的真符号链接，`purgeLocalData()` 删掉链接
-> 但保留外部的 `secret.txt`。设备实测明细见 `C:\Users\VIVI\.m5-evidence\T010c-fix-and-reverify.md`。
+> 真实 `absolute ≠ canonical`，旧实现必败）与「真链接防越界」两项。模拟器侧另用 root 在 `files/uploads`
+> 建了指向 purge 根之外（应用 cache 目录）的真符号链接并放入 `secret.txt`：`purgeLocalData()` 两次都返回
+> `complete:true`，链接被移除，目标文件 SHA-256（`f556d838…6814`）与内容 `do-not-delete` 均未变
+> （证据 `android-symlink-guard-before/after-t010c.txt`）。设备实测明细见
+> `C:\Users\VIVI\.m5-evidence\T010c-fix-and-reverify.md`。
 
 ## 六、安全与隐私要点
 
