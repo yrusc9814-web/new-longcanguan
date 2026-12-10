@@ -5,7 +5,63 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>搭饭小馆</title>
   <script src="/assets/tailwind/tailwindcss-3.4.17.browser.min.js"></script>
+  <script src="/assets/icons/dafan-icons.js"></script>
   <style>
+    /* ===== M0 底座（VAN-259）：离线衬线展示字体 · 排版阶梯 · 等宽数字 =====
+       仅注册字体、字体族变量与工具类，不改动任何既有布局/配色/安全区。
+       serif 面 unicode-range 只覆盖 Latin 与餐饮度量符号，中文一律回退 --font-sans-ui。 */
+    @font-face {
+      font-family: "Dafan Serif Display";
+      src: url('/assets/fonts/eb-garamond-700.woff2') format('woff2');
+      font-weight: 700;
+      font-style: normal;
+      font-display: swap;
+      unicode-range: U+0020-007E, U+00A5, U+00B0, U+00B7, U+00D7, U+00F7, U+2013-2014,
+        U+2018-201D, U+2022, U+2026, U+2030, U+20AC, U+2103;
+    }
+    @font-face {
+      font-family: "Dafan Serif Display";
+      src: url('/assets/fonts/eb-garamond-700-italic.woff2') format('woff2');
+      font-weight: 700;
+      font-style: italic;
+      font-display: swap;
+      unicode-range: U+0020-007E, U+00A5, U+00B0, U+00B7, U+00D7, U+00F7, U+2013-2014,
+        U+2018-201D, U+2022, U+2026, U+2030, U+20AC, U+2103;
+    }
+
+    :root {
+      --font-serif-display: "Dafan Serif Display", "EB Garamond", Georgia, "Times New Roman",
+        var(--font-sans-ui);
+      --font-sans-ui: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Noto Sans CJK SC",
+        "Source Han Sans SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-weight-title: 700;
+      --font-weight-action: 600;
+      --font-weight-body: 500;
+      --font-weight-meta: 400;
+    }
+
+    .font-serif-display {
+      font-family: var(--font-serif-display);
+      font-variant-numeric: tabular-nums lining-nums;
+      font-feature-settings: "tnum" 1, "lnum" 1;
+    }
+    .font-tabular {
+      font-variant-numeric: tabular-nums lining-nums;
+      font-feature-settings: "tnum" 1, "lnum" 1;
+    }
+    .fw-title {
+      font-weight: var(--font-weight-title);
+    }
+    .fw-action {
+      font-weight: var(--font-weight-action);
+    }
+    .fw-body {
+      font-weight: var(--font-weight-body);
+    }
+    .fw-meta {
+      font-weight: var(--font-weight-meta);
+    }
+
     /* 【高定暖调夜茶色 (Warm Mocha) 4级深色模式规范】 */
     html[data-theme="dark"] {
       --color-charcoal: #F2EAE0;
