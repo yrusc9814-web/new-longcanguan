@@ -11,6 +11,35 @@ const indexOfOrFail = (needle: string) => {
   return at;
 };
 
+const shellSlices = () => {
+  // 外壳骨架切片：默认只含 #appViewport 内的壳层（canvas/冲突条/抽屉/aside/stage 顶栏/dock），
+  // 跳过 main.app-scroller 内的 13 页业务内容（M3–M6 范围，仍允许 Emoji）。
+  // SHELL_MAIN_EXCLUDED：main.app-scroller 内部的业务内容不在本轮外壳约束范围内。
+  const canvasAt = indexOfOrFail('<canvas id="confettiCanvas"');
+  const mainAt = indexOfOrFail('<main class="app-scroller">');
+  const mainEnd = html.indexOf('</main>', mainAt);
+  expect(mainEnd).toBeGreaterThan(mainAt);
+  const navStart = indexOfOrFail('class="mobile-floating-dock"');
+  const navEnd = html.indexOf('</nav>', navStart);
+  expect(navEnd).toBeGreaterThan(navStart);
+  return {
+    beforeMain: html.slice(canvasAt, mainAt),
+    stageTail: html.slice(mainEnd, navEnd + '</nav>'.length),
+    body: html.slice(canvasAt, mainAt) + html.slice(mainEnd, navEnd + '</nav>'.length),
+  };
+};
+
+// 从块内逐个 item 开标签切片到下一个 item 开标签，避免嵌套 div 截断问题；
+// data-dafan-icon 在 item 的子元素图标 span 上，因此必须断言完整片段而非单个开标签。
+function itemMarkup(block: string, itemClass: string): string[] {
+  const starts = [...block.matchAll(new RegExp(`<div class="${itemClass}[^"]*"`, 'g'))].map(
+    (m) => m.index ?? 0,
+  );
+  return starts.map((start, index) =>
+    block.slice(start, index + 1 < starts.length ? starts[index + 1] : block.length),
+  );
+}
+
 describe('移动端原生外壳：index.html 静态契约', () => {
   it('viewport 支持安全区覆盖', () => {
     expect(html).toContain(
@@ -181,5 +210,168 @@ describe('移动端原生外壳：index.html 静态契约', () => {
     );
     expect(onRecord).toContain('const file = e.target.files[0];');
     expect(onRecord).toContain('if (!file) return;');
+  });
+
+  it('App Shell 舞台隔离顺序与包裹范围', () => {
+    const canvasAt = indexOfOrFail('<canvas id="confettiCanvas"');
+    const conflictAt = indexOfOrFail('id="householdConflictBar"');
+    const drawerRootAt = indexOfOrFail('id="mobileDrawerRoot"');
+    const sidebarAt = indexOfOrFail('class="desktop-sidebar-pane"');
+    const stageAt = indexOfOrFail('id="appStageShell"');
+    const dockAt = indexOfOrFail('class="mobile-floating-dock"');
+
+    // 严格顺序：canvas → conflictBar → drawerRoot → sidebar → stage → dock
+    expect(canvasAt, 'canvas 应最先出现').toBeLessThan(conflictAt);
+    expect(conflictAt, 'conflictBar 应在 drawerRoot 之前').toBeLessThan(drawerRootAt);
+    expect(drawerRootAt, 'drawerRoot 应在 desktop-sidebar-pane 之前').toBeLessThan(sidebarAt);
+    expect(sidebarAt, 'desktop-sidebar-pane 应在 appStageShell 之前').toBeLessThan(stageAt);
+    expect(stageAt, 'appStageShell 应在 mobile-floating-dock 之前').toBeLessThan(dockAt);
+
+    // 舞台包裹范围：从 stage 开始，含 header / scroller（</main> 为界），
+    // 以及 </main> 之后、shell 闭合前的 bottom-fade 渐隐带
+    const stageEnd = html.indexOf('</main>', stageAt);
+    expect(stageEnd, '舞台内应有 </main>').toBeGreaterThan(stageAt);
+    const fadeAt = html.indexOf('stage-bottom-fade', stageEnd);
+    expect(fadeAt, '</main> 后应有 stage-bottom-fade 渐隐带').toBeGreaterThan(stageEnd);
+    expect(fadeAt, 'stage-bottom-fade 应在 dock 之前').toBeLessThan(dockAt);
+    const stageSlice = html.slice(stageAt, fadeAt + 'stage-bottom-fade'.length);
+    expect(stageSlice).toContain('class="mobile-header-bar"');
+    expect(stageSlice).toContain('<main class="app-scroller">');
+    expect(stageSlice).toContain('stage-bottom-fade');
+    expect(stageSlice, '舞台不得包含 dock').not.toContain('mobile-floating-dock');
+    expect(stageSlice, '舞台不得包含冲突条').not.toContain('householdConflictBar');
+    expect(stageSlice, '舞台不得包含抽屉根节点').not.toContain('mobileDrawerRoot');
+    expect(stageSlice, '舞台不得包含桌面侧栏').not.toContain('desktop-sidebar-pane');
+
+    // 兼容既有 household 断言：冲突条在设置页 markup 之前
+    const settingsPageAt = indexOfOrFail('id="page-settings"');
+    expect(conflictAt, 'conflictBar 应在 page-settings 之前').toBeLessThan(settingsPageAt);
+  });
+
+  it('外壳零旧皮肤文案与零 Emoji', () => {
+    expect(html).not.toContain('麻薯便当');
+    expect(html).not.toContain('Mochi Bento');
+
+    const shellSlice = shellSlices().body;
+    const emojiExec = /\p{Extended_Pictographic}/u.exec(shellSlice);
+    const context = emojiExec
+      ? shellSlice.slice(Math.max(0, emojiExec.index - 40), emojiExec.index + 40)
+      : '';
+    expect(
+      shellSlice.match(/\p{Extended_Pictographic}/gu) ?? [],
+      emojiExec
+        ? `外壳切片在偏移 ${emojiExec.index} 命中 Emoji：…${context}…`
+        : '外壳切片不应命中 Emoji',
+    ).toEqual([]);
+  });
+
+  it('外壳 DafanIcons 接入与 13 栏目', () => {
+    const hasMount =
+      html.includes('window.DafanIcons?.mount?.()') || html.includes('DafanIcons.mount(');
+    expect(hasMount, '应存在 window.DafanIcons?.mount?.() 或 DafanIcons.mount( 调用').toBe(true);
+
+    // data-dafan-icon 不在 item 自身开标签上，而在其子元素图标 span 上，
+    // 因此按块切片（开标签到下一个 item 开标签）逐片段断言。
+    const shellMarkup = shellSlices().beforeMain;
+    const drawerBlock = shellMarkup.slice(
+      shellMarkup.indexOf('id="mobileDrawerRoot"'),
+      shellMarkup.indexOf('class="desktop-sidebar-pane"'),
+    );
+    const sidebarBlock = shellMarkup.slice(
+      shellMarkup.indexOf('class="desktop-sidebar-pane"'),
+      shellMarkup.indexOf('id="appStageShell"'),
+    );
+    const dockBlock = shellSlices().stageTail;
+    expect(drawerBlock.length).toBeGreaterThan(0);
+    expect(sidebarBlock.length).toBeGreaterThan(0);
+    expect(dockBlock.length).toBeGreaterThan(0);
+
+    for (const [label, block, itemClass, expected] of [
+      ['抽屉', drawerBlock, 'drawer-item', 13],
+      ['侧栏', sidebarBlock, 'sidebar-link', 13],
+      ['Dock', dockBlock, 'dock-tab', 5],
+    ] as const) {
+      const items = itemMarkup(block, itemClass);
+      expect(items.length, `${label} ${itemClass} 数量=${items.length}`).toBe(expected);
+      for (const item of items) {
+        expect(item, `${label} item 缺少 data-dafan-icon：${item}`).toContain('data-dafan-icon');
+      }
+    }
+
+    const pageIds = [
+      'home',
+      'wheel',
+      'recipes',
+      'plans',
+      'inventory',
+      'records',
+      'shopping',
+      'tools',
+      'statistics',
+      'calendar',
+      'favorites',
+      'discovery',
+      'settings',
+    ] as const;
+    for (const id of pageIds) {
+      const pattern = new RegExp(`data-page="${id}"`, 'g');
+      const hits = drawerBlock.match(pattern) ?? [];
+      expect(hits.length, `drawer 中 data-page="${id}" 出现次数=${hits.length}`).toBe(1);
+    }
+  });
+
+  it('舞台 CSS/JS 契约', () => {
+    for (const fragment of [
+      '100dvh',
+      'padding-bottom: calc(112px + env(safe-area-inset-bottom, 0px));',
+      'padding-top: calc(8px + env(safe-area-inset-top, 0px));',
+      '.app-stage-shell.drawer-open',
+      'translate3d(54%',
+      'cubic-bezier(0.32, 0.72, 0.24, 1)',
+      '.dock-active-pill',
+      'drawerAnimSeq',
+      "dataset.drawerClosing = 'true'",
+      'drawerVisible: (() => {',
+      'will-change: auto',
+      'transform: none',
+    ]) {
+      expect(html, `缺少片段：${fragment}`).toContain(fragment);
+    }
+
+    // .dock-active-pill 块内必须禁止指针事件
+    const pillStart = indexOfOrFail('.dock-active-pill');
+    const pillBlock = html.slice(pillStart, html.indexOf('}', pillStart));
+    expect(pillBlock, '.dock-active-pill 块内应含 pointer-events: none').toContain(
+      'pointer-events: none',
+    );
+
+    // .app-stage-shell { 块内必须 transform: none（关闭态零 transform）
+    const shellStart = indexOfOrFail('.app-stage-shell {');
+    const shellBlock = html.slice(shellStart, html.indexOf('}', shellStart));
+    expect(shellBlock, '.app-stage-shell { 块内应含 transform: none').toContain('transform: none');
+  });
+
+  it('原生宽屏外壳与三胶囊动态避让契约', () => {
+    // 原生容器必须也进入移动外壳，否则宽屏平板/横屏会退化为桌面壳
+    const applyStart = indexOfOrFail('function applyAutoMobileMode()');
+    const applyBody = html.slice(applyStart, html.indexOf('function switchPage(', applyStart));
+    expect(applyBody, '原生判定必须存在').toContain('isNativeShell()');
+    expect(applyBody, '原生容器必须与窄屏同样进入 mobile-mode').toMatch(
+      /if \(window\.innerWidth <= 640 \|\| native\)/,
+    );
+    expect(html, '原生标记必须先于 applyAutoMobileMode() 挂载').toMatch(
+      /classList\.add\('dafan-native'\)[\s\S]{0,400}?applyAutoMobileMode\(\);/,
+    );
+    // 原生 + 移动外壳下冲突条必须压在顶栏之下（64px + inset）
+    expect(html).toMatch(
+      /html\.dafan-native #appViewport\.mobile-mode \.household-conflict-global \{\s*top: calc\(64px \+ env\(safe-area-inset-top, 0px\)\);/,
+    );
+    // 计时胶囊必须按冲突条实测底缘动态避让，而非写死顶距
+    expect(html, '缺少动态避让函数').toContain('function syncTimerCapsuleOffset()');
+    expect(html).toMatch(/conflictRect\.bottom \+ 12/);
+    expect(html, '冲突条 class 变化需触发避让').toContain(
+      "observer.observe(conflict, { attributes: true, attributeFilter: ['class'] })",
+    );
+    expect(html, '胶囊显示后需重新避让').toContain('window.syncTimerCapsuleOffset?.();');
   });
 });

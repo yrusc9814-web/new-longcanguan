@@ -433,10 +433,195 @@ interface DesktopOverlayResult {
   hiddenAfterCancel: boolean;
 }
 
+interface StageIsolationResult {
+  stageRect: { top: number; left: number; width: number; height: number };
+  stageTransform: string;
+  stageDisplay: string;
+  stageFlexDirection: string;
+  scrollerPaddingBottom: string;
+  containsHeader: boolean;
+  containsScroller: boolean;
+  containsDock: boolean;
+  containsConflict: boolean;
+  drawerInsideStage: boolean;
+  fixedDescendantCount: number;
+}
+
+interface DrawerRaceResult {
+  stageTransformStarting: string;
+  stageTransformRetreat: string;
+  stageRadiusRetreat: string;
+  stageWillChangeRetreat: string;
+  drawerHiddenOpen: boolean;
+  drawerVisibleOpen: boolean;
+  drawerVisibleSyncClose: boolean;
+  stageTransformSettled: string;
+  stageWillChangeSettled: string;
+  drawerHiddenSettled: boolean;
+  drawerClosingFlagSettled: string | null;
+  resetDrawerVisible: boolean;
+  reopenDuringCloseVisible: boolean;
+  reopenDuringCloseHidden: boolean;
+  reopenStageTransform: string;
+  reopenStageRetreat: string;
+  reopenSettledHidden: boolean;
+  finalClosedHidden: boolean;
+  finalStageTransform: string;
+}
+
+interface DockTabResult {
+  tabs: Array<{
+    page: string;
+    top: number;
+    left: number;
+    width: number;
+    height: number;
+    labelScrollWidth: number;
+    labelClientWidth: number;
+    labelWhiteSpace: string;
+    labelLineHeight: number;
+    labelHeight: number;
+    hasIconSvg: boolean;
+  }>;
+  dockScrollWidth: number;
+  dockClientWidth: number;
+  pill: DockPillState;
+  pillOnPlans: DockPillState | null;
+  pillOnSettings: DockPillState | null;
+  errors: string[];
+  error?: string;
+}
+
+interface DockPillState {
+  pointerEvents: string;
+  width: number;
+  opacity: string;
+  isVisible: boolean;
+  transform: string;
+  left: number;
+}
+
+interface ConflictBarResult {
+  barRect: { top: number; left: number; width: number; height: number; right: number };
+  barScrollWidth: number;
+  barClientWidth: number;
+  actions: Array<{
+    id: string;
+    whiteSpace: string;
+    scrollWidth: number;
+    clientWidth: number;
+    top: number;
+  }>;
+  textRectHeight: number;
+}
+
+interface CapsuleLayerResult {
+  toastRect: {
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+    width: number;
+    height: number;
+  };
+  capsuleWithToast: {
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+    width: number;
+    height: number;
+  };
+  capsuleWithConflict: {
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+    width: number;
+    height: number;
+  };
+  conflictRect: {
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+    width: number;
+    height: number;
+  };
+  toastVsCapsule: boolean;
+  capsuleVsConflict: boolean;
+  toastVsConflict: boolean;
+  toastIconSvg: boolean;
+  toastIconStroke: string | null;
+  capsuleIconSvg: boolean;
+  conflictIconSvg: boolean;
+  conflictCloseSvg: boolean;
+  toastOverflowX: boolean;
+  capsuleOverflowX: boolean;
+  mountedIcons: number;
+  totalIcons: number;
+  badStrokeWidths: number;
+}
+
+interface ScrollClearanceResult {
+  rows: Array<{
+    page: string;
+    gapToDock: number;
+    atBottom: boolean;
+    anchorVisible: boolean;
+    scrollerPaddingBottom: number;
+    contentScrollable: boolean;
+  }>;
+  dockHeight: number;
+  dockBottomGap: number;
+}
+
+interface NativeWideResult {
+  innerWidth: number;
+  mobileMode: boolean;
+  isNativeClass: boolean;
+  viewportHeight: number;
+  stageTransform: string;
+  headerPaddingTop: string;
+  conflictTop: string;
+  conflictRect: { top: number; bottom: number; left: number; right: number; height: number };
+  headerRect: { top: number; bottom: number; left: number; right: number; height: number };
+  dockBottom: string;
+  dockDisplay: string;
+  scrollerPaddingBottom: number;
+}
+
+interface CapsuleLongCopyResult {
+  firstPass: {
+    conflictRect: { top: number; bottom: number; left: number; right: number; height: number };
+    capsuleRect: { top: number; bottom: number; left: number; right: number; height: number };
+    capsuleInlineTop: string;
+    overlapsConflict: boolean;
+    capsuleAboveDock: boolean;
+    capsuleOverflowX: boolean;
+  };
+  secondPass: {
+    conflictHeight: number;
+    capsuleHidden: boolean;
+    capsuleInlineTop: string;
+  };
+}
+
 function toNumber(value: string): number {
   const parsed = Number.parseFloat(value);
   if (Number.isNaN(parsed)) throw new Error(`无法解析数值：${value}`);
   return parsed;
+}
+
+/** 解析 computedStyle 的 2D 矩阵（含 translate3d 退化的 matrix(...) 形态）。 */
+function parseMatrix2d(
+  value: string,
+): { a: number; b: number; c: number; d: number; e: number; f: number } | null {
+  const match = /^matrix\(([^)]+)\)$/i.exec(value.trim());
+  if (!match) return null;
+  const parts = match[1].split(',').map((part) => Number.parseFloat(part.trim()));
+  if (parts.length !== 6 || parts.some((part) => Number.isNaN(part))) return null;
+  return { a: parts[0], b: parts[1], c: parts[2], d: parts[3], e: parts[4], f: parts[5] };
 }
 
 function parseRgb(value: string): { r: number; g: number; b: number; a: number } | null {
@@ -477,9 +662,19 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
   let safeAreaSupported = false;
   let safeAreaError: string | null = null;
 
-  const requireRuntime = (context: TestContext): boolean => {
+  const requireRuntime = (): boolean => {
+    // 套件本身已由 distReady && chromeExe 门控；走到这里说明前置条件齐全，
+    // 初始化失败属于真实缺陷，必须让用例失败而不是静默跳过。
     if (!initError) return true;
-    console.warn(`[chromium-safe-area] 环境准备失败，跳过：${initError}`);
+    throw new Error(`[chromium-safe-area] 运行环境初始化失败：${initError}`);
+  };
+
+  // 只有真正依赖 safe-area insets 的用例才允许跳过；纯 DOM/布局断言必须照常执行。
+  const requireSafeArea = (context: TestContext, testName: string): boolean => {
+    if (safeAreaSupported) return true;
+    console.warn(
+      `[chromium-safe-area] ${testName}：safeAreaOverrideSupported=false，跳过依赖 insets 的精确断言${safeAreaError ? `（${safeAreaError}）` : ''}`,
+    );
     context.skip();
     return false;
   };
@@ -571,8 +766,8 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     }
   });
 
-  it('AC1 窄屏 375x812 自动进入 mobile-mode 且不是模拟器', async (context) => {
-    if (!requireRuntime(context)) return;
+  it('AC1 窄屏 375x812 自动进入 mobile-mode 且不是模拟器', async () => {
+    if (!requireRuntime()) return;
     const state = await chrome!.ws.evaluate<{
       mobileMode: boolean;
       isSimulator: boolean;
@@ -594,8 +789,8 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(state.isSimulator).toBe(false);
   }, 120000);
 
-  it('AC2 窄屏删除确认遮罩全屏直角并可通过取消关闭', async (context) => {
-    if (!requireRuntime(context)) return;
+  it('AC2 窄屏删除确认遮罩全屏直角并可通过取消关闭', async () => {
+    if (!requireRuntime()) return;
     const result = await chrome!.ws.evaluate<OverlayNarrowResult>(`(async () => {
         const overlay = document.getElementById('mobileDestructiveConfirmOverlay');
         const settle = window.openMobileConfirmOverlay({
@@ -647,7 +842,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
   }, 120000);
 
   it('AC3 安全区 insets 驱动顶栏/抽屉/冲突条/底栏/滚动区几何', async (context) => {
-    if (!requireRuntime(context)) return;
+    if (!requireRuntime()) return;
     if (!safeAreaSupported) {
       console.warn(
         `[chromium-safe-area] safeAreaOverrideSupported=false，跳过 insets 精确断言${safeAreaError ? `（${safeAreaError}）` : ''}`,
@@ -760,8 +955,8 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(failures, JSON.stringify(metrics)).toEqual([]);
   }, 120000);
 
-  it('AC4 明暗主题切换同步顶栏与底栏背景', async (context) => {
-    if (!requireRuntime(context)) return;
+  it('AC4 明暗主题切换同步顶栏与底栏背景', async () => {
+    if (!requireRuntime()) return;
     const dark = await chrome!.ws.evaluate<ThemeColors>(`(async () => {
         window.setAppTheme('dark');
         await new Promise((resolve) => setTimeout(resolve, 400));
@@ -843,8 +1038,8 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(lightDock!.b).toBeGreaterThanOrEqual(200);
   }, 120000);
 
-  it('AC5 桌面宽屏模拟器形态遮罩圆角吸附 appViewport', async (context) => {
-    if (!requireRuntime(context)) return;
+  it('AC5 桌面宽屏模拟器形态遮罩圆角吸附 appViewport', async () => {
+    if (!requireRuntime()) return;
     await setDeviceMetrics(1280, 900, false, 1);
     if (safeAreaSupported) {
       await chrome!.ws.send('Emulation.setSafeAreaInsetsOverride', {
@@ -898,6 +1093,727 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(result.borderRadius).toBe('36px');
     expectRectClose(result.overlayRect, result.viewportRect);
     expect(result.hiddenAfterCancel).toBe(true);
+  }, 120000);
+
+  it('M2-AC1 舞台 100dvh 隔离与底部防遮挡', async () => {
+    if (!requireRuntime()) return;
+    // AC5 已切到 1280x900 桌面态，先恢复移动态 375x812 与安全区 insets
+    await setDeviceMetrics(375, 812, true, 2);
+    if (safeAreaSupported) {
+      await chrome!.ws.send('Emulation.setSafeAreaInsetsOverride', {
+        insets: { top: 59, bottom: 34, left: 0, right: 0 },
+      });
+    }
+    await navigate(baseUrl);
+
+    const state = await chrome!.ws.evaluate<StageIsolationResult | null>(`(() => {
+        const stage = document.getElementById('appStageShell');
+        if (!stage) return null;
+        const header = stage.querySelector('.mobile-header-bar');
+        const scroller = stage.querySelector('.app-scroller');
+        const dock = document.querySelector('.mobile-floating-dock');
+        const conflict = document.getElementById('householdConflictBar');
+        const rect = stage.getBoundingClientRect();
+        return {
+          stageRect: { top: rect.top, left: rect.left, width: rect.width, height: rect.height },
+          stageTransform: getComputedStyle(stage).transform,
+          stageDisplay: getComputedStyle(stage).display,
+          stageFlexDirection: getComputedStyle(stage).flexDirection,
+          scrollerPaddingBottom: getComputedStyle(scroller).paddingBottom,
+          containsHeader: Boolean(header && stage.contains(header)),
+          containsScroller: Boolean(scroller && stage.contains(scroller)),
+          containsDock: Boolean(dock && stage.contains(dock)),
+          containsConflict: Boolean(conflict && stage.contains(conflict)),
+          drawerInsideStage: Boolean(
+            document.getElementById('mobileDrawerRoot') &&
+              stage.contains(document.getElementById('mobileDrawerRoot')),
+          ),
+          fixedDescendantCount: Array.from(stage.querySelectorAll('*')).filter(
+            (el) => getComputedStyle(el).position === 'fixed',
+          ).length,
+        };
+      })()`);
+    expect(state, '缺少 #appStageShell 舞台节点').not.toBeNull();
+    console.info(`[chromium-safe-area] M2-AC1 实际值 ${JSON.stringify(state)}`);
+    expect(state!.stageRect.top).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(state!.stageRect.height - 812)).toBeLessThanOrEqual(1);
+    expect(state!.stageRect.width, `stage 宽度=${state!.stageRect.width}`).toBeGreaterThanOrEqual(
+      375 - 1,
+    );
+    expect(state!.fixedDescendantCount, '舞台内不得有 position: fixed 元素').toBe(0);
+    expect(state!.drawerInsideStage, '抽屉必须在舞台之外').toBe(false);
+    expect(state!.stageTransform, `stageTransform=${state!.stageTransform}`).toBe('none');
+    expect(state!.stageDisplay).toBe('flex');
+    expect(state!.stageFlexDirection).toBe('column');
+    expect(
+      toNumber(state!.scrollerPaddingBottom),
+      `scrollerPaddingBottom=${state!.scrollerPaddingBottom}，期望 ≥146（112+34）`,
+    ).toBeGreaterThanOrEqual(146 - 0.5);
+    expect(state!.containsHeader).toBe(true);
+    expect(state!.containsScroller).toBe(true);
+    expect(state!.containsDock, 'dock 不得被舞台包裹').toBe(false);
+    expect(state!.containsConflict, '冲突条不得被舞台包裹').toBe(false);
+  }, 120000);
+
+  it('M2-AC2 抽屉画廊退让与返回键零竞态', async (context) => {
+    if (!requireRuntime()) return;
+    if (!safeAreaSupported) {
+      console.warn(
+        `[chromium-safe-area] safeAreaOverrideSupported=false，跳过 insets 精确断言${safeAreaError ? `（${safeAreaError}）` : ''}`,
+      );
+      context.skip();
+      return;
+    }
+
+    const result = await chrome!.ws.evaluate<DrawerRaceResult>(`(async () => {
+        const stage = document.getElementById('appStageShell');
+        const drawer = document.getElementById('mobileDrawerRoot');
+        const nextFrame = () =>
+          new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        window.toggleDrawer(true);
+        await nextFrame();
+        const stageTransformStarting = getComputedStyle(stage).transform;
+        const drawerHiddenOpen = drawer.classList.contains('hidden');
+        const drawerVisibleOpen = window.DafanBackButtonHost.getState().drawerVisible;
+        // 等 280ms 退让过渡彻底结束后再读终态矩阵与圆角
+        await new Promise((resolve) => setTimeout(resolve, 380));
+        const stageTransformRetreat = getComputedStyle(stage).transform;
+        const stageRadiusRetreat = getComputedStyle(stage).borderRadius;
+        const stageWillChangeRetreat = getComputedStyle(stage).willChange;
+        window.toggleDrawer(false);
+        const drawerVisibleSyncClose = window.DafanBackButtonHost.getState().drawerVisible;
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        const stageTransformSettled = getComputedStyle(stage).transform;
+        const stageWillChangeSettled = getComputedStyle(stage).willChange;
+        const drawerHiddenSettled = drawer.classList.contains('hidden');
+        const drawerClosingFlagSettled = drawer.dataset.drawerClosing ?? null;
+        // 复位：重新开关一次，确保不影响后续用例
+        window.toggleDrawer(true);
+        await nextFrame();
+        window.toggleDrawer(false);
+        await nextFrame();
+        const resetDrawerVisible = window.DafanBackButtonHost.getState().drawerVisible;
+        // 关闭动画进行中立刻重开：必须立即可见、舞台保持退让，且不被旧关闭定时器误关
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        window.toggleDrawer(true);
+        const reopenDuringCloseVisible = window.DafanBackButtonHost.getState().drawerVisible;
+        const reopenDuringCloseHidden = drawer.classList.contains('hidden');
+        const reopenStageTransform = getComputedStyle(stage).transform;
+        await new Promise((resolve) => setTimeout(resolve, 380));
+        const reopenStageRetreat = getComputedStyle(stage).transform;
+        const reopenSettledHidden = drawer.classList.contains('hidden');
+        // 收尾：正常关闭并等待稳定
+        window.toggleDrawer(false);
+        await new Promise((resolve) => setTimeout(resolve, 460));
+        const finalClosedHidden = drawer.classList.contains('hidden');
+        const finalStageTransform = getComputedStyle(stage).transform;
+        return {
+          stageTransformStarting,
+          stageTransformRetreat,
+          stageRadiusRetreat,
+          stageWillChangeRetreat,
+          drawerHiddenOpen,
+          drawerVisibleOpen,
+          drawerVisibleSyncClose,
+          stageTransformSettled,
+          stageWillChangeSettled,
+          drawerHiddenSettled,
+          drawerClosingFlagSettled,
+          resetDrawerVisible,
+          reopenDuringCloseVisible,
+          reopenDuringCloseHidden,
+          reopenStageTransform,
+          reopenStageRetreat,
+          reopenSettledHidden,
+          finalClosedHidden,
+          finalStageTransform,
+        };
+      })()`);
+    console.info(`[chromium-safe-area] M2-AC2 实际值 ${JSON.stringify(result)}`);
+    // 退让要有真实位移与缩放入账，不接受 identity 矩阵（过渡起点）
+    const retreat = parseMatrix2d(result.stageTransformRetreat);
+    expect(retreat, `退让态 transform 无法解析：${result.stageTransformRetreat}`).not.toBeNull();
+    expect(Math.abs(retreat!.a - 0.92), `scaleX=${retreat!.a}`).toBeLessThanOrEqual(0.02);
+    expect(Math.abs(retreat!.d - 0.92), `scaleY=${retreat!.d}`).toBeLessThanOrEqual(0.02);
+    // translate3d(54%) 相对舞台宽度 375px ≈ 202.5px，缩放后仍应 > 190px
+    expect(retreat!.e, `translateX=${retreat!.e}`).toBeGreaterThan(190);
+    expect(toNumber(result.stageRadiusRetreat), `圆角=${result.stageRadiusRetreat}`).toBe(24);
+    expect(result.stageWillChangeRetreat).toBe('transform');
+    expect(result.drawerHiddenOpen).toBe(false);
+    expect(result.drawerVisibleOpen).toBe(true);
+    expect(result.drawerVisibleSyncClose, 'toggleDrawer(false) 必须同步回写返回键状态').toBe(false);
+    expect(result.stageTransformSettled, '关闭后 stage transform 必须严格复位为 none').toBe('none');
+    expect(result.stageWillChangeSettled, '关闭后 will-change 必须回到 auto').toBe('auto');
+    expect(result.drawerHiddenSettled).toBe(true);
+    expect(result.drawerClosingFlagSettled, '关闭结束后 dataset.drawerClosing 应被清除').toBeNull();
+    expect(result.resetDrawerVisible).toBe(false);
+    expect(result.reopenDuringCloseVisible, '关闭动画进行中重开，抽屉必须立即可见').toBe(true);
+    expect(result.reopenDuringCloseHidden).toBe(false);
+    expect(result.reopenStageTransform).not.toBe('none');
+    // 重开后 380ms 必须停在与首次打开同构的退让终态（防旧关闭定时器把舞台提前复位）
+    const reopenRetreat = parseMatrix2d(result.reopenStageRetreat);
+    expect(
+      reopenRetreat,
+      `重开终态 transform 无法解析：${result.reopenStageRetreat}`,
+    ).not.toBeNull();
+    expect(
+      Math.abs(reopenRetreat!.e - retreat!.e),
+      `重开 translateX=${reopenRetreat!.e} vs 首次=${retreat!.e}`,
+    ).toBeLessThanOrEqual(1);
+    expect(Math.abs(reopenRetreat!.a - 0.92)).toBeLessThanOrEqual(0.02);
+    expect(result.reopenSettledHidden, '重开后不得被旧关闭定时器误关').toBe(false);
+    // 收尾：把抽屉关干净，避免影响后续用例
+    expect(result.finalClosedHidden).toBe(true);
+    expect(result.finalStageTransform).toBe('none');
+  }, 120000);
+
+  it('M2-AC3 360px 5-Tab 均分单行与弹簧片', async (context) => {
+    if (!requireRuntime()) return;
+    if (!safeAreaSupported) {
+      console.warn(
+        `[chromium-safe-area] safeAreaOverrideSupported=false，跳过 insets 精确断言${safeAreaError ? `（${safeAreaError}）` : ''}`,
+      );
+      context.skip();
+      return;
+    }
+
+    await setDeviceMetrics(360, 800, true, 2);
+    if (safeAreaSupported) {
+      await chrome!.ws.send('Emulation.setSafeAreaInsetsOverride', {
+        insets: { top: 59, bottom: 34, left: 0, right: 0 },
+      });
+    }
+    await navigate(baseUrl);
+
+    const result = await chrome!.ws.evaluate<DockTabResult>(`(async () => {
+        const nextFrame = () =>
+          new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        try {
+          await nextFrame();
+          const dock = document.querySelector('.mobile-floating-dock');
+          const tabs = Array.from(document.querySelectorAll('.dock-tab'));
+          const tabData = tabs.map((tab) => {
+            const rect = tab.getBoundingClientRect();
+            const label = tab.querySelector('.dock-tab-label');
+            const style = getComputedStyle(label);
+            const icon = tab.querySelector('.dock-tab-icon');
+            return {
+              page: tab.dataset.page ?? '',
+              top: rect.top,
+              left: rect.left,
+              width: rect.width,
+              height: rect.height,
+              labelScrollWidth: label.scrollWidth,
+              labelClientWidth: label.clientWidth,
+              labelWhiteSpace: style.whiteSpace,
+              labelLineHeight: parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.15,
+              labelHeight: label.getBoundingClientRect().height,
+              hasIconSvg: Boolean(icon && icon.querySelector('svg')),
+            };
+          });
+          const readPill = () => {
+            const pill = document.getElementById('dockActivePill');
+            if (!pill) return null;
+            const rect = pill.getBoundingClientRect();
+            return {
+              pointerEvents: getComputedStyle(pill).pointerEvents,
+              width: rect.width,
+              opacity: getComputedStyle(pill).opacity,
+              isVisible: pill.classList.contains('is-visible'),
+              transform: getComputedStyle(pill).transform,
+              left: rect.left,
+            };
+          };
+          const pill = readPill();
+          const errors = [];
+          try {
+            window.switchPage('plans');
+          } catch (e) {
+            errors.push('plans: ' + String(e));
+          }
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          const pillOnPlans = readPill();
+          try {
+            window.switchPage('settings');
+          } catch (e) {
+            errors.push('settings: ' + String(e));
+          }
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          const pillOnSettings = readPill();
+          try {
+            window.switchPage('home');
+          } catch (e) {
+            errors.push('home: ' + String(e));
+          }
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          return {
+            tabs: tabData,
+            dockScrollWidth: dock.scrollWidth,
+            dockClientWidth: dock.clientWidth,
+            pill,
+            pillOnPlans,
+            pillOnSettings,
+            errors,
+          };
+        } catch (e) {
+          return { error: String(e) };
+        }
+      })()`);
+    expect(result.error, `evaluate 抛错：${result.error}`).toBeUndefined();
+    console.info(`[chromium-safe-area] M2-AC3 实际值 ${JSON.stringify(result)}`);
+    expect(result.tabs.length).toBe(5);
+    expect(result.tabs.map((tab) => tab.page)).toEqual([
+      'home',
+      'wheel',
+      'inventory',
+      'plans',
+      'discovery',
+    ]);
+    const widths = result.tabs.map((tab) => tab.width);
+    expect(
+      Math.max(...widths) - Math.min(...widths),
+      `5 格宽度=${widths.join(',')}`,
+    ).toBeLessThanOrEqual(1);
+    for (const tab of result.tabs) {
+      expect(tab.labelWhiteSpace).toBe('nowrap');
+      expect(
+        tab.labelScrollWidth,
+        `tab=${tab.page} label scrollWidth=${tab.labelScrollWidth} > clientWidth=${tab.labelClientWidth}`,
+      ).toBeLessThanOrEqual(tab.labelClientWidth + 1);
+      // 单行实测：label 实际高度不得超过一行行高（折行会翻倍）
+      expect(
+        tab.labelHeight,
+        `tab=${tab.page} label 高度=${tab.labelHeight}，行高=${tab.labelLineHeight}（疑似折行）`,
+      ).toBeLessThanOrEqual(tab.labelLineHeight + 1.5);
+      expect(tab.hasIconSvg, `tab=${tab.page} 缺少 1.75px SVG 图标`).toBe(true);
+      // 5 格必须横向排在同一行
+      expect(
+        Math.abs(tab.top - result.tabs[0].top),
+        `tab=${tab.page} top=${tab.top} 与首格 ${result.tabs[0].top} 不在同一行`,
+      ).toBeLessThanOrEqual(1);
+    }
+    expect(
+      result.dockScrollWidth,
+      `dock scrollWidth=${result.dockScrollWidth}`,
+    ).toBeLessThanOrEqual(result.dockClientWidth + 1);
+    expect(result.pill).not.toBeNull();
+    expect(result.pill.pointerEvents).toBe('none');
+    expect(
+      Math.abs(result.pill.width - widths[0]),
+      `pill 宽=${result.pill.width}`,
+    ).toBeLessThanOrEqual(3);
+    expect(result.pill.isVisible).toBe(true);
+    const pillOnPlans = result.pillOnPlans;
+    expect(pillOnPlans, 'plans 页 pill 应存在').not.toBeNull();
+    expect(pillOnPlans!.isVisible).toBe(true);
+    const plansTab = result.tabs[3];
+    expect(
+      Math.abs(pillOnPlans!.left - plansTab.left),
+      `pill left=${pillOnPlans!.left} vs 第4格 left=${plansTab.left}`,
+    ).toBeLessThanOrEqual(3);
+    const pillOnSettings = result.pillOnSettings;
+    expect(
+      pillOnSettings ? pillOnSettings.isVisible : false,
+      'settings 非 Dock 页面时 pill 应隐藏',
+    ).toBe(false);
+    expect(result.errors ?? [], `switchPage 抛错：${JSON.stringify(result.errors)}`).toEqual([]);
+  }, 120000);
+
+  it('M2-AC4 360px 冲突条不溢框且按钮单行', async (context) => {
+    if (!requireRuntime()) return;
+    if (!safeAreaSupported) {
+      console.warn(
+        `[chromium-safe-area] safeAreaOverrideSupported=false，跳过 insets 精确断言${safeAreaError ? `（${safeAreaError}）` : ''}`,
+      );
+      context.skip();
+      return;
+    }
+
+    const result = await chrome!.ws.evaluate<ConflictBarResult>(`(async () => {
+        const bar = document.getElementById('householdConflictBar');
+        const text = document.getElementById('householdConflictText');
+        const reselect = document.getElementById('householdConflictReselect');
+        const replace = document.getElementById('householdConflictReplace');
+        bar.classList.remove('hidden');
+        text.textContent =
+          '当前搭饭计划与队友的口味偏好存在较大分歧，建议尽快重新挑选菜品，或者直接替换为双方都满意的家常菜组合，避免聚餐时出现选择困难。';
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const rect = bar.getBoundingClientRect();
+        const readAction = (el) => {
+          const r = el.getBoundingClientRect();
+          return {
+            id: el.id,
+            whiteSpace: getComputedStyle(el).whiteSpace,
+            scrollWidth: el.scrollWidth,
+            clientWidth: el.clientWidth,
+            top: r.top,
+          };
+        };
+        const data = {
+          barRect: {
+            top: rect.top,
+            left: rect.left,
+            width: rect.width,
+            height: rect.height,
+            right: rect.right,
+          },
+          barScrollWidth: bar.scrollWidth,
+          barClientWidth: bar.clientWidth,
+          actions: [readAction(reselect), readAction(replace)],
+          textRectHeight: text.getBoundingClientRect().height,
+        };
+        bar.classList.add('hidden');
+        return data;
+      })()`);
+    console.info(`[chromium-safe-area] M2-AC4 实际值 ${JSON.stringify(result)}`);
+    expect(Math.abs(result.barRect.top - 123), `bar top=${result.barRect.top}`).toBeLessThanOrEqual(
+      1,
+    );
+    expect(result.barRect.right, `bar right=${result.barRect.right}`).toBeLessThanOrEqual(360.5);
+    expect(
+      result.barScrollWidth,
+      `bar scrollWidth=${result.barScrollWidth} > clientWidth=${result.barClientWidth}`,
+    ).toBeLessThanOrEqual(result.barClientWidth + 1);
+    for (const action of result.actions) {
+      expect(action.whiteSpace, `${action.id} whiteSpace=${action.whiteSpace}`).toBe('nowrap');
+      expect(
+        action.scrollWidth,
+        `${action.id} scrollWidth=${action.scrollWidth} > clientWidth=${action.clientWidth}`,
+      ).toBeLessThanOrEqual(action.clientWidth + 1);
+    }
+    expect(
+      result.textRectHeight,
+      `text 高度=${result.textRectHeight}，应≥24（双行以上）`,
+    ).toBeGreaterThanOrEqual(24);
+    expect(
+      Math.abs(result.actions[0].top - result.actions[1].top),
+      '两个按钮应在同一行',
+    ).toBeLessThanOrEqual(1);
+  }, 120000);
+
+  it('M2-AC5 三大灵动胶囊互不叠字且 DafanIcons 全量挂载', async (context) => {
+    if (!requireRuntime()) return;
+    if (!safeAreaSupported) {
+      console.warn(
+        `[chromium-safe-area] safeAreaOverrideSupported=false，跳过 insets 精确断言${safeAreaError ? `（${safeAreaError}）` : ''}`,
+      );
+      context.skip();
+      return;
+    }
+
+    const result = await chrome!.ws.evaluate<CapsuleLayerResult>(`(async () => {
+        const rect = (el) => {
+          const r = el.getBoundingClientRect();
+          return {
+            top: r.top,
+            bottom: r.bottom,
+            left: r.left,
+            right: r.right,
+            width: r.width,
+            height: r.height,
+          };
+        };
+        const overlaps = (a, b) =>
+          !(a.top >= b.bottom || a.bottom <= b.top || a.left >= b.right || a.right <= b.left);
+        const capsule = document.getElementById('globalTimerCapsule');
+        const conflict = document.getElementById('householdConflictBar');
+        const toast = document.getElementById('toastNotification');
+        capsule.classList.remove('hidden');
+        window.showToast('再按一次返回键退出搭饭小馆', '🍱');
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const toastOnly = rect(toast);
+        const capsuleWithToast = rect(capsule);
+        conflict.classList.remove('hidden');
+        document.getElementById('householdConflictText').textContent =
+          '你与队友对本周末的家庭菜单存在冲突：对方已安排番茄牛腩煲，你改选了清蒸鲈鱼，请选择改选其他餐次或直接确认替换。';
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const conflictRect = rect(conflict);
+        const capsuleWithConflict = rect(capsule);
+        const data = {
+          toastRect: toastOnly,
+          capsuleWithToast,
+          capsuleWithConflict,
+          conflictRect,
+          toastVsCapsule: overlaps(toastOnly, capsuleWithToast),
+          capsuleVsConflict: overlaps(capsuleWithConflict, conflictRect),
+          toastVsConflict: overlaps(toastOnly, conflictRect),
+          toastIconSvg: Boolean(document.getElementById('toastIcon').querySelector('svg')),
+          toastIconStroke: document.querySelector('#toastIcon svg')?.getAttribute('stroke-width') ?? null,
+          capsuleIconSvg: Boolean(capsule.querySelector('svg')),
+          conflictIconSvg: Boolean(conflict.querySelector('.household-conflict-icon svg')),
+          conflictCloseSvg: Boolean(document.getElementById('householdConflictClose').querySelector('svg')),
+          toastOverflowX: toastOnly.right > window.innerWidth + 0.5 || toastOnly.left < -0.5,
+          capsuleOverflowX:
+            capsuleWithConflict.right > window.innerWidth + 0.5 || capsuleWithConflict.left < -0.5,
+          mountedIcons: document.querySelectorAll('[data-dafan-icon-mounted="true"]').length,
+          totalIcons: document.querySelectorAll('[data-dafan-icon]').length,
+          badStrokeWidths: Array.from(document.querySelectorAll('[data-dafan-icon] svg'))
+            .map((svg) => svg.getAttribute('stroke-width'))
+            .filter((value) => value !== '1.75').length,
+        };
+        capsule.classList.add('hidden');
+        conflict.classList.add('hidden');
+        toast.classList.remove('is-shown');
+        toast.classList.add('hidden');
+        return data;
+      })()`);
+    console.info(`[chromium-safe-area] M2-AC5 实际值 ${JSON.stringify(result)}`);
+    expect(result.toastVsCapsule, 'Toast 与计时胶囊不得叠字').toBe(false);
+    expect(result.capsuleVsConflict, '计时胶囊与冲突条不得叠字').toBe(false);
+    expect(result.toastVsConflict, 'Toast 与冲突条不得叠字').toBe(false);
+    expect(result.toastIconSvg, 'Toast 图标必须由 DafanIcons 注入 SVG').toBe(true);
+    expect(result.capsuleIconSvg, '计时胶囊图标必须由 DafanIcons 注入 SVG').toBe(true);
+    expect(result.conflictIconSvg, '冲突条警示图标必须是 SVG').toBe(true);
+    expect(result.conflictCloseSvg, '冲突条关闭键必须是 SVG').toBe(true);
+    expect(result.toastIconStroke, `toast 图标线宽=${result.toastIconStroke}`).toBe('1.75');
+    expect(result.toastOverflowX, 'Toast 不得横向溢出视口').toBe(false);
+    expect(result.capsuleOverflowX, '胶囊不得横向溢出视口').toBe(false);
+    expect(result.totalIcons, `图标槽位=${result.totalIcons}`).toBeGreaterThanOrEqual(40);
+    expect(result.mountedIcons, `已挂载=${result.mountedIcons} / ${result.totalIcons}`).toBe(
+      result.totalIcons,
+    );
+    expect(result.badStrokeWidths, '所有矢量图标必须是 1.75px 线宽').toBe(0);
+  }, 120000);
+
+  it('M2-AC6 13 页滚到底末张卡片不被底栏遮挡', async (context) => {
+    if (!requireRuntime()) return;
+    if (!safeAreaSupported) {
+      console.warn(
+        `[chromium-safe-area] safeAreaOverrideSupported=false，跳过 insets 精确断言${safeAreaError ? `（${safeAreaError}）` : ''}`,
+      );
+      context.skip();
+      return;
+    }
+
+    const result = await chrome!.ws.evaluate<ScrollClearanceResult>(`(async () => {
+        const scroller = document.querySelector('.app-scroller');
+        const dock = document.querySelector('.mobile-floating-dock');
+        const pages = [
+          'home',
+          'wheel',
+          'recipes',
+          'discovery',
+          'plans',
+          'records',
+          'inventory',
+          'tools',
+          'shopping',
+          'calendar',
+          'statistics',
+          'favorites',
+          'settings',
+        ];
+        const rows = [];
+        for (const pageId of pages) {
+          window.switchPage(pageId);
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          scroller.scrollTop = scroller.scrollHeight;
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const panel = document.getElementById('page-' + pageId);
+          const cards = Array.from(panel.querySelectorAll('.neo-card, .compact-action-card')).filter(
+            (el) => el.getBoundingClientRect().height > 0,
+          );
+          // 末卡取「视觉最靠下的一张卡片」（max bottom），比 DOM 顺序更能代表用户看到的最后一块内容
+          const anchorRectFallback = panel.getBoundingClientRect();
+          let anchorRect = anchorRectFallback;
+          for (const card of cards) {
+            const rect = card.getBoundingClientRect();
+            if (rect.bottom > anchorRect.bottom) anchorRect = rect;
+          }
+          const dockRect = dock.getBoundingClientRect();
+          const scrollerRect = scroller.getBoundingClientRect();
+          rows.push({
+            page: pageId,
+            gapToDock: dockRect.top - anchorRect.bottom,
+            atBottom: Math.abs(scroller.scrollTop + scroller.clientHeight - scroller.scrollHeight) <= 2,
+            anchorVisible: anchorRect.bottom <= scrollerRect.bottom + 0.5 && anchorRect.bottom > scrollerRect.top,
+            scrollerPaddingBottom: Number.parseFloat(getComputedStyle(scroller).paddingBottom),
+            contentScrollable: scroller.scrollHeight > scroller.clientHeight + 2,
+          });
+        }
+        window.switchPage('home');
+        return {
+          rows,
+          dockHeight: dock.getBoundingClientRect().height,
+          dockBottomGap: window.innerHeight - dock.getBoundingClientRect().bottom,
+        };
+      })()`);
+    console.info(`[chromium-safe-area] M2-AC6 实际值 ${JSON.stringify(result)}`);
+    expect(result.rows.length).toBe(13);
+    for (const row of result.rows) {
+      expect(row.atBottom, `${row.page} 未能滚到底`).toBe(true);
+      expect(row.scrollerPaddingBottom, `${row.page} 底部余量不足`).toBeGreaterThanOrEqual(
+        146 - 0.5,
+      );
+      // 末张卡片底缘必须完整停在悬浮底栏上方（gap > 0 表示无遮挡）
+      expect(row.gapToDock, `${row.page} 末卡底缘与底栏顶缘间距=${row.gapToDock}`).toBeGreaterThan(
+        0,
+      );
+      expect(row.anchorVisible, `${row.page} 末卡未完整落在滚动视区内`).toBe(true);
+    }
+    // 至少有一页产生真实滚动，确保 above-the-fold 场景不会让整套断言变成恒真
+    expect(
+      result.rows.filter((row) => row.contentScrollable).length,
+      '13 页中至少需要一页可滚动，否则末卡遮挡断言无意义',
+    ).toBeGreaterThan(0);
+    expect(result.dockHeight, `dock 高度=${result.dockHeight}`).toBeGreaterThanOrEqual(63);
+  }, 120000);
+
+  it('M2-AC7 原生宽屏进入满屏移动外壳且冲突条压在顶栏之下', async (context) => {
+    if (!requireRuntime()) return;
+    if (!requireSafeArea(context, 'M2-AC7')) return;
+
+    await setDeviceMetrics(1024, 768, false, 1);
+    // 在页面脚本运行前注入 Capacitor 原生桩，真实模拟平板/横屏 WebView 冷启动
+    const injected = (await chrome!.ws.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: 'window.Capacitor = { isNativePlatform: function () { return true; } };',
+    })) as { identifier?: string } | null;
+    try {
+      await navigate(baseUrl);
+
+      const result = await chrome!.ws.evaluate<NativeWideResult>(`(async () => {
+        // 原生桩已注入：document.documentElement 由页面初始化脚本自动挂 dafan-native
+        const viewport = document.getElementById('appViewport');
+        const stage = document.getElementById('appStageShell');
+        const header = document.querySelector('.mobile-header-bar');
+        const dock = document.querySelector('.mobile-floating-dock');
+        const conflict = document.getElementById('householdConflictBar');
+        conflict.classList.remove('hidden');
+        document.getElementById('householdConflictText').textContent =
+          '原生宽屏自检：冲突条必须压在立体顶栏之下，不能压住抽屉圆键。';
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const rect = (el) => {
+          const r = el.getBoundingClientRect();
+          return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height };
+        };
+        const data = {
+          innerWidth: window.innerWidth,
+          mobileMode: viewport.classList.contains('mobile-mode'),
+          isNativeClass: document.documentElement.classList.contains('dafan-native'),
+          viewportHeight: rect(viewport).height,
+          stageTransform: getComputedStyle(stage).transform,
+          headerPaddingTop: getComputedStyle(header).paddingTop,
+          conflictTop: getComputedStyle(conflict).top,
+          conflictRect: rect(conflict),
+          headerRect: rect(header),
+          dockBottom: getComputedStyle(dock).bottom,
+          dockDisplay: getComputedStyle(dock).display,
+          scrollerPaddingBottom: Number.parseFloat(
+            getComputedStyle(document.querySelector('.app-scroller')).paddingBottom,
+          ),
+        };
+        conflict.classList.add('hidden');
+        return data;
+      })()`);
+      console.info(`[chromium-safe-area] M2-AC7 实际值 ${JSON.stringify(result)}`);
+      expect(result.innerWidth, '本用例需要宽屏视口（>640）').toBeGreaterThan(640);
+      expect(result.mobileMode, '原生宽屏也必须进入 mobile-mode 满屏外壳').toBe(true);
+      expect(result.isNativeClass).toBe(true);
+      expect(
+        Math.abs(result.viewportHeight - 768),
+        `viewport 高度=${result.viewportHeight}`,
+      ).toBeLessThanOrEqual(1);
+      expect(result.stageTransform).toBe('none');
+      expect(result.headerRect.top, `顶栏顶部=${result.headerRect.top}`).toBeLessThanOrEqual(0.5);
+      expect(result.headerPaddingTop, `顶栏 padding-top=${result.headerPaddingTop}`).toBe('67px');
+      // 冲突条按 64px + inset（=123px）顶距压在顶栏（底缘 114px）之下，留 9px 呼吸缝
+      expect(
+        result.conflictRect.top,
+        `冲突条 top=${result.conflictRect.top}`,
+      ).toBeGreaterThanOrEqual(result.headerRect.bottom - 0.5);
+      expect(
+        Math.abs(result.conflictRect.top - 123),
+        `冲突条 top=${result.conflictRect.top}`,
+      ).toBeLessThanOrEqual(1);
+      expect(result.dockDisplay).toBe('flex');
+      // inset bottom=34 时底距应为 44px（10 + 34），确保 Dock 不吃到手势区
+      expect(
+        toNumber(result.dockBottom),
+        `dock bottom=${result.dockBottom}`,
+      ).toBeGreaterThanOrEqual(43.5);
+      expect(result.scrollerPaddingBottom).toBeGreaterThanOrEqual(112);
+    } finally {
+      // 精确移除注入的桩脚本，再滚动重载，确保后续用例回到纯 Web 环境
+      if (injected?.identifier) {
+        await chrome!.ws.send('Page.removeScriptToEvaluateOnNewDocument', {
+          identifier: injected.identifier,
+        });
+      }
+      await navigate(baseUrl);
+    }
+  }, 120000);
+
+  it('M2-AC8 长冲突文案下计时胶囊按实测高度避让且不叠字', async (context) => {
+    if (!requireRuntime()) return;
+    if (!requireSafeArea(context, 'M2-AC8')) return;
+
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+
+    const result = await chrome!.ws.evaluate<CapsuleLongCopyResult>(`(async () => {
+        const rect = (el) => {
+          const r = el.getBoundingClientRect();
+          return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height };
+        };
+        const overlaps = (a, b) =>
+          !(a.top >= b.bottom || a.bottom <= b.top || a.left >= b.right || a.right <= b.left);
+        const conflict = document.getElementById('householdConflictBar');
+        const text = document.getElementById('householdConflictText');
+        const capsule = document.getElementById('globalTimerCapsule');
+        const dock = document.querySelector('.mobile-floating-dock');
+        // 先让胶囊可见并等入场动画（320ms）跑完，避免 transform 中间态污染 getBoundingClientRect
+        capsule.classList.remove('hidden');
+        await new Promise((r) => setTimeout(r, 420));
+        conflict.classList.remove('hidden');
+        // 中长文案（3~4 行）：冲突条明显高于单行，但仍给胶囊留下可用位置
+        text.textContent =
+          '你与队友对本周末的家庭菜单存在冲突：对方已安排「番茄土豆牛腩煲」，你改选了「清蒸柠檬香草鲈鱼」，请选择改选其他餐次或直接确认替换。';
+        window.syncTimerCapsuleOffset();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        window.syncTimerCapsuleOffset();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const capsuleRect = rect(capsule);
+        const conflictRect = rect(conflict);
+        const firstPass = {
+          conflictRect,
+          capsuleRect,
+          capsuleInlineTop: capsule.style.top || '',
+          overlapsConflict: overlaps(capsuleRect, conflictRect),
+          capsuleAboveDock: capsuleRect.bottom <= rect(dock).top + 0.5,
+          capsuleOverflowX: capsuleRect.left < -0.5 || capsuleRect.right > window.innerWidth + 0.5,
+        };
+        // 极端超长文案：冲突条高到没有空位时，胶囊必须隐藏而不是叠字或压住底栏
+        text.textContent =
+          '你与队友对本周末的家庭菜单存在冲突：对方已安排「番茄土豆牛腩煲配手打宽面」，你改选了「清蒸柠檬香草鲈鱼配烤时蔬」，请选择改选其他餐次或直接确认替换，否则周末聚餐将出现两份主菜，且冰箱空间不足以同时存放两份食材，需要尽快确认最终方案。';
+        window.syncTimerCapsuleOffset();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        window.syncTimerCapsuleOffset();
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const secondPass = {
+          conflictHeight: rect(conflict).height,
+          capsuleHidden: capsule.classList.contains('hidden'),
+          capsuleInlineTop: capsule.style.top || '',
+        };
+        capsule.classList.add('hidden');
+        conflict.classList.add('hidden');
+        window.syncTimerCapsuleOffset();
+        return { firstPass, secondPass };
+      })()`);
+    console.info(`[chromium-safe-area] M2-AC8 实际值 ${JSON.stringify(result)}`);
+    const first = result.firstPass;
+    expect(first.conflictRect.height, '中长文案下冲突条应显著高于单行').toBeGreaterThan(95);
+    expect(first.capsuleInlineTop, '胶囊必须写入按实测高度计算的内联 top').not.toBe('');
+    expect(
+      first.capsuleRect.top,
+      `胶囊 top=${first.capsuleRect.top}，冲突条底缘=${first.conflictRect.bottom}`,
+    ).toBeGreaterThanOrEqual(first.conflictRect.bottom - 0.5);
+    expect(first.overlapsConflict, '长文案下胶囊不得与冲突条叠字').toBe(false);
+    expect(first.capsuleAboveDock, '胶囊不得压到悬浮底栏').toBe(true);
+    expect(first.capsuleOverflowX, '胶囊不得横向溢出视口').toBe(false);
+    // 极端超长文案：要么仍能排在冲突条下方，要么整体隐藏，绝不允许叠字
+    if (!result.secondPass.capsuleHidden) {
+      expect(result.secondPass.capsuleInlineTop, '未隐藏时胶囊仍必须写入避让 top').not.toBe('');
+    }
   }, 120000);
 });
 

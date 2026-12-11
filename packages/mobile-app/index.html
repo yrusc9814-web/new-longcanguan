@@ -181,6 +181,54 @@
     }
 
     /* =========================================================================
+       VAN-263 隔离舞台：.app-stage-shell 是唯一承载顶栏 + 13 页滚动内容的图层。
+       所有 position: fixed 浮层（弹窗、Toast、计时胶囊、冲突条、悬浮底栏）都留在
+       舞台之外，避免祖先 transform / filter 污染 fixed 坐标系。
+       关闭态 transform 必须严格为 none；仅抽屉打开时右移微缩成画页（动效 #2）。
+       ========================================================================= */
+    .app-stage-shell {
+      position: relative;
+      z-index: 1;
+      flex: 1 1 auto;
+      min-width: 0;
+      min-height: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--color-canvas);
+      transform: none;
+      will-change: auto;
+      transition:
+        transform 280ms cubic-bezier(0.32, 0.72, 0.24, 1),
+        border-radius 280ms cubic-bezier(0.32, 0.72, 0.24, 1),
+        box-shadow 280ms cubic-bezier(0.32, 0.72, 0.24, 1);
+    }
+
+    .app-stage-shell.drawer-open {
+      transform: translate3d(54%, 0, 0) scale(0.92);
+      border-radius: 24px;
+      box-shadow: 0 0 0 1.5px var(--color-border-lip);
+      overflow: hidden;
+      will-change: transform;
+    }
+
+    /* 底栏下层柔和画布渐隐带：只在移动外壳可见，pointer-events 全关，不参与命中测试 */
+    .stage-bottom-fade {
+      display: none;
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 132px;
+      pointer-events: none;
+      z-index: 39;
+      background: linear-gradient(to top, var(--color-canvas) 35%, transparent 100%);
+    }
+
+    .mobile-mode .stage-bottom-fade {
+      display: block;
+    }
+
+    /* =========================================================================
        真实移动设备视口（≤640px）：自动进入移动外壳后的布局铺满。
        该块只与 .mobile-mode（JS 按真机宽度自动维护）组合生效；宽屏下若以
        移动外壳展示（420px 演示形态）则不受影响。
@@ -194,7 +242,9 @@
         width: 100%;
         max-width: none;
         min-height: 100vh;
+        min-height: 100dvh;
         height: 100vh;
+        height: 100dvh;
         border: none;
         border-radius: 0;
         box-shadow: none;
@@ -206,10 +256,30 @@
         bottom: calc(10px + env(safe-area-inset-bottom, 0px));
       }
 
+      .viewport-frame.mobile-mode .app-stage-shell {
+        flex: 1 1 auto;
+        min-height: 0;
+        width: 100%;
+        height: 100%;
+        display: flex;
+        flex-direction: column;
+        background: var(--color-canvas);
+      }
+
+      .viewport-frame.mobile-mode .mobile-header-bar {
+        flex-shrink: 0;
+      }
+
       .viewport-frame.mobile-mode .app-scroller {
-        height: 100vh;
+        height: auto;
         max-height: none;
-        padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+        min-height: 0;
+        flex: 1 1 auto;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        /* 64px 悬浮底栏 + 14px 呼吸缝 + 34px 底部安全区 = 112px 起；
+           再叠加手势区后仍留足末张卡片与 Bottom Lip 的浮起余量（≥126px）。 */
+        padding-bottom: calc(112px + env(safe-area-inset-bottom, 0px));
       }
 
       /* 底部弹层为 Home Indicator / 手势条预留安全区。
@@ -226,6 +296,54 @@
     html.dafan-native #sheetChannelConfirm .modal-dialog,
     html.dafan-native #mobileConfirmModalBox {
       padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+    }
+
+    /* 真机直通满屏：原生容器可能远宽于 640px（平板/横屏），同样必须 100dvh 满屏隔离，
+       否则舞台会退化为桌面 min-height 布局，底部卡片重新被底栏遮挡。 */
+    html.dafan-native {
+      height: 100%;
+    }
+    html.dafan-native body {
+      padding: 0;
+      height: 100%;
+      min-height: 100vh;
+      min-height: 100dvh;
+      display: block;
+    }
+    html.dafan-native .viewport-frame.mobile-mode {
+      width: 100%;
+      max-width: none;
+      min-height: 100vh;
+      min-height: 100dvh;
+      height: 100vh;
+      height: 100dvh;
+      border: none;
+      border-radius: 0;
+      box-shadow: none;
+    }
+    html.dafan-native .viewport-frame.mobile-mode .app-stage-shell {
+      flex: 1 1 auto;
+      min-height: 0;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+    html.dafan-native .viewport-frame.mobile-mode .mobile-header-bar {
+      flex-shrink: 0;
+    }
+    html.dafan-native .viewport-frame.mobile-mode .app-scroller {
+      height: auto;
+      max-height: none;
+      min-height: 0;
+      flex: 1 1 auto;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      padding-bottom: calc(112px + env(safe-area-inset-bottom, 0px));
+    }
+    html.dafan-native .viewport-frame.mobile-mode .mobile-floating-dock {
+      position: fixed;
+      bottom: calc(10px + env(safe-area-inset-bottom, 0px));
     }
 
     .sidebar-brand {
@@ -283,7 +401,7 @@
       color: var(--color-forest);
     }
 
-    /* 移动端悬浮 Dock 导航条 */
+    /* 移动端悬浮 Dock 导航条：5 格均分 + 底层弹簧追随指示块（动效 #3） */
     .mobile-floating-dock {
       display: none;
       position: absolute;
@@ -304,10 +422,38 @@
       display: flex;
     }
 
+    /* 弹簧追随指示块：必须位于按钮下层且不吃命中测试；几何由 JS 按选中格实测写入 */
+    .dock-active-pill {
+      position: absolute;
+      z-index: 0;
+      pointer-events: none;
+      top: 4px;
+      bottom: 4px;
+      left: 0;
+      width: 0;
+      border-radius: var(--radius-bubble);
+      background: var(--color-sage);
+      border: 1.5px solid var(--color-forest);
+      box-shadow: 0 2px 0 var(--color-forest-deep);
+      opacity: 0;
+      transform: translate3d(0, 0, 0);
+      transition:
+        transform 380ms cubic-bezier(0.22, 1.28, 0.36, 1),
+        width 380ms cubic-bezier(0.22, 1.28, 0.36, 1),
+        height 380ms cubic-bezier(0.22, 1.28, 0.36, 1),
+        opacity 160ms ease;
+    }
+
+    .dock-active-pill.is-visible {
+      opacity: 1;
+    }
+
+    /* 立体顶栏：左画廊抽屉圆键 / 中品牌 / 右设置圆键 */
     .mobile-header-bar {
       display: none;
       align-items: center;
       justify-content: space-between;
+      gap: 10px;
       padding: 8px 16px;
       padding-top: calc(8px + env(safe-area-inset-top, 0px));
       background: var(--color-canvas);
@@ -315,17 +461,95 @@
       position: sticky;
       top: 0;
       z-index: 30;
+      flex-shrink: 0;
     }
 
     .mobile-mode .mobile-header-bar {
       display: flex;
     }
 
+    .lip-icon-btn {
+      width: 38px;
+      height: 38px;
+      flex-shrink: 0;
+      display: inline-grid;
+      place-items: center;
+      padding: 0;
+      border-radius: var(--radius-chip);
+      border: 1.5px solid var(--color-border-lip);
+      background: var(--color-card);
+      color: var(--color-ink-secondary);
+      box-shadow: 0 var(--lip-icon) 0 var(--color-border-lip);
+      cursor: pointer;
+      transition: transform 120ms var(--lip-press-ease), background-color 0.2s ease,
+        color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .lip-icon-btn svg {
+      display: block;
+    }
+
+    .lip-icon-btn:active {
+      transform: translateY(var(--lip-icon));
+      box-shadow: 0 0 0 var(--color-border-lip);
+    }
+
+    .mobile-brand-chip {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      color: var(--color-ink);
+      font-weight: var(--font-weight-title);
+      font-size: 15px;
+      letter-spacing: 0.01em;
+    }
+
+    .mobile-brand-chip .brand-mark {
+      width: 30px;
+      height: 30px;
+      flex-shrink: 0;
+      display: grid;
+      place-items: center;
+      border-radius: var(--radius-tile);
+      background: var(--color-sage);
+      border: 1.5px solid var(--color-forest);
+      color: var(--color-forest);
+    }
+
+    .mobile-brand-chip .brand-copy {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      line-height: 1.15;
+    }
+
+    .mobile-brand-chip .brand-title {
+      font-size: 14px;
+      font-weight: var(--font-weight-title);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .mobile-brand-chip .brand-subtitle {
+      font-size: 9.5px;
+      font-weight: var(--font-weight-meta);
+      color: var(--color-ink-tertiary);
+      letter-spacing: 0.06em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
     .mobile-drawer-toggle-btn {
-      width: 36px;
-      height: 36px;
-      border-radius: 12px;
-      border: 1px solid var(--color-border);
+      width: 38px;
+      height: 38px;
+      border-radius: var(--radius-chip);
+      border: 1.5px solid var(--color-border-lip);
+      background: var(--color-card);
+      color: var(--color-ink-secondary);
+      box-shadow: 0 var(--lip-icon) 0 var(--color-border-lip);
       display: grid;
       place-items: center;
       font-size: 16px;
@@ -334,25 +558,48 @@
     }
 
     .mobile-drawer-toggle-btn:active {
-      transform: scale(0.92);
+      transform: translateY(var(--lip-icon));
     }
 
     .drawer-item {
       display: flex;
       align-items: center;
-      gap: 7px;
-      padding: 6px 8px;
-      border-radius: 10px;
+      gap: 9px;
+      padding: 8px 9px;
+      border-radius: var(--radius-tile);
+      border: 1.5px solid transparent;
       font-size: 12.5px;
-      font-weight: 700;
-      color: var(--color-text-main);
+      font-weight: var(--font-weight-action);
+      color: var(--color-ink-secondary);
       cursor: pointer;
-      transition: background-color 0.2s ease, color 0.2s ease;
+      transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
       white-space: nowrap;
     }
 
     .drawer-item:hover, .drawer-item:active {
       color: var(--color-forest);
+    }
+
+    .drawer-item.active {
+      background: var(--color-sage);
+      border-color: var(--color-forest);
+      color: var(--color-forest);
+    }
+
+    .drawer-item .drawer-item-icon,
+    .sidebar-link .sidebar-link-icon {
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      color: currentColor;
+    }
+
+    .drawer-item .drawer-item-label,
+    .sidebar-link .sidebar-link-label {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     .mobile-drawer-inner-panel {
@@ -362,6 +609,28 @@
     /* 提高特异性压过 Tailwind 运行时 .p-2.5 的 padding 简写，保证刘海安全区不被覆盖。 */
     #mobileDrawerRoot .mobile-drawer-inner-panel {
       padding-top: calc(10px + env(safe-area-inset-top, 0px));
+      background: var(--color-card);
+      border-right: 1.5px solid var(--color-border-lip);
+    }
+
+    /* 13 栏目画廊目录：打开时逐条错峰入场（动效 #2 的目录侧） */
+    #mobileDrawerRoot .drawer-gallery {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    #mobileDrawerRoot.drawer-entering .drawer-item {
+      animation: drawerItemIn 300ms cubic-bezier(0.2, 0.8, 0.2, 1) var(--drawer-stagger, 0ms) both;
+    }
+
+    @keyframes drawerItemIn {
+      from { opacity: 0; transform: translateX(-10px); }
+      to { opacity: 1; transform: translateX(0); }
     }
 
     @keyframes drawerSlideIn {
@@ -387,21 +656,46 @@
     }
 
     .dock-tab {
+      position: relative;
+      z-index: 1;
       display: flex;
       flex-direction: column;
       align-items: center;
+      justify-content: center;
       gap: 2px;
+      flex: 1 1 0%;
+      min-width: 0;
       cursor: pointer;
-      padding: 6px 14px;
+      padding: 6px 6px;
       border-radius: 20px;
+      border: 1.5px solid transparent;
+      background: transparent;
       transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.2s ease, color 0.2s ease;
       font-size: 10px;
-      font-weight: 700;
+      font-weight: var(--font-weight-action);
+      line-height: 1.15;
+      white-space: nowrap;
       color: var(--color-text-muted);
     }
 
+    .dock-tab .dock-tab-icon {
+      display: grid;
+      place-items: center;
+      color: currentColor;
+    }
+
+    .dock-tab .dock-tab-label {
+      display: block;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* 选中视觉由 .dock-active-pill 承载，Tab 自身只做色彩与轻抬升 */
     .dock-tab.active {
-      transform: translateY(-2px) scale(1.04);
+      color: var(--color-forest);
+      transform: translateY(-1px);
     }
 
     /* 主内容视区 */
@@ -418,7 +712,7 @@
       padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
     }
 
-    /* 卡片通用类 (麻薯便当软糯卡片) */
+    /* 卡片通用类（Mossy Spoon 软糯卡片） */
     .neo-card {
       background: var(--color-card);
       border: 1.5px solid var(--color-border-lip);
@@ -480,7 +774,7 @@
     }
 
     /* -------------------------------------------------------------
-       【麻薯便当风格转盘】同心抗抖分层架构 + 软糯饭团 GO 按钮
+       【菜谱推荐转盘】同心抗抖分层架构 + 软糯饭团 GO 按钮
        ------------------------------------------------------------- */
     .wheel-stage {
       display: flex;
@@ -628,7 +922,7 @@
       }
     }
 
-    /* 紧凑型横向图文微卡片 (Compact Mini-Card) - 麻薯温润风格 */
+    /* 紧凑型横向图文微卡片 (Compact Mini-Card) - 搭饭温润风格 */
     .compact-action-card {
       display: flex;
       align-items: center;
@@ -1772,27 +2066,29 @@
     .dock-tab {
       min-height: 44px;
       border-radius: var(--radius-bubble);
-      font-weight: 600;
+      font-weight: var(--font-weight-action);
       color: var(--color-ink-tertiary);
       white-space: nowrap;
-      flex-shrink: 0;
+      flex: 1 1 0%;
+      min-width: 0;
       transition: transform 120ms var(--lip-press-ease), background-color 0.2s ease, color 0.2s ease;
     }
+    /* 选中片由 .dock-active-pill 单层绘制，Tab 只换字色，避免双层描边错位 */
     .dock-tab.active,
     .dock-tab[aria-selected="true"] {
       color: var(--color-forest);
-      background: var(--color-sage);
-      border: 1.5px solid var(--color-forest);
-      box-shadow: 0 2px 0 var(--color-forest-deep);
-      transform: translateY(-2px);
+      border-color: transparent;
+      background: transparent;
+      box-shadow: none;
+      transform: translateY(-1px);
     }
     html[data-theme="dark"] .mobile-floating-dock .dock-tab {
       color: var(--color-ink-tertiary);
     }
     html[data-theme="dark"] .mobile-floating-dock .dock-tab.active {
-      background-color: var(--color-sage);
-      border-color: var(--color-forest);
       color: var(--color-forest);
+      background-color: transparent;
+      border-color: transparent;
     }
     html[data-theme="dark"] .mobile-floating-dock .dock-tab:hover {
       background: var(--color-sage-soft);
@@ -2437,6 +2733,12 @@
     html.dafan-native .household-conflict-global {
       top: calc(12px + env(safe-area-inset-top, 0px));
     }
+    /* 原生容器已统一进入移动外壳（含顶栏），此时冲突条必须压在顶栏之下，
+       与窄屏同一顶距；写在原生基础规则之后以同特异性覆盖上一条。 */
+    html.dafan-native .viewport-frame.mobile-mode .household-conflict-global,
+    html.dafan-native #appViewport.mobile-mode .household-conflict-global {
+      top: calc(64px + env(safe-area-inset-top, 0px));
+    }
     .household-conflict-close {
       width: 22px;
       height: 22px;
@@ -3024,6 +3326,322 @@
       }
     }
 
+    /* =========================================================================
+       M2（VAN-263）App Shell 外壳：冲突条 / 抽屉 / 顶栏 / Dock 弹簧片
+       Toast 灵动胶囊 / 全局计时胶囊。全部写在 M1 Token 之后，靠后写覆盖旧横排布局。
+       ========================================================================= */
+    /* 冲突条：图标 + 文案 + 关闭键 单行，双操作按钮右侧对齐占满第二行，永不吃字 */
+    .household-conflict-bar {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-areas:
+        "icon text close"
+        "actions actions actions";
+      row-gap: 6px;
+      column-gap: 8px;
+      align-items: start;
+      padding: 9px 10px;
+      border-radius: var(--radius-thumb);
+      background: var(--color-apricot-soft);
+      border: 1.5px solid var(--color-apricot);
+      color: var(--color-apricot-ink);
+    }
+    .household-conflict-bar .household-conflict-icon {
+      grid-area: icon;
+      display: inline-grid;
+      place-items: center;
+      margin-top: 1px;
+    }
+    .household-conflict-text {
+      grid-area: text;
+      margin: 0;
+      font-size: 11px;
+      line-height: 1.4;
+      font-weight: 600;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    #householdConflictBar .household-conflict-close {
+      grid-area: close;
+      width: 26px;
+      height: 26px;
+      display: grid;
+      place-items: center;
+      padding: 0;
+    }
+    .household-conflict-actions {
+      grid-area: actions;
+      display: flex;
+      justify-content: flex-end;
+      gap: 6px;
+      min-width: 0;
+    }
+    .household-conflict-action {
+      flex: 0 0 auto;
+      white-space: nowrap;
+      font-size: 11px;
+      padding: 5px 10px;
+    }
+
+    @media (max-width: 640px) {
+      /* 真机宽度下强制收边，保证 bar.scrollWidth <= clientWidth，不出现横向滚动 */
+      #householdConflictBar {
+        width: calc(100vw - 20px);
+      }
+    }
+
+    /* 抽屉遮罩：纯色压暗，禁用毛玻璃（性能与坐标稳定） */
+    .drawer-scrim {
+      background: rgba(20, 26, 23, 0.42);
+    }
+
+    .drawer-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding-bottom: 10px;
+      margin-bottom: 10px;
+      border-bottom: 1.5px solid var(--color-border-lip);
+    }
+    .drawer-brand-mark {
+      width: 30px;
+      height: 30px;
+      flex-shrink: 0;
+      display: grid;
+      place-items: center;
+      border-radius: var(--radius-tile);
+      background: var(--color-sage);
+      border: 1.5px solid var(--color-forest);
+      color: var(--color-forest);
+    }
+    .drawer-brand-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      flex: 1 1 auto;
+      min-width: 0;
+      line-height: 1.2;
+    }
+    .drawer-brand-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--color-ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .drawer-brand-subtitle {
+      font-size: 9.5px;
+      font-weight: 500;
+      color: var(--color-ink-tertiary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .drawer-group-title {
+      font-size: 9.5px;
+      font-weight: 600;
+      color: var(--color-ink-tertiary);
+      letter-spacing: 0.06em;
+      padding: 0 4px;
+      margin-bottom: 3px;
+    }
+    .drawer-group-list {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .drawer-foot {
+      padding-top: 8px;
+      border-top: 1.5px solid var(--color-border-lip);
+      text-align: center;
+      font-size: 9.5px;
+      font-weight: 500;
+      color: var(--color-ink-tertiary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* 抽屉拉开时 Dock 下坠淡出，把舞台画页的右侧留白让干净 */
+    .mobile-floating-dock {
+      transition: transform 280ms cubic-bezier(0.32, 0.72, 0.24, 1), opacity 220ms ease;
+    }
+    #appViewport.drawer-open .mobile-floating-dock {
+      transform: translateY(14px);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* Toast：顶部灵动胶囊，带实体下唇；关闭顺序 = 撤 is-shown → 240ms 后加 hidden */
+    #toastNotification {
+      position: fixed;
+      top: calc(12px + env(safe-area-inset-top, 0px));
+      left: 50%;
+      z-index: 260;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      max-width: min(92vw, 520px);
+      padding: 9px 14px;
+      background: var(--color-card);
+      border: 1.5px solid var(--color-border-lip);
+      border-radius: var(--radius-chip);
+      box-shadow: 0 3px 0 var(--color-border-lip);
+      color: var(--color-ink);
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.2;
+      opacity: 0;
+      transform: translate3d(-50%, -14px, 0) scale(0.96);
+      transition: transform 320ms cubic-bezier(0.22, 1.28, 0.36, 1), opacity 220ms ease;
+      pointer-events: none;
+    }
+    #toastNotification.is-shown {
+      opacity: 1;
+      transform: translate3d(-50%, 0, 0) scale(1);
+    }
+    #toastNotification.hidden {
+      display: none !important;
+    }
+    #toastText {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .toast-icon {
+      display: grid;
+      place-items: center;
+      color: var(--color-forest);
+      flex-shrink: 0;
+    }
+
+    /* 全局计时胶囊：Mossy Spoon 灵动胶囊（动效 #9）。
+       基线 = 安全区顶距避让（top: 12px + inset）；移动/真机外壳改贴立体顶栏下缘，
+       冲突条可见时（inset+64 起，360px 实测高 100.67px）再顺次下移，三颗胶囊互不叠字。 */
+    #globalTimerCapsule {
+      position: fixed;
+      top: calc(12px + env(safe-area-inset-top, 0px));
+      left: 12px;
+      z-index: 245;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      max-width: min(calc(100vw - 24px), 420px);
+      padding: 8px 12px;
+      background: var(--color-card);
+      border: 1.5px solid var(--color-border-lip);
+      border-radius: var(--radius-chip);
+      box-shadow: 0 3px 0 var(--color-border-lip);
+      color: var(--color-ink);
+      cursor: pointer;
+    }
+    .mobile-mode #globalTimerCapsule,
+    html.dafan-native #globalTimerCapsule {
+      top: calc(68px + env(safe-area-inset-top, 0px));
+      bottom: auto;
+      left: 0;
+      right: 0;
+      margin: 0 auto;
+      width: fit-content;
+      max-width: min(calc(100vw - 24px), 420px);
+    }
+    @media (max-width: 640px) {
+      #globalTimerCapsule {
+        top: calc(68px + env(safe-area-inset-top, 0px));
+        bottom: auto;
+        left: 0;
+        right: 0;
+        margin: 0 auto;
+        width: fit-content;
+        max-width: min(calc(100vw - 24px), 420px);
+      }
+    }
+    /* 冲突条占位时的兜底顶距：JS 会按冲突条实测高度写内联 top 覆盖这里
+       （冲突文案可随菜名换行变高，固定距离会叠字）。 */
+    body:has(#householdConflictBar:not(.hidden)) .mobile-mode #globalTimerCapsule,
+    html.dafan-native body:has(#householdConflictBar:not(.hidden)) #globalTimerCapsule {
+      top: calc(173px + env(safe-area-inset-top, 0px));
+    }
+    @media (max-width: 640px) {
+      body:has(#householdConflictBar:not(.hidden)) #globalTimerCapsule {
+        top: calc(173px + env(safe-area-inset-top, 0px));
+      }
+    }
+    /* 动效 #9：自顶弹簧下滑展开（纯 transform / opacity，位移 14px + 微缩） */
+    @keyframes capsuleIn {
+      from {
+        opacity: 0;
+        transform: translate3d(0, -14px, 0) scale(0.96);
+      }
+      to {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+      }
+    }
+    #globalTimerCapsule:not(.hidden) {
+      animation: capsuleIn 320ms cubic-bezier(0.22, 1.28, 0.36, 1);
+    }
+    #globalTimerCapsule.hidden {
+      display: none !important;
+    }
+    .capsule-icon {
+      display: grid;
+      place-items: center;
+      color: var(--color-forest);
+      flex-shrink: 0;
+    }
+    .capsule-copy {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+    }
+    .capsule-title {
+      font-size: 10px;
+      font-weight: 500;
+      color: var(--color-ink-tertiary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 44vw;
+    }
+    .capsule-time {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--color-forest);
+      line-height: 1.1;
+      white-space: nowrap;
+    }
+    .capsule-cta {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--color-forest);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    /* 降级动效：位移立刻到位，但 .app-stage-shell.drawer-open 的退让仍保留 */
+    @media (prefers-reduced-motion: reduce) {
+      .app-stage-shell,
+      .dock-active-pill,
+      #toastNotification,
+      .mobile-floating-dock {
+        transition: none !important;
+      }
+      #mobileDrawerRoot.drawer-entering .drawer-item {
+        animation: none !important;
+      }
+      .mobile-drawer-inner-panel {
+        animation: none !important;
+      }
+      #globalTimerCapsule:not(.hidden),
+      #toastNotification {
+        animation: none !important;
+      }
+    }
+
   </style>
 </head>
 <body>
@@ -3034,89 +3652,115 @@
     <!-- 全屏撒花 Canvas -->
     <canvas id="confettiCanvas"></canvas>
 
-    <!-- 📱 移动端顶部应用条 (集成抽屉触发) -->
-    <div class="mobile-header-bar">
-      <button class="mobile-drawer-toggle-btn" onclick="toggleDrawer(true)" aria-label="打开全部栏目菜单">🍱</button>
-      <div class="flex items-center gap-1.5 font-black text-sm">
-        <span>🍚</span>
-        <span>搭饭小馆</span>
-      </div>
-      <button class="w-8 h-8 rounded-full border border-[#F0E8DC] bg-white text-xs font-bold text-stone-600 flex items-center justify-center hover:bg-[#FFECE8]" onclick="switchPage('settings')">⚙</button>
-    </div>
-
-    <!-- 全局排餐/库存冲突提示条：跨页面可见，不随 view-panel 显隐 -->
+    <!-- 全局排餐/库存冲突提示条：跨页面可见，且必须留在舞台之外，避免舞台 transform 污染 fixed 坐标系 -->
     <div id="householdConflictBar" class="household-conflict-bar household-conflict-global hidden" role="alert">
-      <span class="text-sm leading-none shrink-0" aria-hidden="true">⚠️</span>
-      <p id="householdConflictText" class="text-[11px] font-bold m-0 min-w-0 break-words flex-1"></p>
-      <div class="flex items-center gap-1.5 shrink-0">
-        <button id="householdConflictReselect" type="button" class="pill-btn py-1 px-2 text-[11px]">改选其他餐次</button>
-        <button id="householdConflictReplace" type="button" class="pill-btn py-1 px-2 text-[11px]">确认替换</button>
-        <button id="householdConflictClose" type="button" class="household-conflict-close" aria-label="关闭冲突提示">✕</button>
+      <span class="household-conflict-icon" aria-hidden="true" data-dafan-icon="alert-triangle" data-dafan-icon-size="18"></span>
+      <p id="householdConflictText" class="household-conflict-text"></p>
+      <button id="householdConflictClose" type="button" class="household-conflict-close" aria-label="关闭冲突提示" data-dafan-icon="close" data-dafan-icon-size="12"></button>
+      <div class="household-conflict-actions">
+        <button id="householdConflictReselect" type="button" class="pill-btn household-conflict-action">改选其他餐次</button>
+        <button id="householdConflictReplace" type="button" class="pill-btn household-conflict-action">确认替换</button>
       </div>
     </div>
 
-    <!-- 📱 移动端全量 12 栏目抽屉菜单 (紧凑半屏布局，消除过大留白，约占屏幕一半) -->
+    <!-- 移动端 13 栏目全量抽屉菜单：画廊目录 + 错峰入场，遮罩层叠在舞台之下 -->
     <div id="mobileDrawerRoot" class="hidden absolute inset-0 z-[100] flex">
-      <div class="absolute inset-0 bg-[#2D2621]/45 backdrop-blur-sm transition-opacity" onclick="toggleDrawer(false)"></div>
-      <div class="mobile-drawer-inner-panel relative w-[54%] min-w-[216px] max-w-[232px] h-full bg-[#FCFAF7] border-r border-[#F0E8DC] shadow-2xl flex flex-col p-2.5 overflow-y-auto z-10">
-        <div class="flex items-center justify-between pb-2 border-b border-[#F0E8DC] mb-2">
-          <div class="flex items-center gap-1.5 min-w-0">
-            <span class="text-xl">🍚</span>
-            <div class="min-w-0">
-              <div class="font-black text-xs text-[#2D2621] leading-tight truncate">搭饭小馆</div>
-              <div class="text-[9.5px] text-stone-400 font-bold truncate">麻薯便当 🍱</div>
-            </div>
+      <div class="drawer-scrim absolute inset-0" onclick="toggleDrawer(false)"></div>
+      <div class="mobile-drawer-inner-panel relative w-[62%] min-w-[216px] max-w-[272px] h-full flex flex-col p-2.5 overflow-y-auto z-10">
+        <div class="drawer-head">
+          <span class="drawer-brand-mark" aria-hidden="true" data-dafan-icon="pot" data-dafan-icon-size="19"></span>
+          <div class="drawer-brand-copy">
+            <span class="drawer-brand-title">搭饭小馆</span>
+            <span class="drawer-brand-subtitle">家庭料理与食光手账</span>
           </div>
-          <button class="w-6 h-6 rounded-full border border-[#F0E8DC] bg-white text-stone-500 font-black text-[11px] hover:bg-[#FFECE8] flex items-center justify-center cursor-pointer flex-shrink-0" onclick="toggleDrawer(false)">✕</button>
+          <button type="button" class="lip-icon-btn" onclick="toggleDrawer(false)" aria-label="关闭栏目菜单" data-dafan-icon="close" data-dafan-icon-size="15"></button>
         </div>
-        
-        <!-- 4 大分组 12 个栏目 -->
-        <div class="space-y-2.5 flex-1 overflow-y-auto">
-          <div>
-            <div class="text-[9.5px] font-black uppercase text-stone-400 px-1 mb-0.5">今日食光</div>
-            <div class="space-y-0.5">
-              <div class="drawer-item" onclick="switchPage('home'); toggleDrawer(false);"><span>🏠</span> 首页概览</div>
-              <div class="drawer-item" onclick="switchPage('wheel'); toggleDrawer(false);"><span>🎯</span> 菜谱推荐</div>
-              <div class="drawer-item" onclick="switchPage('recipes'); toggleDrawer(false);"><span>📖</span> 我的菜谱</div>
-              <div class="drawer-item" onclick="switchPage('discovery'); toggleDrawer(false);"><span>🍱</span> 觅食小馆</div>
-              <div class="drawer-item" onclick="switchPage('plans'); toggleDrawer(false);"><span>📅</span> 饮食计划</div>
-              <div class="drawer-item" onclick="switchPage('records'); toggleDrawer(false);"><span>📝</span> 饮食记录</div>
+
+        <div class="drawer-gallery">
+          <div class="drawer-group">
+            <div class="drawer-group-title">今日食光</div>
+            <div class="drawer-group-list">
+              <div class="drawer-item active" data-page="home" onclick="switchPage('home'); toggleDrawer(false);">
+                <span class="drawer-item-icon" aria-hidden="true" data-dafan-icon="home" data-dafan-icon-size="17"></span>
+                <span class="drawer-item-label">首页概览</span>
+              </div>
+              <div class="drawer-item" data-page="wheel" onclick="switchPage('wheel'); toggleDrawer(false);">
+                <span class="drawer-item-icon" aria-hidden="true" data-dafan-icon="wheel" data-dafan-icon-size="17"></span>
+                <span class="drawer-item-label">菜谱推荐</span>
+              </div>
+              <div class="drawer-item" data-page="recipes" onclick="switchPage('recipes'); toggleDrawer(false);">
+                <span class="drawer-item-icon" aria-hidden="true" data-dafan-icon="recipes" data-dafan-icon-size="17"></span>
+                <span class="drawer-item-label">我的菜谱</span>
+              </div>
+              <div class="drawer-item" data-page="discovery" onclick="switchPage('discovery'); toggleDrawer(false);">
+                <span class="drawer-item-icon" aria-hidden="true" data-dafan-icon="discovery" data-dafan-icon-size="17"></span>
+                <span class="drawer-item-label">觅食小馆</span>
+              </div>
+              <div class="drawer-item" data-page="plans" onclick="switchPage('plans'); toggleDrawer(false);">
+                <span class="drawer-item-icon" aria-hidden="true" data-dafan-icon="plans" data-dafan-icon-size="17"></span>
+                <span class="drawer-item-label">饮食计划</span>
+              </div>
+              <div class="drawer-item" data-page="records" onclick="switchPage('records'); toggleDrawer(false);">
+                <span class="drawer-item-icon" aria-hidden="true" data-dafan-icon="records" data-dafan-icon-size="17"></span>
+                <span class="drawer-item-label">饮食记录</span>
+              </div>
             </div>
           </div>
-          <div>
-            <div class="text-[9.5px] font-black uppercase text-stone-400 px-1 mb-0.5">厨房物资</div>
-            <div class="space-y-0.5">
-              <div class="drawer-item" onclick="switchPage('inventory'); toggleDrawer(false);"><span>🥬</span> 食材库存</div>
-              <div class="drawer-item" onclick="switchPage('tools'); toggleDrawer(false);"><span>🍳</span> 厨房工具</div>
-              <div class="drawer-item" onclick="switchPage('shopping'); toggleDrawer(false);"><span>📋</span> 购物清单</div>
+          <div class="drawer-group">
+            <div class="drawer-group-title">厨房物资</div>
+            <div class="drawer-group-list">
+              <div class="drawer-item" data-page="inventory" onclick="switchPage('inventory'); toggleDrawer(false);">
+                <span class="drawer-item-icon" aria-hidden="true" data-dafan-icon="inventory" data-dafan-icon-size="17"></span>
+                <span class="drawer-item-label">食材库存</span>
+              </div>
+              <div class="drawer-item" data-page="tools" onclick="switchPage('tools'); toggleDrawer(false);">
+                <span class="drawer-item-icon" aria-hidden="true" data-dafan-icon="tools" data-dafan-icon-size="17"></span>
+                <span class="drawer-item-label">厨房工具</span>
+              </div>
+              <div class="drawer-item" data-page="shopping" onclick="switchPage('shopping'); toggleDrawer(false);">
+                <span class="drawer-item-icon" aria-hidden="true" data-dafan-icon="shopping" data-dafan-icon-size="17"></span>
+                <span class="drawer-item-label">购物清单</span>
+              </div>
             </div>
           </div>
-          <div>
-            <div class="text-[9.5px] font-black uppercase text-stone-400 px-1 mb-0.5">日记洞察</div>
-            <div class="space-y-0.5">
-              <div class="drawer-item" onclick="switchPage('calendar'); toggleDrawer(false);"><span>📆</span> 饮食日历</div>
-              <div class="drawer-item" onclick="switchPage('statistics'); toggleDrawer(false);"><span>📊</span> 统计分析</div>
-              <div class="drawer-item" onclick="switchPage('favorites'); toggleDrawer(false);"><span>♥</span> 我的收藏</div>
+          <div class="drawer-group">
+            <div class="drawer-group-title">日记洞察</div>
+            <div class="drawer-group-list">
+              <div class="drawer-item" data-page="calendar" onclick="switchPage('calendar'); toggleDrawer(false);">
+                <span class="drawer-item-icon" aria-hidden="true" data-dafan-icon="calendar" data-dafan-icon-size="17"></span>
+                <span class="drawer-item-label">饮食日历</span>
+              </div>
+              <div class="drawer-item" data-page="statistics" onclick="switchPage('statistics'); toggleDrawer(false);">
+                <span class="drawer-item-icon" aria-hidden="true" data-dafan-icon="statistics" data-dafan-icon-size="17"></span>
+                <span class="drawer-item-label">统计分析</span>
+              </div>
+              <div class="drawer-item" data-page="favorites" onclick="switchPage('favorites'); toggleDrawer(false);">
+                <span class="drawer-item-icon" aria-hidden="true" data-dafan-icon="favorites" data-dafan-icon-size="17"></span>
+                <span class="drawer-item-label">我的收藏</span>
+              </div>
             </div>
           </div>
-          <div>
-            <div class="text-[9.5px] font-black uppercase text-stone-400 px-1 mb-0.5">系统设置</div>
-            <div class="space-y-0.5">
-              <div class="drawer-item" onclick="switchPage('settings'); toggleDrawer(false);"><span>⚙</span> 系统设置</div>
+          <div class="drawer-group">
+            <div class="drawer-group-title">系统设置</div>
+            <div class="drawer-group-list">
+              <div class="drawer-item" data-page="settings" onclick="switchPage('settings'); toggleDrawer(false);">
+                <span class="drawer-item-icon" aria-hidden="true" data-dafan-icon="settings" data-dafan-icon-size="17"></span>
+                <span class="drawer-item-label">系统设置</span>
+              </div>
             </div>
           </div>
         </div>
 
-        <div class="pt-2 border-t border-[#F0E8DC] text-center text-[9.5px] text-stone-400 font-bold">
-          搭饭小馆 · Mochi Bento
-        </div>
+        <div class="drawer-foot">搭饭小馆 · 家庭料理与食光手账</div>
       </div>
     </div>
 
-    <!-- 💻 桌面端完整侧边栏 (完整 4 大分组共 12 个入口) -->
+    <!-- 桌面端完整侧边栏：4 大分组共 13 个入口 -->
     <aside class="desktop-sidebar-pane">
       <div class="sidebar-brand">
-        <div class="brand-badge">🍚</div>
+        <div class="brand-badge">
+          <span data-dafan-icon="pot" data-dafan-icon-size="20" aria-hidden="true"></span>
+        </div>
         <div>
           <h2 class="text-sm font-black m-0 leading-tight">搭饭小馆</h2>
         </div>
@@ -3126,23 +3770,29 @@
       <div>
         <div class="nav-group-title">今日食光</div>
         <div class="flex flex-col gap-1">
-          <div class="sidebar-link active" onclick="switchPage('home', this)">
-            <span>🏠</span> <span>首页概览</span>
+          <div class="sidebar-link active" data-page="home" onclick="switchPage('home', this)">
+            <span class="sidebar-link-icon" aria-hidden="true" data-dafan-icon="home" data-dafan-icon-size="17"></span>
+            <span class="sidebar-link-label">首页概览</span>
           </div>
-          <div class="sidebar-link" onclick="switchPage('wheel', this)">
-            <span>🎯</span> <span>菜谱推荐</span>
+          <div class="sidebar-link" data-page="wheel" onclick="switchPage('wheel', this)">
+            <span class="sidebar-link-icon" aria-hidden="true" data-dafan-icon="wheel" data-dafan-icon-size="17"></span>
+            <span class="sidebar-link-label">菜谱推荐</span>
           </div>
-          <div class="sidebar-link" onclick="switchPage('recipes', this)">
-            <span>📖</span> <span>我的菜谱</span>
+          <div class="sidebar-link" data-page="recipes" onclick="switchPage('recipes', this)">
+            <span class="sidebar-link-icon" aria-hidden="true" data-dafan-icon="recipes" data-dafan-icon-size="17"></span>
+            <span class="sidebar-link-label">我的菜谱</span>
           </div>
-          <div class="sidebar-link" onclick="switchPage('discovery', this)">
-            <span>🍱</span> <span>觅食小馆</span>
+          <div class="sidebar-link" data-page="discovery" onclick="switchPage('discovery', this)">
+            <span class="sidebar-link-icon" aria-hidden="true" data-dafan-icon="discovery" data-dafan-icon-size="17"></span>
+            <span class="sidebar-link-label">觅食小馆</span>
           </div>
-          <div class="sidebar-link" onclick="switchPage('plans', this)">
-            <span>📅</span> <span>饮食计划</span>
+          <div class="sidebar-link" data-page="plans" onclick="switchPage('plans', this)">
+            <span class="sidebar-link-icon" aria-hidden="true" data-dafan-icon="plans" data-dafan-icon-size="17"></span>
+            <span class="sidebar-link-label">饮食计划</span>
           </div>
-          <div class="sidebar-link" onclick="switchPage('records', this)">
-            <span>📝</span> <span>饮食记录</span>
+          <div class="sidebar-link" data-page="records" onclick="switchPage('records', this)">
+            <span class="sidebar-link-icon" aria-hidden="true" data-dafan-icon="records" data-dafan-icon-size="17"></span>
+            <span class="sidebar-link-label">饮食记录</span>
           </div>
         </div>
       </div>
@@ -3151,14 +3801,17 @@
       <div>
         <div class="nav-group-title">厨房物资</div>
         <div class="flex flex-col gap-1">
-          <div class="sidebar-link" onclick="switchPage('inventory', this)">
-            <span>🥬</span> <span>食材库存</span>
+          <div class="sidebar-link" data-page="inventory" onclick="switchPage('inventory', this)">
+            <span class="sidebar-link-icon" aria-hidden="true" data-dafan-icon="inventory" data-dafan-icon-size="17"></span>
+            <span class="sidebar-link-label">食材库存</span>
           </div>
-          <div class="sidebar-link" onclick="switchPage('tools', this)">
-            <span>🍳</span> <span>厨房工具</span>
+          <div class="sidebar-link" data-page="tools" onclick="switchPage('tools', this)">
+            <span class="sidebar-link-icon" aria-hidden="true" data-dafan-icon="tools" data-dafan-icon-size="17"></span>
+            <span class="sidebar-link-label">厨房工具</span>
           </div>
-          <div class="sidebar-link" onclick="switchPage('shopping', this)">
-            <span>📋</span> <span>购物清单</span>
+          <div class="sidebar-link" data-page="shopping" onclick="switchPage('shopping', this)">
+            <span class="sidebar-link-icon" aria-hidden="true" data-dafan-icon="shopping" data-dafan-icon-size="17"></span>
+            <span class="sidebar-link-label">购物清单</span>
           </div>
         </div>
       </div>
@@ -3167,14 +3820,17 @@
       <div>
         <div class="nav-group-title">日记洞察</div>
         <div class="flex flex-col gap-1">
-          <div class="sidebar-link" onclick="switchPage('calendar', this)">
-            <span>📆</span> <span>饮食日历</span>
+          <div class="sidebar-link" data-page="calendar" onclick="switchPage('calendar', this)">
+            <span class="sidebar-link-icon" aria-hidden="true" data-dafan-icon="calendar" data-dafan-icon-size="17"></span>
+            <span class="sidebar-link-label">饮食日历</span>
           </div>
-          <div class="sidebar-link" onclick="switchPage('statistics', this)">
-            <span>📊</span> <span>统计分析</span>
+          <div class="sidebar-link" data-page="statistics" onclick="switchPage('statistics', this)">
+            <span class="sidebar-link-icon" aria-hidden="true" data-dafan-icon="statistics" data-dafan-icon-size="17"></span>
+            <span class="sidebar-link-label">统计分析</span>
           </div>
-          <div class="sidebar-link" onclick="switchPage('favorites', this)">
-            <span>♥</span> <span>我的收藏</span>
+          <div class="sidebar-link" data-page="favorites" onclick="switchPage('favorites', this)">
+            <span class="sidebar-link-icon" aria-hidden="true" data-dafan-icon="favorites" data-dafan-icon-size="17"></span>
+            <span class="sidebar-link-label">我的收藏</span>
           </div>
         </div>
       </div>
@@ -3183,13 +3839,30 @@
       <div>
         <div class="nav-group-title">系统与偏好</div>
         <div class="flex flex-col gap-1">
-          <div class="sidebar-link" onclick="switchPage('settings', this)">
-            <span>⚙</span> <span>系统设置</span>
+          <div class="sidebar-link" data-page="settings" onclick="switchPage('settings', this)">
+            <span class="sidebar-link-icon" aria-hidden="true" data-dafan-icon="settings" data-dafan-icon-size="17"></span>
+            <span class="sidebar-link-label">系统设置</span>
           </div>
         </div>
       </div>
 
     </aside>
+
+    <!-- App Shell 舞台：只承载顶栏 + 13 页滚动内容 + 底部渐隐带，任何 fixed 浮层都不得进入 -->
+    <div class="app-stage-shell" id="appStageShell">
+
+      <!-- 立体顶栏：左抽屉圆键 / 中品牌 / 右设置圆键（38px 圆键 + 实体下唇） -->
+      <div class="mobile-header-bar">
+        <button type="button" class="lip-icon-btn mobile-drawer-toggle-btn" onclick="toggleDrawer(true)" aria-label="打开全部栏目菜单" data-dafan-icon="menu" data-dafan-icon-size="18"></button>
+        <div class="mobile-brand-chip">
+          <span class="brand-mark" aria-hidden="true" data-dafan-icon="pot" data-dafan-icon-size="18"></span>
+          <span class="brand-copy">
+            <span class="brand-title">搭饭小馆</span>
+            <span class="brand-subtitle">家庭料理与食光手账</span>
+          </span>
+        </div>
+        <button type="button" class="lip-icon-btn" onclick="switchPage('settings')" aria-label="打开系统设置" data-dafan-icon="settings" data-dafan-icon-size="18"></button>
+      </div>
 
     <!-- 主滚动内容视区 -->
     <main class="app-scroller">
@@ -3599,7 +4272,7 @@
       </section>
 
       <!-- ==============================================================
-           【模块 2: 菜谱推荐 / 麻薯便当物理圆转盘与撒花】
+           【模块 2: 菜谱推荐 / 实体圆转盘与撒花】
            ============================================================== -->
       <section class="view-panel" id="page-wheel">
         <div class="neo-card p-5 text-center flex-1 flex flex-col justify-between min-h-[calc(100vh-140px)]">
@@ -4275,34 +4948,40 @@
 
     </main>
 
-    <!-- 📱 移动端悬浮 Dock 导航栏 -->
+      <!-- 底栏下层柔和画布渐隐带：纯装饰，不参与命中测试 -->
+      <div class="stage-bottom-fade" aria-hidden="true"></div>
+
+    </div>
+
+    <!-- 移动端悬浮 Dock：5 格均分 + 弹簧指示片（顺序严格 home / wheel / inventory / plans / discovery） -->
     <nav class="mobile-floating-dock">
-      <div class="dock-tab active" onclick="switchPage('home', this)">
-        <span class="text-base">🏠</span>
-        <span>首页</span>
+      <span class="dock-active-pill" id="dockActivePill" aria-hidden="true"></span>
+      <div class="dock-tab active" data-page="home" role="tab" aria-selected="true" onclick="switchPage('home', this)">
+        <span class="dock-tab-icon" aria-hidden="true" data-dafan-icon="home" data-dafan-icon-size="20"></span>
+        <span class="dock-tab-label">首页</span>
       </div>
-      <div class="dock-tab" onclick="switchPage('wheel', this)">
-        <span class="text-base">🎯</span>
-        <span>菜谱推荐</span>
+      <div class="dock-tab" data-page="wheel" role="tab" aria-selected="false" onclick="switchPage('wheel', this)">
+        <span class="dock-tab-icon" aria-hidden="true" data-dafan-icon="wheel" data-dafan-icon-size="20"></span>
+        <span class="dock-tab-label">菜谱推荐</span>
       </div>
-      <div class="dock-tab" onclick="switchPage('inventory', this)">
-        <span class="text-base">🥬</span>
-        <span>库存</span>
+      <div class="dock-tab" data-page="inventory" role="tab" aria-selected="false" onclick="switchPage('inventory', this)">
+        <span class="dock-tab-icon" aria-hidden="true" data-dafan-icon="inventory" data-dafan-icon-size="20"></span>
+        <span class="dock-tab-label">库存</span>
       </div>
-      <div class="dock-tab" onclick="switchPage('plans', this)">
-        <span class="text-base">📅</span>
-        <span>计划</span>
+      <div class="dock-tab" data-page="plans" role="tab" aria-selected="false" onclick="switchPage('plans', this)">
+        <span class="dock-tab-icon" aria-hidden="true" data-dafan-icon="plans" data-dafan-icon-size="20"></span>
+        <span class="dock-tab-label">计划</span>
       </div>
-      <div class="dock-tab" onclick="switchPage('discovery', this)">
-        <span class="text-base">🍱</span>
-        <span>觅食</span>
+      <div class="dock-tab" data-page="discovery" role="tab" aria-selected="false" onclick="switchPage('discovery', this)">
+        <span class="dock-tab-icon" aria-hidden="true" data-dafan-icon="discovery" data-dafan-icon-size="20"></span>
+        <span class="dock-tab-label">觅食</span>
       </div>
     </nav>
   </div>
 
 
     <!-- =========================================================================
-         【麻薯便当 Mochi Bento 全局全景底页与表单弹窗 (Fixed Inset-0, Z-130)】
+         【搭饭小馆全局全景底页与表单弹窗 (Fixed Inset-0, Z-130)】
          ========================================================================= -->
 
     <!-- 1. 🏪 店铺全景详情底页 (Store Detail Sheet) -->
@@ -4528,12 +5207,12 @@
 
     <!-- 全局浮动微型走时胶囊 (Global Floating Timer Capsule) -->
     <div id="globalTimerCapsule" class="hidden" onclick="restoreActiveCookingModal()">
-      <span class="text-base" id="capsuleIcon">🥘</span>
-      <div>
-        <div class="text-[10px] font-black text-stone-400 m-0" id="capsuleTitle">烹饪计时中</div>
-        <div class="text-xs font-black text-[#FF6B57] m-0" id="capsuleTime">02:00</div>
-      </div>
-      <span class="text-[11px] font-bold text-[#FF6B57] ml-1">查看 →</span>
+      <span id="capsuleIcon" class="capsule-icon" aria-hidden="true" data-dafan-icon="timer" data-dafan-icon-size="20"></span>
+      <span class="capsule-copy">
+        <span id="capsuleTitle" class="capsule-title">烹饪计时中</span>
+        <span id="capsuleTime" class="capsule-time font-serif-display font-tabular">02:00</span>
+      </span>
+      <span class="capsule-cta">查看 →</span>
     </div>
 
     <div id="modalRecipeDetail" class="hidden fixed inset-0 z-[130] flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
@@ -5530,9 +6209,9 @@
       </div>
     </div>
 
-    <!-- 浮动通知 Toast -->
-    <div id="toastNotification" class="hidden fixed top-6 right-6 z-[160] bg-white border-2 border-[#FEDBC5] shadow-2xl rounded-2xl px-4 py-2.5 flex items-center gap-2.5 text-xs font-black text-[#2D2621] animate-[modalPop_0.2s_ease-out]">
-      <span id="toastIcon" class="text-base">✨</span>
+    <!-- 浮动通知 Toast：顶部灵动胶囊，图标由 DafanIcons 注入 -->
+    <div id="toastNotification" class="hidden" role="status" aria-live="polite">
+      <span id="toastIcon" class="toast-icon" aria-hidden="true" data-dafan-icon="sparkles" data-dafan-icon-size="20"></span>
       <span id="toastText">操作成功</span>
     </div>
 
@@ -10768,6 +11447,7 @@
         toggleDrawer(false);
       }
       setTimeout(resizeConfetti, 350);
+      scheduleDockPill();
     }
 
     // 真实移动设备（innerWidth ≤ 640）自动进入既有 mobile-mode 外壳：显示 Floating Dock、
@@ -10776,12 +11456,23 @@
     // 展厅手动切换（setDeviceMode）优先于自动判断，宽屏手动手机框不受影响。
     let autoMobileModeActive = false;
 
+    // 原生容器（平板/横屏 WebView）必须同样进入满屏移动外壳：否则宽屏原生冷启动会落到
+    // 桌面 min-height 壳（顶栏/底栏全丢），旋转到宽屏还会被自动判断撤掉移动壳。
+    function isNativeShell() {
+      try {
+        return window.Capacitor?.isNativePlatform?.() === true;
+      } catch (e) {
+        return false;
+      }
+    }
+
     function applyAutoMobileMode() {
       const viewport = document.getElementById('appViewport');
       const btnMobile = document.getElementById('btnMobileMode');
       const btnDesktop = document.getElementById('btnDesktopMode');
       if (!viewport) return;
-      if (window.innerWidth <= 640) {
+      const native = isNativeShell();
+      if (window.innerWidth <= 640 || native) {
         if (!viewport.classList.contains('mobile-mode')) {
           autoMobileModeActive = true;
           viewport.classList.add('mobile-mode');
@@ -10797,6 +11488,8 @@
         if (btnMobile) btnMobile.classList.remove('active');
         setTimeout(resizeConfetti, 350);
       }
+      scheduleDockPill();
+      syncTimerCapsuleOffset();
     }
 
     function switchPage(pageId, triggerEl) {
@@ -10804,18 +11497,18 @@
       const targetPanel = document.getElementById('page-' + pageId);
       if (targetPanel) targetPanel.classList.add('active');
 
+      // 侧栏 / 抽屉高亮统一按 data-page 匹配，不再解析 onclick 字符串
       document.querySelectorAll('.desktop-sidebar-pane .sidebar-link').forEach(link => {
-        link.classList.remove('active');
-        if (link.getAttribute('onclick')?.includes(pageId)) {
-          link.classList.add('active');
-        }
+        link.classList.toggle('active', link.dataset.page === pageId);
+      });
+      document.querySelectorAll('#mobileDrawerRoot .drawer-item').forEach(item => {
+        item.classList.toggle('active', item.dataset.page === pageId);
       });
 
       document.querySelectorAll('.mobile-floating-dock .dock-tab').forEach(tab => {
-        tab.classList.remove('active');
-        if (tab.getAttribute('onclick')?.includes(pageId)) {
-          tab.classList.add('active');
-        }
+        const isActive = tab.dataset.page === pageId;
+        tab.classList.toggle('active', isActive);
+        tab.setAttribute('aria-selected', isActive ? 'true' : 'false');
       });
 
       toggleDrawer(false);
@@ -10846,13 +11539,151 @@
         else renderCalendar();
       }
       if (pageId === 'wheel') updateWheelCandidates();
+
+      updateDockActivePill();
+      scheduleDockPill();
+      syncTimerCapsuleOffset();
     }
 
+    // 弹簧指示片：按当前选中 tab 的实测几何同步宽度与位移
+    function updateDockActivePill() {
+      const dock = document.querySelector('.mobile-floating-dock');
+      const pill = document.getElementById('dockActivePill');
+      if (!dock || !pill) return;
+      const active = dock.querySelector('.dock-tab.active');
+      const dockPage = active?.dataset.page;
+      const dockPages = ['home', 'wheel', 'inventory', 'plans', 'discovery'];
+      // 非 Dock 页面（或无选中格）一律撤下指示片
+      if (!active || !dockPages.includes(dockPage)) {
+        pill.classList.remove('is-visible');
+        return;
+      }
+      const dockRect = dock.getBoundingClientRect();
+      const tabRect = active.getBoundingClientRect();
+      // 隐藏态（display:none / 尚未布局）测量为 0，若照写会把指示片甩到左上角
+      if (!dockRect.width || !tabRect.width) {
+        pill.classList.remove('is-visible');
+        return;
+      }
+      const left = tabRect.left - dockRect.left;
+      // absolute left:0 锚在 border 内侧（padding box），换算时扣掉边框宽度即可
+      const offset = left - (parseFloat(getComputedStyle(dock).borderLeftWidth) || 0);
+      pill.style.width = `${tabRect.width}px`;
+      pill.style.transform = `translate3d(${offset}px, 0, 0)`;
+      pill.classList.add('is-visible');
+    }
+    window.updateDockActivePill = updateDockActivePill;
+
+    // -------------------------------------------------------------------------
+    // 三胶囊竖向避让：冲突条文案会随菜名/餐次换行，固定顶距会叠字。
+    // 这里按冲突条实测底缘把计时胶囊改写成内联 top（+12px 呼吸缝），
+    // 冲突条隐藏或恢复时清空内联值回落到 CSS 兜底。
+    // -------------------------------------------------------------------------
+    function syncTimerCapsuleOffset() {
+      const capsule = document.getElementById('globalTimerCapsule');
+      const conflict = document.getElementById('householdConflictBar');
+      if (!capsule) return;
+      const mobileShell = document.getElementById('appViewport')?.classList.contains('mobile-mode');
+      const nativeShell = (() => {
+        try {
+          return window.Capacitor?.isNativePlatform?.() === true;
+        } catch (e) {
+          return false;
+        }
+      })();
+      const narrow = typeof window.innerWidth === 'number' && window.innerWidth <= 640;
+      if (!conflict || conflict.classList.contains('hidden') || !(mobileShell || nativeShell || narrow)) {
+        capsule.style.removeProperty('top');
+        return;
+      }
+      const conflictRect = conflict.getBoundingClientRect();
+      if (!conflictRect.height) {
+        capsule.style.removeProperty('top');
+        return;
+      }
+      // 用 ceil 保证胶囊顶缘严格落在冲突条底缘之下（round 会向下取整导致 0.5px 叠边）
+      const desiredTop = Math.ceil(conflictRect.bottom + 12);
+      const capsuleHeight = capsule.getBoundingClientRect().height || 48;
+      const dock = document.querySelector('.mobile-floating-dock');
+      const dockTop = dock ? dock.getBoundingClientRect().top : window.innerHeight;
+      const maxTop = dockTop - capsuleHeight - 8;
+      if (desiredTop > maxTop) {
+        // 冲突条过高时不给胶囊留出安全空隙：隐藏胶囊，避免它压住底栏或继续与冲突条叠字
+        capsule.style.removeProperty('top');
+        capsule.classList.add('hidden');
+        return;
+      }
+      capsule.style.top = `${desiredTop}px`;
+    }
+    window.syncTimerCapsuleOffset = syncTimerCapsuleOffset;
+
+    // 冲突条由适配器切换 hidden 时，MutationObserver 兜底同步胶囊避让
+    (function observeConflictBar() {
+      const conflict = document.getElementById('householdConflictBar');
+      if (!conflict || typeof MutationObserver === 'undefined') return;
+      const observer = new MutationObserver(() => syncTimerCapsuleOffset());
+      observer.observe(conflict, { attributes: true, attributeFilter: ['class'] });
+      const textNode = document.getElementById('householdConflictText');
+      if (textNode) observer.observe(textNode, { childList: true, characterData: true, subtree: true });
+    })();
+
+    // Dock 指示片统一调度：下一帧 + 过渡结束后各校正一次，避免首帧旧宽度与弹簧动画中间态
+    function scheduleDockPill() {
+      const viewport = document.getElementById('appViewport');
+      const run = () => {
+        if (!viewport) return;
+        if (!viewport.classList.contains('mobile-mode') || viewport.classList.contains('drawer-open')) {
+          document.getElementById('dockActivePill')?.classList.remove('is-visible');
+          return;
+        }
+        updateDockActivePill();
+      };
+      requestAnimationFrame(run);
+      setTimeout(run, 420);
+    }
+    window.scheduleDockPill = scheduleDockPill;
+
+    let drawerAnimSeq = 0;
+    let drawerHideTimer = null;
     function toggleDrawer(show) {
       const drawer = document.getElementById('mobileDrawerRoot');
+      const stage = document.getElementById('appStageShell');
+      const viewport = document.getElementById('appViewport');
       if (!drawer) return;
-      if (show) drawer.classList.remove('hidden');
-      else drawer.classList.add('hidden');
+      if (show) {
+        drawerAnimSeq += 1;
+        if (drawerHideTimer) { clearTimeout(drawerHideTimer); drawerHideTimer = null; }
+        drawer.classList.remove('hidden');
+        delete drawer.dataset.drawerClosing;
+        stage?.classList.add('drawer-open');
+        viewport?.classList.add('drawer-open');
+        drawer.classList.remove('drawer-entering');
+        void drawer.offsetWidth;
+        drawer.classList.add('drawer-entering');
+        drawer.querySelectorAll('.drawer-item').forEach((item, index) => {
+          item.style.setProperty('--drawer-stagger', `${index * 18}ms`);
+        });
+        window.DafanIcons?.mount?.(drawer);
+        return;
+      }
+      // 关闭：同一同步栈内立刻撤掉舞台退让并标记 closing，保证物理返回键零竞态
+      stage?.classList.remove('drawer-open');
+      viewport?.classList.remove('drawer-open');
+      if (drawer.classList.contains('hidden')) {
+        delete drawer.dataset.drawerClosing;
+        return;
+      }
+      drawer.dataset.drawerClosing = 'true';
+      drawer.classList.remove('drawer-entering');
+      const seq = ++drawerAnimSeq;
+      const finish = () => {
+        if (seq !== drawerAnimSeq) return;
+        drawer.classList.add('hidden');
+        delete drawer.dataset.drawerClosing;
+        drawerHideTimer = null;
+      };
+      if (drawerHideTimer) clearTimeout(drawerHideTimer);
+      drawerHideTimer = setTimeout(finish, 300);
     }
 
     // -------------------------------------------------------------------------
@@ -10929,20 +11760,43 @@
 
     window.syncRecommendedRecipesEmpty = syncRecommendedRecipesEmpty;
 
-    // Toast 浮动气泡提示 (防重入闭环)
+    // Toast 灵动胶囊 (防重入闭环 + Emoji 名到 DafanIcons 语义键映射)
+    const TOAST_ICON_ALIASES = {
+      '✨': 'sparkles', '🍱': 'basket', '♥': 'heart', '📖': 'recipes', '🍳': 'utensils',
+      '🗑️': 'trash', '🛒': 'shopping', '📦': 'basket', '📉': 'statistics', '⚠️': 'alert-triangle',
+      '📅': 'calendar', '🎉': 'sparkles', '↩️': 'refresh', '💡': 'info', '📥': 'basket',
+      '✅': 'check-circle', '✓': 'check', '🏪': 'store', '🔊': 'bell', '🔈': 'bell',
+      '⏰': 'timer', '🔥': 'flame', '🚫': 'alert-circle', '📷': 'camera', '🍲': 'pot',
+      error: 'alert-circle', warning: 'alert-triangle', info: 'info', success: 'check-circle'
+    };
+    function resolveToastIcon(icon) {
+      const raw = typeof icon === 'string' ? icon.trim() : '';
+      if (!raw) return 'sparkles';
+      if (window.DafanIcons?.has?.(raw)) return raw;
+      return TOAST_ICON_ALIASES[raw] || 'sparkles';
+    }
+    let toastHideTimer = null;
     function showToast(text, icon = '✨') {
       const toast = document.getElementById('toastNotification');
       const textEl = document.getElementById('toastText');
       const iconEl = document.getElementById('toastIcon');
-      if (!toast) return;
+      if (!toast || !textEl || !iconEl) return;
       textEl.innerText = text;
-      iconEl.innerText = icon;
+      const markup = window.DafanIcons?.svg?.(resolveToastIcon(icon), { size: 20 }) || '';
+      iconEl.innerHTML = markup;
+      if (toastHideTimer) { clearTimeout(toastHideTimer); toastHideTimer = null; }
       toast.classList.remove('hidden');
-      if (window._toastTimeout) clearTimeout(window._toastTimeout);
-      window._toastTimeout = setTimeout(() => {
-        toast.classList.add('hidden');
+      void toast.offsetWidth;
+      toast.classList.add('is-shown');
+      toastHideTimer = setTimeout(() => {
+        toast.classList.remove('is-shown');
+        toastHideTimer = setTimeout(() => {
+          toast.classList.add('hidden');
+          toastHideTimer = null;
+        }, 240);
       }, 3000);
     }
+    window.showToast = showToast;
 
     // -------------------------------------------------------------------------
     // 【便当转盘物理阻尼自转、动态切片重绘与高光命中引擎 (Decision Wheel Engine)】
@@ -12458,6 +13312,8 @@
       capsule.classList.remove('hidden');
       document.getElementById('capsuleTitle').innerText = `${firstTimer.recipeName} · 步${firstTimer.stepIdx + 1}`;
       document.getElementById('capsuleTime').innerText = formatSeconds(firstTimer.remainingSec);
+      // 冲突条高度随文案变化，露头后同步避让（防三胶囊叠字）
+      window.syncTimerCapsuleOffset?.();
     }
 
     // 计时器表对外暴露同一引用；测试/自动化可替换 window.activeStepTimers 注入状态。
@@ -13910,7 +14766,7 @@
         channelSheetVisible: isElementVisible('sheetChannelConfirm'),
         comboboxVisible: isElementVisible('comboboxDropdown'),
         bentoModalDepth: BentoModal.modalStack ? BentoModal.modalStack.length : 0,
-        drawerVisible: isElementVisible('mobileDrawerRoot'),
+        drawerVisible: (() => { const drawer = document.getElementById('mobileDrawerRoot'); return !!drawer && !drawer.classList.contains('hidden') && drawer.dataset.drawerClosing !== 'true'; })(),
         activePage: getActivePageId(),
         lastHomeBackAt,
         now: Date.now()
@@ -14016,19 +14872,27 @@
       observeRecommendedRecipes();
       syncRecommendedRecipesEmpty();
       PlanReminderScheduler.start();
-      console.log('🍱 [Mochi Bento v1.9] 核心交互与功能收敛架构已成功初始化就绪！');
+      window.DafanIcons?.mount?.();
+      updateDockActivePill();
+      scheduleDockPill();
+      syncTimerCapsuleOffset();
+      console.log('[搭饭小馆 v1.9] 核心交互与功能收敛架构已成功初始化就绪！');
     });
 
     window.addEventListener('resize', resizeConfetti);
+    window.addEventListener('resize', () => {
+      scheduleDockPill();
+      syncTimerCapsuleOffset();
+    });
 
     // 真机宽度探测：初始进入 + 旋转/窗口尺寸变化（防抖 150ms）
-    applyAutoMobileMode();
-    // 原生容器标记：供安全区 CSS 在宽屏（平板/横屏）下也生效
+    // 原生容器标记必须先挂：applyAutoMobileMode 依赖它判定宽屏原生是否也要进移动外壳。
     try {
       if (window.Capacitor?.isNativePlatform?.() === true) {
         document.documentElement.classList.add('dafan-native');
       }
     } catch (e) {}
+    applyAutoMobileMode();
     let autoMobileModeResizeTimer = null;
     window.addEventListener('resize', () => {
       if (autoMobileModeResizeTimer) clearTimeout(autoMobileModeResizeTimer);
