@@ -826,9 +826,16 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(light.themeAttr).not.toBe('dark');
     const lightHeader = parseRgb(light.headerBackground);
     expect(lightHeader, `header 背景无法解析：${light.headerBackground}`).not.toBeNull();
-    expect(lightHeader!.r).toBe(255);
-    expect(lightHeader!.g).toBe(255);
-    expect(lightHeader!.b).toBe(255);
+    // 燕麦奶白 #F9F5EB，与原生状态栏 #F9F5EB 无缝一体。
+    expect(lightHeader!.r, `燕麦奶白 #F9F5EB 与原生状态栏无缝一体：${light.headerBackground}`).toBe(
+      249,
+    );
+    expect(lightHeader!.g, `燕麦奶白 #F9F5EB 与原生状态栏无缝一体：${light.headerBackground}`).toBe(
+      245,
+    );
+    expect(lightHeader!.b, `燕麦奶白 #F9F5EB 与原生状态栏无缝一体：${light.headerBackground}`).toBe(
+      235,
+    );
     const lightDock = parseRgb(light.dockBackground);
     expect(lightDock, `dock 背景无法解析：${light.dockBackground}`).not.toBeNull();
     expect(lightDock!.r).toBeGreaterThanOrEqual(200);

@@ -8,8 +8,8 @@ export interface StatusBarAppearance {
 }
 
 export const STATUS_BAR_BACKGROUNDS = {
-  light: '#FFFFFF',
-  dark: '#1C1917',
+  light: '#F9F5EB',
+  dark: '#141A17',
 } as const;
 
 /** light 主题内容为深色文字，状态栏样式 DARK；dark 主题反之。 */

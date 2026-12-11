@@ -9,20 +9,22 @@ import {
 } from '../src/native/status-bar.js';
 
 describe('statusBarAppearance', () => {
-  it('light → style DARK + 白色背景', () => {
+  it('light → style DARK + 燕麦奶白背景', () => {
     expect(statusBarAppearance('light')).toEqual({
       style: 'DARK',
       backgroundColor: STATUS_BAR_BACKGROUNDS.light,
     });
-    expect(STATUS_BAR_BACKGROUNDS.light).toBe('#FFFFFF');
+    expect(STATUS_BAR_BACKGROUNDS.light).toBe('#F9F5EB');
+    expect(statusBarAppearance('light').backgroundColor).toBe('#F9F5EB');
   });
 
-  it('dark → style LIGHT + 深色背景', () => {
+  it('dark → style LIGHT + 苔夜深绿背景', () => {
     expect(statusBarAppearance('dark')).toEqual({
       style: 'LIGHT',
       backgroundColor: STATUS_BAR_BACKGROUNDS.dark,
     });
-    expect(STATUS_BAR_BACKGROUNDS.dark).toBe('#1C1917');
+    expect(STATUS_BAR_BACKGROUNDS.dark).toBe('#141A17');
+    expect(statusBarAppearance('dark').backgroundColor).toBe('#141A17');
   });
 });
 
@@ -68,11 +70,11 @@ describe('createStatusBarController.apply', () => {
     const bridge = createBridge();
     const controller = createStatusBarController(bridge, () => true);
     expect(await controller.apply('light')).toBe(true);
-    expect(bridge.calls).toEqual(['overlay:false', 'bg:#FFFFFF', 'style:DARK']);
+    expect(bridge.calls).toEqual(['overlay:false', 'bg:#F9F5EB', 'style:DARK']);
 
     bridge.calls.length = 0;
     expect(await controller.apply('dark')).toBe(true);
-    expect(bridge.calls).toEqual(['overlay:false', 'bg:#1C1917', 'style:LIGHT']);
+    expect(bridge.calls).toEqual(['overlay:false', 'bg:#141A17', 'style:LIGHT']);
   });
 
   it('setOverlaysWebView 或 setBackgroundColor 抛错仍继续 setStyle', async () => {
@@ -80,7 +82,7 @@ describe('createStatusBarController.apply', () => {
     vi.spyOn(bridge, 'setOverlaysWebView').mockRejectedValue(new Error('overlay failure'));
     const controller = createStatusBarController(bridge, () => true);
     expect(await controller.apply('light')).toBe(true);
-    expect(bridge.calls).toEqual(['bg:#FFFFFF', 'style:DARK']);
+    expect(bridge.calls).toEqual(['bg:#F9F5EB', 'style:DARK']);
 
     const bridge2 = createBridge();
     vi.spyOn(bridge2, 'setBackgroundColor').mockRejectedValue(new Error('bg failure'));
