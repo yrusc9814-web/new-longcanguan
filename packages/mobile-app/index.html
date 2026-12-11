@@ -1863,6 +1863,7 @@
       --color-border-subtle: var(--color-track);
       --color-input-border: var(--color-ink-tertiary);
       --color-bg-page: var(--color-canvas);
+      --color-surface: var(--color-card);
       --color-bg-app: var(--color-canvas);
       --color-primary: var(--color-forest);
       --color-primary-hover: var(--color-forest-deep);
@@ -1962,6 +1963,32 @@
     .lip-btn-danger:active {
       transform: translateY(var(--lip-card));
       box-shadow: 0 0 0 var(--color-danger);
+    }
+    /* 全局删除确认主按钮：危险操作只给文字 + 1.5px 描边立体唇，禁止大面积红填充，也绝不用森林绿 */
+    #mobileConfirmOkBtn {
+      background-color: var(--color-surface) !important;
+      color: var(--color-danger) !important;
+      border: 1.5px solid var(--color-danger) !important;
+      box-shadow: 0 2px 0 0 var(--color-danger) !important;
+    }
+    #mobileConfirmOkBtn:hover {
+      background-color: var(--color-apricot-soft) !important;
+      color: var(--color-danger) !important;
+    }
+    #mobileConfirmOkBtn:active {
+      transform: translateY(1px);
+      box-shadow: 0 0 0 0 var(--color-danger) !important;
+    }
+    /* 主/次/危险立体键的禁用与忙碌态：保留几何，不给二次点击与“假可点”错觉 */
+    .lip-button:disabled,
+    .lip-button[aria-busy="true"],
+    .lip-btn-secondary:disabled,
+    .lip-btn-secondary[aria-busy="true"],
+    .lip-btn-danger:disabled,
+    .lip-btn-danger[aria-busy="true"] {
+      opacity: 0.55;
+      cursor: not-allowed;
+      transform: none;
     }
 
     .lip-icon-btn {
@@ -2947,6 +2974,410 @@
     }
 
     /* -------------------------------------------------------------------------
+       M3（VAN-266 / VAN-267）设置页三卡 · 分段主题滑块 · 折叠手风琴 · 同步波纹
+       ------------------------------------------------------------------------- */
+    .settings-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 0;
+    }
+    .settings-hero {
+      padding: 2px 2px 0;
+    }
+    .settings-hero h2 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      color: var(--color-ink);
+    }
+    .settings-hero p {
+      margin: 6px 0 0;
+      font-size: 11px;
+      line-height: 1.5;
+      font-weight: 500;
+      color: var(--color-ink-secondary);
+    }
+    #page-settings .settings-card {
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+      transition: none;
+    }
+    #page-settings .settings-card:active {
+      transform: none;
+      box-shadow: 0 var(--lip-card) 0 var(--color-border-lip);
+    }
+    #page-settings .settings-card-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 0;
+      min-width: 0;
+    }
+    #page-settings .settings-card-title h3 {
+      margin: 0;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--color-ink);
+    }
+    #page-settings .settings-card-icon {
+      width: 26px;
+      height: 26px;
+      border-radius: 9px;
+      display: inline-grid;
+      place-items: center;
+      background: var(--color-sage-soft);
+      border: 1.5px solid var(--color-border-lip);
+      color: var(--color-forest);
+      flex-shrink: 0;
+    }
+    #page-settings .settings-row {
+      display: flex;
+      min-width: 0;
+    }
+    #page-settings .settings-row + .settings-row {
+      padding-top: 12px;
+      border-top: 1.5px dashed var(--color-border-lip);
+    }
+    #page-settings .settings-row-inline {
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: nowrap;
+    }
+    #page-settings .settings-row-stack {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+    }
+    #page-settings .settings-row-copy {
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+    #page-settings .settings-row-copy h4 {
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--color-ink);
+    }
+    #page-settings .settings-row-copy p {
+      margin: 4px 0 0;
+      font-size: 11px;
+      line-height: 1.5;
+      color: var(--color-ink-secondary);
+      overflow-wrap: anywhere;
+      word-break: normal;
+    }
+    #page-settings .settings-inline-icon {
+      display: inline-flex;
+      color: var(--color-forest);
+      flex-shrink: 0;
+    }
+    #page-settings .settings-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      flex-shrink: 0;
+      flex-wrap: nowrap;
+    }
+    #page-settings .settings-actions-wrap {
+      justify-content: flex-start;
+      flex-wrap: wrap;
+    }
+    #page-settings .settings-btn {
+      min-height: 36px;
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 9999px;
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      cursor: pointer;
+    }
+    #page-settings .lip-btn-secondary.settings-btn {
+      box-shadow: 0 2px 0 var(--color-border-lip);
+    }
+    #page-settings .lip-btn-danger.settings-btn {
+      box-shadow: 0 2px 0 var(--color-danger);
+    }
+    #page-settings .settings-btn:active {
+      transform: translateY(2px);
+    }
+    #page-settings #google2PinStatus {
+      display: inline-flex;
+      align-items: center;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 9999px;
+      border: 1.5px solid var(--color-border-lip);
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      flex-shrink: 0;
+      box-shadow: 0 2px 0 var(--color-border-lip);
+    }
+    #page-settings .settings-backup-actions {
+      display: flex;
+      gap: 8px;
+      width: 100%;
+      min-width: 0;
+    }
+    #page-settings .settings-backup-actions > .lip-btn-secondary {
+      flex: 1 1 0%;
+      min-width: 0;
+    }
+    /* 内嵌三段式凹槽分段滑块：底层实体滑块按 data-active-theme 弹簧滑移 */
+    #themeSwitchGroup {
+      position: relative;
+      display: inline-grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      align-items: stretch;
+      padding: 3px;
+      border: 1.5px solid var(--color-border-lip);
+      border-radius: 999px;
+      background: var(--color-track);
+      isolation: isolate;
+      flex-shrink: 0;
+    }
+    #themeSwitchGroup .theme-segment {
+      position: relative;
+      z-index: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      min-width: 62px;
+      padding: 6px 8px;
+      border: none;
+      border-radius: 9999px;
+      background: transparent;
+      color: var(--color-ink-secondary);
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: color 160ms ease;
+    }
+    #themeSwitchGroup .theme-segment[aria-pressed="true"] {
+      color: var(--color-forest);
+    }
+    #themeSwitchGroup .theme-segment svg {
+      display: block;
+    }
+    .theme-segment-thumb {
+      position: absolute;
+      z-index: 0;
+      left: 3px;
+      top: 3px;
+      bottom: 3px;
+      width: calc((100% - 6px) / 3);
+      border-radius: 9999px;
+      background: var(--color-card);
+      border: 1.5px solid var(--color-border-lip);
+      box-shadow: 0 2px 0 var(--color-border-lip);
+      pointer-events: none;
+      transform: translate3d(0, 0, 0);
+      transition: transform 320ms cubic-bezier(0.22, 1.25, 0.36, 1);
+    }
+    #themeSwitchGroup[data-active-theme="dark"] .theme-segment-thumb {
+      transform: translate3d(100%, 0, 0);
+    }
+    #themeSwitchGroup[data-active-theme="system"] .theme-segment-thumb {
+      transform: translate3d(200%, 0, 0);
+    }
+    /* 家庭云折叠手风琴：只动外层 data-collapsed，绝不改既有节点的 .hidden */
+    .household-fold {
+      display: grid;
+      grid-template-rows: 1fr;
+      transition:
+        grid-template-rows 260ms cubic-bezier(0.32, 0.72, 0.24, 1),
+        opacity 220ms ease,
+        visibility 0s linear 0s;
+      opacity: 1;
+      visibility: visible;
+      min-width: 0;
+    }
+    .household-fold[data-collapsed="true"] {
+      grid-template-rows: 0fr;
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition:
+        grid-template-rows 260ms cubic-bezier(0.32, 0.72, 0.24, 1),
+        opacity 220ms ease,
+        visibility 0s linear 260ms;
+    }
+    .household-fold-inner {
+      min-height: 0;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+    .household-fold-inner > :first-child {
+      margin-top: 10px;
+    }
+    #householdUnbound,
+    #householdOwnerPanel {
+      gap: 0;
+    }
+    .household-fold-toggle {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: var(--radius-thumb);
+      border: 1.5px solid var(--color-border-lip);
+      background: var(--color-track);
+      color: var(--color-ink);
+      text-align: left;
+      cursor: pointer;
+      min-width: 0;
+      box-shadow: 0 2px 0 var(--color-border-lip);
+      transition: transform 120ms var(--lip-press-ease);
+    }
+    .household-fold-toggle:active {
+      transform: translateY(2px);
+      box-shadow: 0 0 0 var(--color-border-lip);
+    }
+    .household-fold-toggle-copy {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      min-width: 0;
+    }
+    .household-fold-toggle-title {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--color-ink);
+      white-space: nowrap;
+    }
+    .household-fold-toggle-meta {
+      display: block;
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1.45;
+      color: var(--color-ink-secondary);
+      overflow-wrap: anywhere;
+      word-break: normal;
+    }
+    .household-fold-chevron {
+      display: inline-flex;
+      color: var(--color-ink-secondary);
+      flex-shrink: 0;
+      transition: transform 260ms cubic-bezier(0.32, 0.72, 0.24, 1);
+    }
+    .household-fold-toggle[aria-expanded="true"] .household-fold-chevron {
+      transform: rotate(180deg);
+    }
+    .household-identity-line {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      font-size: 12px;
+      color: var(--color-ink-secondary);
+    }
+    #householdIdentityNickname {
+      min-width: 0;
+      max-width: 100%;
+      word-break: normal;
+      overflow-wrap: anywhere;
+    }
+    #householdIdentityOrigin {
+      display: inline-block;
+      max-width: 100%;
+      min-width: 0;
+      padding: 1px 8px;
+      border-radius: 9999px;
+      background: var(--color-track);
+      border: 1px solid var(--color-border-lip);
+      font-size: 11px;
+      line-height: 1.55;
+      color: var(--color-ink-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      word-break: normal;
+      vertical-align: middle;
+    }
+    .household-identity-dot {
+      flex-shrink: 0;
+    }
+    /* 同步中同心信号波纹：只动 transform / opacity，零 box-shadow 重绘 */
+    #householdSyncBadge {
+      position: relative;
+    }
+    #householdSyncBadge.is-pulsing::after {
+      content: '';
+      position: absolute;
+      inset: -1.5px;
+      border-radius: inherit;
+      border: 1.5px solid var(--color-forest);
+      opacity: 0;
+      transform: scale(0.94);
+      pointer-events: none;
+      animation: householdSignalPulse 1.7s cubic-bezier(0.22, 0.61, 0.36, 1) infinite;
+    }
+    @keyframes householdSignalPulse {
+      0% {
+        transform: scale(0.94);
+        opacity: 0.55;
+      }
+      70% {
+        transform: scale(1.38);
+        opacity: 0;
+      }
+      100% {
+        transform: scale(1.38);
+        opacity: 0;
+      }
+    }
+    #householdSyncNow svg {
+      transition: transform 200ms ease;
+    }
+    #householdSyncNow[aria-busy="true"] svg {
+      animation: householdSyncSpin 900ms linear infinite;
+    }
+    @keyframes householdSyncSpin {
+      to {
+        transform: rotate(360deg);
+      }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #themeSwitchGroup .theme-segment,
+      .theme-segment-thumb,
+      .household-fold,
+      .household-fold-chevron,
+      .household-fold-toggle {
+        transition: none;
+      }
+      #householdSyncBadge.is-pulsing::after,
+      #householdSyncNow[aria-busy="true"] svg {
+        animation: none;
+      }
+    }
+
+    /* -------------------------------------------------------------------------
        历史 Tailwind 任意色类语义桥接（M2–M6 才会移除模板里的旧类名）。
        选择器统一带 html 前缀压过运行时工具类（0,1,1 > 0,1,0），明暗两态靠变量自动切换。
        ------------------------------------------------------------------------- */
@@ -3038,18 +3469,25 @@
     html .bg-stone-900 {
       background-color: var(--color-ink-secondary) !important;
     }
-    /* 品牌强调面（历史珊瑚红 / 深砖红 → 森林绿） */
+    /* 品牌强调面（历史珊瑚红 / 深砖红 / Emerald → 森林绿） */
     html .bg-\[\#FF6B57\],
     html .bg-\[\#FF533D\],
     html .bg-\[\#C4442F\],
     html .bg-\[\#2D2621\],
-    html .bg-emerald-500,
-    html .bg-red-500,
-    html .bg-red-400,
-    html .bg-\[\#DC2626\],
-    html .bg-\[\#B91C1C\] {
+    html .bg-emerald-500 {
       background-color: var(--color-forest) !important;
       color: var(--color-canvas) !important;
+    }
+    /* 危险红 / 临期橘独立语义：过期进度条绝不能被误映射成森林绿（与 .bg-emerald-500 混沌） */
+    html .bg-red-500,
+    html .bg-\[\#DC2626\],
+    html .bg-\[\#B91C1C\] {
+      background-color: var(--color-danger) !important;
+      color: var(--color-canvas) !important;
+    }
+    html .bg-red-400 {
+      background-color: var(--color-apricot) !important;
+      color: var(--color-ink) !important;
     }
     html .bg-amber-500 {
       background-color: var(--color-apricot) !important;
@@ -3167,9 +3605,12 @@
       background-color: var(--color-sage-soft) !important;
     }
     html .hover\:bg-\[\#FF6B57\]:hover,
-    html .hover\:bg-\[\#FF533D\]:hover,
-    html .hover\:bg-\[\#B91C1C\]:hover {
+    html .hover\:bg-\[\#FF533D\]:hover {
       background-color: var(--color-forest-deep) !important;
+      color: var(--color-canvas) !important;
+    }
+    html .hover\:bg-\[\#B91C1C\]:hover {
+      background-color: var(--color-danger) !important;
       color: var(--color-canvas) !important;
     }
     /* hover：Tailwind 语义色阶（旧 hover 态会闪白 / 回潮浅红） */
@@ -3585,6 +4026,11 @@
     }
     #globalTimerCapsule.hidden {
       display: none !important;
+    }
+    #globalTimerCapsule.is-offset-suppressed {
+      visibility: hidden !important;
+      opacity: 0 !important;
+      pointer-events: none !important;
     }
     .capsule-icon {
       display: grid;
@@ -4794,153 +5240,183 @@
            【模块 12: 系统设置】
            ============================================================== -->
       <section class="view-panel" id="page-settings">
-        <div class="flex items-center justify-between mb-4">
-          <div>
-            <h2 class="text-lg font-black m-0">系统与偏好设置</h2>
-          </div>
-        </div>
-        <div class="neo-card m-0 flex flex-col gap-3">
-          <div class="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 pb-3 border-b border-stone-100">
-            <div class="min-w-0">
-              <h4 class="text-xs font-black m-0">外观主题</h4>
+        <div class="settings-stack">
+          <header class="settings-hero">
+            <h2>系统与偏好设置</h2>
+            <p>按自己的节奏，把厨房收拾得更顺手</p>
+          </header>
+
+          <!-- 卡片一：外观与口味 -->
+          <div class="lip-card settings-card" id="settingsAppearanceCard">
+            <div class="settings-card-title">
+              <span class="settings-card-icon" data-dafan-icon="sun" data-dafan-icon-size="15" aria-hidden="true"></span>
+              <h3>外观与口味</h3>
             </div>
-            <div class="flex flex-wrap items-center gap-1.5 shrink-0" id="themeSwitchGroup" role="group" aria-label="外观主题切换">
-              <button type="button" class="pill-btn active py-1 px-2.5 text-xs" id="btnThemeLight" aria-pressed="true" onclick="setAppTheme('light')">☀️ 浅色</button>
-              <button type="button" class="pill-btn py-1 px-2.5 text-xs" id="btnThemeDark" aria-pressed="false" onclick="setAppTheme('dark')">🌙 深色</button>
-              <button type="button" class="pill-btn py-1 px-2.5 text-xs" id="btnThemeSystem" aria-pressed="false" onclick="setAppTheme('system')">💻 系统</button>
+            <div class="settings-row settings-row-inline">
+              <div class="settings-row-copy">
+                <h4>外观主题</h4>
+              </div>
+              <div id="themeSwitchGroup" role="group" aria-label="外观主题切换" data-active-theme="light">
+                <span class="theme-segment-thumb" aria-hidden="true"></span>
+                <button type="button" class="theme-segment" id="btnThemeLight" aria-pressed="true" onclick="setAppTheme('light')"><span data-dafan-icon="sun" data-dafan-icon-size="14" aria-hidden="true"></span><span>浅色</span></button>
+                <button type="button" class="theme-segment" id="btnThemeDark" aria-pressed="false" onclick="setAppTheme('dark')"><span data-dafan-icon="moon" data-dafan-icon-size="14" aria-hidden="true"></span><span>深色</span></button>
+                <button type="button" class="theme-segment" id="btnThemeSystem" aria-pressed="false" onclick="setAppTheme('system')"><span data-dafan-icon="system-theme" data-dafan-icon-size="14" aria-hidden="true"></span><span>系统</span></button>
+              </div>
             </div>
-          </div>
-          <div class="flex items-center justify-between gap-3 pb-3 border-b border-stone-100">
-            <div class="min-w-0">
-              <h4 class="text-xs font-black m-0">食用者忌口偏好</h4>
-              <p class="text-[11px] text-stone-400 m-0 break-words" id="google2TabooDescription" aria-live="polite">正在读取忌口偏好…</p>
-            </div>
-            <button id="google2TabooEdit" class="text-xs font-bold text-[#FF6B57] hover:underline shrink-0" type="button">编辑忌口 →</button>
-          </div>
-          <div class="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 pb-3 border-b border-stone-100">
-            <div class="min-w-0">
-              <h4 class="text-xs font-black m-0">🔒 本地 PIN 保护</h4>
-              <p class="text-[11px] text-stone-400 m-0" id="google2PinDescription">启用后访问本站与图片需输入本地 PIN</p>
-            </div>
-            <div class="flex flex-wrap max-w-full items-center gap-2 shrink-0">
-              <span id="google2PinStatus" class="text-xs font-black bg-stone-100 text-stone-500 px-3 py-1 rounded-full border border-stone-200">未启用</span>
-              <button id="google2PinEnable" type="button" class="text-xs font-bold text-[#FF6B57] hover:underline">启用 PIN</button>
-              <button id="google2PinChange" type="button" class="hidden text-xs font-bold text-stone-600 hover:text-[#FF6B57] hover:underline">修改 PIN</button>
-              <button id="google2PinDisable" type="button" class="hidden text-xs font-bold text-stone-400 hover:text-red-500 hover:underline">关闭 PIN</button>
+            <div class="settings-row settings-row-inline">
+              <div class="settings-row-copy">
+                <h4>食用者忌口偏好</h4>
+                <p id="google2TabooDescription" aria-live="polite">正在读取忌口偏好…</p>
+              </div>
+              <div class="settings-actions">
+                <button id="google2TabooEdit" class="lip-btn-secondary settings-btn" type="button"><span data-dafan-icon="edit" data-dafan-icon-size="14" aria-hidden="true"></span><span>编辑忌口</span></button>
+              </div>
             </div>
           </div>
-          <div class="flex items-center justify-between gap-3">
-            <div>
-              <h4 class="text-xs font-black m-0">数据备份与导出</h4>
+
+          <!-- 卡片二：安全与备份 -->
+          <div class="lip-card settings-card" id="settingsSecurityCard">
+            <div class="settings-card-title">
+              <span class="settings-card-icon" data-dafan-icon="shield" data-dafan-icon-size="15" aria-hidden="true"></span>
+              <h3>安全与备份</h3>
             </div>
-            <div class="flex items-center gap-2 shrink-0">
-              <button class="text-xs font-bold text-[#FF6B57] hover:underline" >立即备份 →</button>
-              <button id="google2RestoreButton" type="button" class="text-xs font-bold text-stone-600 hover:text-[#FF6B57] hover:underline">导入恢复 →</button>
+            <div class="settings-row settings-row-stack">
+              <div class="settings-row-copy">
+                <h4><span class="settings-inline-icon" data-dafan-icon="lock" data-dafan-icon-size="14" aria-hidden="true"></span><span>本地 PIN 保护</span></h4>
+                <p id="google2PinDescription">启用后打开本应用与私密相册需验证本地 PIN</p>
+              </div>
+              <div class="settings-actions settings-actions-wrap">
+                <span id="google2PinStatus" class="text-xs font-semibold bg-stone-100 text-stone-500 px-3 py-1 rounded-full border border-stone-200">未启用</span>
+                <button id="google2PinEnable" type="button" class="lip-btn-secondary settings-btn"><span data-dafan-icon="key" data-dafan-icon-size="14" aria-hidden="true"></span><span>启用 PIN</span></button>
+                <button id="google2PinChange" type="button" class="hidden lip-btn-secondary settings-btn"><span data-dafan-icon="key" data-dafan-icon-size="14" aria-hidden="true"></span><span>修改 PIN</span></button>
+                <button id="google2PinDisable" type="button" class="hidden lip-btn-danger settings-btn"><span data-dafan-icon="unlock" data-dafan-icon-size="14" aria-hidden="true"></span><span>关闭 PIN</span></button>
+              </div>
+            </div>
+            <div class="settings-row settings-row-stack">
+              <div class="settings-row-copy">
+                <h4>数据备份与导出</h4>
+                <p>导出完整离线账本与图片，或从备份包恢复</p>
+              </div>
+              <div class="settings-backup-actions">
+                <button id="google2BackupButton" type="button" class="lip-btn-secondary settings-btn"><span data-dafan-icon="share" data-dafan-icon-size="14" aria-hidden="true"></span><span>导出备份</span></button>
+                <button id="google2RestoreButton" type="button" class="lip-btn-secondary settings-btn"><span data-dafan-icon="refresh" data-dafan-icon-size="14" aria-hidden="true"></span><span>导入恢复</span></button>
+              </div>
               <input id="google2RestoreFile" type="file" accept=".zip,application/zip" class="hidden" />
             </div>
           </div>
-        </div>
 
-        <!-- ==============================================================
-             【家庭云同步与成员管理】(T-008-B)
-             交互全部由 adapter 通过 id / data 属性绑定，本区块无任何脚本。
-             ============================================================== -->
-        <div class="neo-card m-0 mt-4 flex flex-col gap-3" id="householdSyncCard">
-          <!-- 状态行：标题 + 副标题 + 同步徽标 + 立即同步 -->
-          <div class="flex flex-wrap sm:flex-nowrap items-start justify-between gap-3 pb-3 border-b border-stone-100">
-            <div class="min-w-0">
-              <h4 class="text-xs font-black m-0">家庭云同步与成员管理</h4>
-              <p class="text-[11px] text-stone-400 m-0 mt-1" id="householdSyncSubtitle">与家人共享菜谱、库存、计划与购物单</p>
+          <!-- 卡片三：家庭云空间 -->
+          <div class="lip-card settings-card" id="householdSyncCard">
+            <div class="settings-card-title">
+              <span class="settings-card-icon" data-dafan-icon="cloud" data-dafan-icon-size="15" aria-hidden="true"></span>
+              <h3>家庭云空间</h3>
             </div>
-            <div class="flex flex-wrap items-center gap-2 shrink-0">
-              <span id="householdSyncBadge" class="household-badge household-badge-idle hidden">待同步</span>
-              <button id="householdSyncNow" type="button" class="pill-btn py-1 px-2.5 text-xs hidden">🔄 立即同步</button>
-            </div>
-          </div>
-          <p id="householdSyncMeta" class="text-[11px] text-stone-400 m-0 hidden break-words"></p>
-          <p id="householdUnavailable" class="text-[11px] text-stone-500 font-bold m-0 hidden" role="status">家庭云服务暂不可用</p>
-          <p id="householdActionError" class="text-[11px] text-red-500 font-bold m-0 min-h-4 hidden" aria-live="polite"></p>
-
-          <!-- 未绑定态（默认展示） -->
-          <div id="householdUnbound" class="flex flex-col gap-3">
-            <!-- 双模式切换：馆主 / 加入 -->
-            <div id="householdModeGroup" class="flex items-center gap-1.5" role="group" aria-label="家庭云模式切换">
-              <button id="householdModeOwner" type="button" class="pill-btn active py-1 px-3 text-xs" data-household-mode="owner" aria-pressed="true">🏠 我是馆主</button>
-              <button id="householdModeJoin" type="button" class="pill-btn py-1 px-3 text-xs" data-household-mode="join" aria-pressed="false">🔗 凭邀请码加入</button>
-            </div>
-
-            <!-- 馆主模式：二级切换（首次创建 / 换机找回） -->
-            <div id="householdOwnerModeGroup" class="flex items-center gap-1.5" role="group" aria-label="馆主模式选择">
-              <button id="householdOwnerModeCreate" type="button" class="pill-btn active py-1 px-2.5 text-[11px]" data-owner-mode="create" aria-pressed="true">✨ 首次创建</button>
-              <button id="householdOwnerModeRecover" type="button" class="pill-btn py-1 px-2.5 text-[11px]" data-owner-mode="recover" aria-pressed="false">♻️ 换机找回</button>
-            </div>
-
-            <!-- 绑定表单 -->
-            <form id="householdBindForm" class="flex flex-col gap-3 text-xs" novalidate>
-              <div>
-                <label class="block text-xs font-black text-stone-700 mb-1" for="householdOriginInput">Worker 地址</label>
-                <input id="householdOriginInput" type="url" placeholder="https://your-worker.workers.dev" autocomplete="off" spellcheck="false" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
+            <div class="settings-row settings-row-inline">
+              <div class="settings-row-copy">
+                <p id="householdSyncSubtitle" class="m-0">与家人共享菜谱、库存、计划与购物单</p>
               </div>
-              <div id="householdBootstrapSecretField">
-                <label class="block text-xs font-black text-stone-700 mb-1" for="householdBootstrapSecret">Bootstrap Secret</label>
-                <input id="householdBootstrapSecret" type="password" autocomplete="new-password" placeholder="用于保护家庭云的初始密钥" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
+              <div class="settings-actions">
+                <span id="householdSyncBadge" class="household-badge household-badge-idle hidden">待同步</span>
+                <button id="householdSyncNow" type="button" class="hidden lip-btn-secondary settings-btn"><span data-dafan-icon="refresh" data-dafan-icon-size="14" aria-hidden="true"></span><span>立即同步</span></button>
               </div>
-              <div id="householdOwnerFields" class="flex flex-col gap-3">
-                <div>
-                  <label class="block text-xs font-black text-stone-700 mb-1" for="householdOwnerNickname">馆主昵称</label>
-                  <input id="householdOwnerNickname" type="text" maxlength="128" placeholder="例如：掌勺的老王" autocomplete="nickname" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
-                  <p class="text-[11px] text-stone-400 m-0 mt-1">首次创建必填；换机找回可留空沿用原馆主昵称。</p>
+            </div>
+            <p id="householdSyncMeta" class="text-[11px] text-stone-400 m-0 hidden break-words"></p>
+            <p id="householdUnavailable" class="text-[11px] text-stone-500 font-bold m-0 hidden" role="status">家庭云服务暂不可用</p>
+            <p id="householdActionError" class="text-[11px] text-red-500 font-bold m-0 min-h-4 hidden" aria-live="polite"></p>
+
+            <!-- 未绑定态：外层折叠引导，默认精简收纳 -->
+            <div id="householdUnbound" class="flex flex-col">
+              <button id="householdUnboundToggle" type="button" class="household-fold-toggle" aria-expanded="false" aria-controls="householdUnboundFold">
+                <span class="household-fold-toggle-copy">
+                  <span class="household-fold-toggle-title">开启或加入家庭云空间</span>
+                  <span class="household-fold-toggle-meta">填写 Worker 地址与密钥，或凭邀请码加入</span>
+                </span>
+                <span class="household-fold-chevron" data-dafan-icon="chevron-down" data-dafan-icon-size="16" aria-hidden="true"></span>
+              </button>
+              <div id="householdUnboundFold" class="household-fold" data-collapsed="true" inert aria-hidden="true">
+                <div class="household-fold-inner">
+                  <div id="householdModeGroup" class="flex items-center gap-1.5" role="group" aria-label="家庭云模式切换">
+                    <button id="householdModeOwner" type="button" class="pill-btn active py-1 px-3 text-xs" data-household-mode="owner" aria-pressed="true">我是馆主</button>
+                    <button id="householdModeJoin" type="button" class="pill-btn py-1 px-3 text-xs" data-household-mode="join" aria-pressed="false">凭邀请码加入</button>
+                  </div>
+                  <div id="householdOwnerModeGroup" class="flex items-center gap-1.5" role="group" aria-label="馆主模式选择">
+                    <button id="householdOwnerModeCreate" type="button" class="pill-btn active py-1 px-2.5 text-[11px]" data-owner-mode="create" aria-pressed="true">首次创建</button>
+                    <button id="householdOwnerModeRecover" type="button" class="pill-btn py-1 px-2.5 text-[11px]" data-owner-mode="recover" aria-pressed="false">换机找回</button>
+                  </div>
+                  <form id="householdBindForm" class="flex flex-col gap-3 text-xs" novalidate>
+                    <div>
+                      <label class="block text-xs font-black text-stone-700 mb-1" for="householdOriginInput">Worker 地址</label>
+                      <input id="householdOriginInput" type="url" placeholder="https://your-worker.workers.dev" autocomplete="off" spellcheck="false" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
+                    </div>
+                    <div id="householdBootstrapSecretField">
+                      <label class="block text-xs font-black text-stone-700 mb-1" for="householdBootstrapSecret">Bootstrap Secret</label>
+                      <input id="householdBootstrapSecret" type="password" autocomplete="new-password" placeholder="用于保护家庭云的初始密钥" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
+                    </div>
+                    <div id="householdOwnerFields" class="flex flex-col gap-3">
+                      <div>
+                        <label class="block text-xs font-black text-stone-700 mb-1" for="householdOwnerNickname">馆主昵称</label>
+                        <input id="householdOwnerNickname" type="text" maxlength="128" placeholder="例如：掌勺的老王" autocomplete="nickname" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
+                        <p class="text-[11px] text-stone-400 m-0 mt-1">首次创建必填；换机找回可留空沿用原馆主昵称。</p>
+                      </div>
+                      <div id="householdOwnerCreateFields" class="flex flex-col gap-3">
+                        <p class="text-[11px] text-stone-400 m-0">首次创建将以本机账本为准，上传为家庭云的初始数据。</p>
+                      </div>
+                      <div id="householdOwnerRecoverFields" class="hidden flex flex-col gap-3">
+                        <p class="text-[11px] text-stone-400 m-0">换机找回需要原家庭云的 Worker 地址与 Bootstrap Secret，绑定后云端数据将恢复到本机。</p>
+                      </div>
+                    </div>
+                    <div id="householdJoinFields" class="hidden flex flex-col gap-3">
+                      <div>
+                        <label class="block text-xs font-black text-stone-700 mb-1" for="householdInviteCode">邀请码</label>
+                        <input id="householdInviteCode" type="text" maxlength="2048" placeholder="向馆主索取邀请码" autocomplete="off" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-black tracking-widest text-center focus:outline-none focus:border-[#FF6B57]" />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-black text-stone-700 mb-1" for="householdJoinNickname">加入昵称</label>
+                        <input id="householdJoinNickname" type="text" maxlength="128" placeholder="例如：帮厨的小李" autocomplete="nickname" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
+                      </div>
+                    </div>
+                    <p id="householdBindError" class="text-[11px] text-red-500 font-bold m-0 min-h-4" aria-live="polite"></p>
+                    <button id="householdBindSubmit" type="button" class="neo-btn-primary text-xs py-2.5 w-full">创建家庭并上传本机账本</button>
+                  </form>
                 </div>
-                <div id="householdOwnerCreateFields" class="flex flex-col gap-3">
-                  <p class="text-[11px] text-stone-400 m-0">首次创建将以本机账本为准，上传为家庭云的初始数据。</p>
-                </div>
-                <div id="householdOwnerRecoverFields" class="hidden flex flex-col gap-3">
-                  <p class="text-[11px] text-stone-400 m-0">换机找回需要原家庭云的 Worker 地址与 Bootstrap Secret，绑定后云端数据将恢复到本机。</p>
-                </div>
-              </div>
-              <div id="householdJoinFields" class="hidden flex flex-col gap-3">
-                <div>
-                  <label class="block text-xs font-black text-stone-700 mb-1" for="householdInviteCode">邀请码</label>
-                  <input id="householdInviteCode" type="text" maxlength="2048" placeholder="向馆主索取邀请码" autocomplete="off" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-black tracking-widest text-center focus:outline-none focus:border-[#FF6B57]" />
-                </div>
-                <div>
-                  <label class="block text-xs font-black text-stone-700 mb-1" for="householdJoinNickname">加入昵称</label>
-                  <input id="householdJoinNickname" type="text" maxlength="128" placeholder="例如：帮厨的小李" autocomplete="nickname" class="w-full px-3 py-2.5 rounded-xl border border-[#F0E8DC] bg-white text-sm font-bold focus:outline-none focus:border-[#FF6B57]" />
-                </div>
-              </div>
-              <p id="householdBindError" class="text-[11px] text-red-500 font-bold m-0 min-h-4" aria-live="polite"></p>
-              <button id="householdBindSubmit" type="button" class="neo-btn-primary text-xs py-2.5 w-full">创建家庭并上传本机账本</button>
-            </form>
-          </div>
-
-          <!-- 已绑定态（默认隐藏，由 adapter 按角色展开） -->
-          <div id="householdBound" class="hidden flex flex-col gap-3">
-            <!-- 身份行 -->
-            <div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-stone-600">
-              <span class="text-stone-400">身份：</span>
-              <span id="householdIdentityRole" class="font-black"></span>
-              <span class="text-stone-400">·</span>
-              <span id="householdIdentityNickname" class="font-bold break-all"></span>
-              <span class="text-stone-400">·</span>
-              <span id="householdIdentityOrigin" class="text-[11px] text-stone-400 break-all min-w-0"></span>
-            </div>
-
-            <!-- 馆主面板 -->
-            <div id="householdOwnerPanel" class="hidden flex flex-col gap-2.5 household-role-panel">
-              <div class="flex flex-wrap items-center gap-2">
-                <button id="householdInviteButton" type="button" class="neo-btn-primary text-xs py-2 px-4">🎟️ 生成邀请码</button>
-                <button id="householdInviteCopy" type="button" class="neo-btn-secondary text-xs py-2 px-4 hidden">📋 复制分享</button>
-              </div>
-              <p id="householdInviteShare" class="household-invite-share text-[11px] text-stone-500 m-0 whitespace-pre-wrap break-words"></p>
-              <div class="flex flex-col gap-1.5">
-                <span class="text-xs font-black text-stone-700">家庭成员</span>
-                <ul id="householdMemberList" class="household-member-list m-0 p-0 list-none flex flex-col gap-1.5"></ul>
               </div>
             </div>
 
-            <!-- 普通成员面板 -->
-            <div id="householdMemberPanel" class="hidden flex flex-col gap-2">
-              <button id="householdLeaveButton" type="button" class="household-leave-btn text-xs py-2 px-4 w-full">🚪 退出家庭并清理本机</button>
+            <!-- 已绑定态：身份名片常驻，馆主管理收进折叠抽屉 -->
+            <div id="householdBound" class="hidden flex flex-col gap-3">
+              <div class="household-identity-line">
+                <span class="text-stone-400">身份：</span>
+                <span id="householdIdentityRole" class="font-black text-[var(--color-ink)]"></span>
+                <span id="householdIdentityDotNickname" class="household-identity-dot text-stone-400" aria-hidden="true">·</span>
+                <span id="householdIdentityNickname" class="font-bold text-[var(--color-ink)]"></span>
+                <span id="householdIdentityDotOrigin" class="household-identity-dot text-stone-400" aria-hidden="true">·</span>
+                <span id="householdIdentityOrigin"></span>
+              </div>
+              <div id="householdOwnerPanel" class="hidden flex flex-col household-role-panel">
+                <button id="householdOwnerToggle" type="button" class="household-fold-toggle" aria-expanded="false" aria-controls="householdOwnerFold">
+                  <span class="household-fold-toggle-copy">
+                    <span class="household-fold-toggle-title">邀请家人与成员管理</span>
+                    <span id="householdMemberCountBadge" class="household-fold-toggle-meta hidden"></span>
+                  </span>
+                  <span class="household-fold-chevron" data-dafan-icon="chevron-down" data-dafan-icon-size="16" aria-hidden="true"></span>
+                </button>
+                <div id="householdOwnerFold" class="household-fold" data-collapsed="true" inert aria-hidden="true">
+                  <div class="household-fold-inner">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <button id="householdInviteButton" type="button" class="lip-btn-secondary settings-btn"><span data-dafan-icon="key" data-dafan-icon-size="14" aria-hidden="true"></span><span>生成邀请码</span></button>
+                      <button id="householdInviteCopy" type="button" class="hidden lip-btn-secondary settings-btn"><span data-dafan-icon="copy" data-dafan-icon-size="14" aria-hidden="true"></span><span>复制分享</span></button>
+                    </div>
+                    <p id="householdInviteShare" class="household-invite-share text-[11px] text-stone-500 m-0 whitespace-pre-wrap break-words"></p>
+                    <div class="flex flex-col gap-1.5">
+                      <span class="text-xs font-black text-[var(--color-ink)]">家庭成员</span>
+                      <ul id="householdMemberList" class="household-member-list m-0 p-0 list-none flex flex-col gap-1.5"></ul>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div id="householdMemberPanel" class="hidden flex flex-col gap-2">
+                <button id="householdLeaveButton" type="button" class="household-leave-btn text-xs py-2 px-4 w-full"><span class="inline-flex" data-dafan-icon="unlink" data-dafan-icon-size="14" aria-hidden="true"></span><span class="ml-1.5">退出家庭并清理本机</span></button>
+              </div>
             </div>
           </div>
         </div>
@@ -11594,11 +12070,13 @@
       const narrow = typeof window.innerWidth === 'number' && window.innerWidth <= 640;
       if (!conflict || conflict.classList.contains('hidden') || !(mobileShell || nativeShell || narrow)) {
         capsule.style.removeProperty('top');
+        capsule.classList.remove('is-offset-suppressed');
         return;
       }
       const conflictRect = conflict.getBoundingClientRect();
       if (!conflictRect.height) {
         capsule.style.removeProperty('top');
+        capsule.classList.remove('is-offset-suppressed');
         return;
       }
       // 用 ceil 保证胶囊顶缘严格落在冲突条底缘之下（round 会向下取整导致 0.5px 叠边）
@@ -11608,12 +12086,13 @@
       const dockTop = dock ? dock.getBoundingClientRect().top : window.innerHeight;
       const maxTop = dockTop - capsuleHeight - 8;
       if (desiredTop > maxTop) {
-        // 冲突条过高时不给胶囊留出安全空隙：隐藏胶囊，避免它压住底栏或继续与冲突条叠字
+        // 冲突条过高时不给胶囊留出安全空隙：切换独立抑制类，避免与轮询争抢 .hidden
         capsule.style.removeProperty('top');
-        capsule.classList.add('hidden');
+        capsule.classList.add('is-offset-suppressed');
         return;
       }
       capsule.style.top = `${desiredTop}px`;
+      capsule.classList.remove('is-offset-suppressed');
     }
     window.syncTimerCapsuleOffset = syncTimerCapsuleOffset;
 
@@ -11772,8 +12251,11 @@
     function resolveToastIcon(icon) {
       const raw = typeof icon === 'string' ? icon.trim() : '';
       if (!raw) return 'sparkles';
-      if (window.DafanIcons?.has?.(raw)) return raw;
-      return TOAST_ICON_ALIASES[raw] || 'sparkles';
+      const icons = window.DafanIcons;
+      const candidate = icons?.has?.(raw) ? raw : TOAST_ICON_ALIASES[raw];
+      // 插画 key 也满足 has()，但 svg() 返回空串；必须验证真实渲染结果再采用。
+      if (candidate && icons?.svg?.(candidate, { size: 20 })) return candidate;
+      return 'sparkles';
     }
     let toastHideTimer = null;
     function showToast(text, icon = '✨') {
@@ -14115,22 +14597,26 @@
      * 只有「首屏之后 + 明暗真的变化 + 浏览器支持 + 未开减动效」才播动画；
      * 其余情况（首屏、同态重复点击、不支持 API、reduce、API 抛错）一律同步瞬切，绝不阻塞主题生效。
      *
-     * 竞态保护：每次「目标模式真的变化」的请求都递增 themeRequestSeq。View Transition 的
-     * 回调与 finished 回调都可能被浏览器延后执行；若期间又发起了新的目标模式请求，
-     * 旧回调必须整体作废，否则会把用户最新选择覆盖成过时模式（浅→深→浅 连点时最易复现）。
-     * 同态重复点击不递增序号，避免误判正在播放的转场为过期。
+     * 竞态保护：任何一次主题请求都递增 themeRequestSeq。View Transition 的
+     * 回调与 finished 回调都可能被浏览器延后执行；若期间又发起了新的请求，
+     * 旧回调必须整体作废，否则会把用户最新选择覆盖成过时模式。
+     * 浅→深→浅 快速连点时，第二次点击时 DOM 可能仍是浅色，因此同态重复点击也必须递增序号，
+     * 否则旧回调会把页面重新写成深色。
      */
     let themeRequestSeq = 0;
 
     function transitionThemeMode(nextMode) {
       const mode = nextMode === 'dark' ? 'dark' : 'light';
-      const changed = mode !== activeThemeMode();
-      if (!changed) {
-        // 同态：只补齐状态栏与时序，不打断可能正在播放的转场。
+      // 任何一次主题请求都先递增序号：立即作废所有在途 View Transition 回调。
+      // 关键竞态：浅→深→浅 快速连点时，第二次点击时 DOM 可能仍是浅色，
+      // 若只在“目标模式变化”时递增，旧回调会把页面重新写成深色。
+      const seq = (themeRequestSeq += 1);
+      if (mode === activeThemeMode()) {
+        // 同态：清掉可能残留的掀页类并同步状态栏，绝不启动新转场。
+        document.documentElement.classList.remove('m1-theme-flip');
         applyThemeClass(mode);
         return;
       }
-      const seq = (themeRequestSeq += 1);
       const canAnimate =
         appThemeReady &&
         typeof document.startViewTransition === 'function' &&
@@ -14163,11 +14649,19 @@
       }
     }
 
-    function setAppTheme(theme) {
-      currentAppTheme = theme;
-      localStorage.setItem('mochi_theme', theme);
+    function normalizeAppTheme(rawTheme) {
+      // 白名单归一化：非法值安全回退 light，确保 currentAppTheme / aria-pressed / data-active-theme 永远自洽。
+      return rawTheme === 'dark' || rawTheme === 'system' ? rawTheme : 'light';
+    }
 
-      ['light', 'dark', 'system'].forEach(t => {
+    function setAppTheme(rawTheme) {
+      const theme = normalizeAppTheme(rawTheme);
+      currentAppTheme = theme;
+      try {
+        localStorage.setItem('mochi_theme', theme);
+      } catch (e) {}
+
+      ['light', 'dark', 'system'].forEach((t) => {
         const btn = document.getElementById('btnTheme' + t.charAt(0).toUpperCase() + t.slice(1));
         if (!btn) return;
         const active = t === theme;
@@ -14175,6 +14669,7 @@
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
       });
 
+      document.getElementById('themeSwitchGroup')?.setAttribute('data-active-theme', theme);
       transitionThemeMode(resolveThemeMode(theme));
     }
 
@@ -14192,13 +14687,18 @@
     }
 
     function initAppTheme() {
-      const saved = localStorage.getItem('mochi_theme') || 'light';
+      let saved = 'light';
+      try {
+        saved = localStorage.getItem('mochi_theme') || 'light';
+      } catch (e) {
+        saved = 'light';
+      }
       setAppTheme(saved);
       // 首屏瞬切完成后再放行动画，避免启动即掀页。
       appThemeReady = true;
 
       if (window.matchMedia) {
-        window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => {
+        window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
           if (currentAppTheme === 'system') {
             transitionThemeMode(e.matches ? 'dark' : 'light');
           }

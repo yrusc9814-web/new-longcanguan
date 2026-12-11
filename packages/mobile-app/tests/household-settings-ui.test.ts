@@ -257,6 +257,19 @@ function mountAll(documentStub: MiniDocument): void {
     ['householdRemovedMessage', 'p'],
     ['householdRemovedClose', 'button'],
     ['google2RestoreButton', 'button'],
+    ['google2TabooEdit', 'button'],
+    ['google2BackupButton', 'button'],
+    ['google2PinStatus', 'span'],
+    ['google2PinEnable', 'button'],
+    ['google2PinChange', 'button'],
+    ['google2PinDisable', 'button'],
+    ['householdUnboundToggle', 'button'],
+    ['householdUnboundFold', 'div'],
+    ['householdOwnerToggle', 'button'],
+    ['householdOwnerFold', 'div'],
+    ['householdIdentityDotNickname', 'span'],
+    ['householdIdentityDotOrigin', 'span'],
+    ['householdMemberCountBadge', 'span'],
   ];
   for (const [id, tag] of layout) {
     const node = mount(documentStub, id, tag);
@@ -275,10 +288,29 @@ function mountAll(documentStub: MiniDocument): void {
         'householdConflictBar',
         'householdOwnerRecoverFields',
         'householdJoinFields',
+        'google2PinChange',
+        'google2PinDisable',
+        'householdMemberCountBadge',
       ].includes(id)
     ) {
       node.classList.add('hidden');
     }
+  }
+  // M3 折叠手风琴：夹具初始态必须与 index.html 的 data-collapsed / aria-expanded / inert 一致
+  for (const [foldId, toggleId] of [
+    ['householdUnboundFold', 'householdUnboundToggle'],
+    ['householdOwnerFold', 'householdOwnerToggle'],
+  ]) {
+    const fold = documentStub.byId.get(foldId);
+    if (fold) {
+      fold.dataset.collapsed = 'true';
+      // index.html 的收起态同时带 inert 与 aria-hidden="true"，夹具必须同步，否则焦点隔离断言失真
+      setFoldInert(fold, true);
+      fold.setAttribute('inert', '');
+      fold.setAttribute('aria-hidden', 'true');
+    }
+    const toggle = documentStub.byId.get(toggleId);
+    if (toggle) toggle.setAttribute('aria-expanded', 'false');
   }
 }
 
@@ -410,6 +442,18 @@ function isHidden(harness: Harness, id: string): boolean {
 
 function text(id: string, harness: Harness): string {
   return harness.get(id).textContent;
+}
+
+/**
+ * 极简夹具没有声明 inert（真实 DOM 有），这里用窄类型读写，
+ * 避免为了测试去改 helpers/mini-dom.ts 的公共接口。
+ */
+function foldInert(fold: MiniElement): boolean {
+  return (fold as MiniElement & { inert?: boolean }).inert === true;
+}
+
+function setFoldInert(fold: MiniElement, value: boolean): void {
+  (fold as MiniElement & { inert?: boolean }).inert = value;
 }
 
 describe('家庭云状态机与安全校验', () => {
@@ -1229,10 +1273,437 @@ describe('冲突与被踢提示', () => {
   });
 });
 
+describe('M3（VAN-266 / VAN-267）设置页交互契约', () => {
+  it('同步元数据不重复打印 Worker URL，空昵称隐藏昵称与前置圆点', async () => {
+    const harness = loadAdapter(createMiniDocument());
+    harness.window.DafanHouseholdSync = harness.host;
+    harness.identity.nickname = '';
+    harness.adapter.wireHouseholdSettings();
+    await harness.adapter.refreshHousehold();
+
+    const meta = text('householdSyncMeta', harness);
+    expect(meta).toContain('代际 v1');
+    expect(meta).not.toContain('云端：');
+    expect(meta).not.toContain(ORIGIN);
+    expect(text('householdIdentityOrigin', harness)).toBe(ORIGIN);
+    expect(isHidden(harness, 'householdIdentityNickname')).toBe(true);
+    expect(isHidden(harness, 'householdIdentityDotNickname')).toBe(true);
+    expect(isHidden(harness, 'householdIdentityOrigin')).toBe(false);
+    expect(isHidden(harness, 'householdIdentityDotOrigin')).toBe(false);
+  });
+
+  it('域名缺失时隐藏域名与后置圆点，界面无悬空分隔符', async () => {
+    const harness = loadAdapter(createMiniDocument());
+    harness.window.DafanHouseholdSync = harness.host;
+    harness.status.cloudOrigin = null;
+    harness.adapter.wireHouseholdSettings();
+    await harness.adapter.refreshHousehold();
+
+    expect(text('householdIdentityNickname', harness)).toBe('馆主');
+    expect(isHidden(harness, 'householdIdentityDotNickname')).toBe(false);
+    expect(isHidden(harness, 'householdIdentityOrigin')).toBe(true);
+    expect(isHidden(harness, 'householdIdentityDotOrigin')).toBe(true);
+  });
+
+  it('未绑定态手风琴默认收纳，点击双向切换 data-collapsed 与 aria-expanded', async () => {
+    const harness = loadAdapter(createMiniDocument());
+    harness.window.DafanHouseholdSync = harness.host;
+    harness.status.bound = false;
+    harness.adapter.wireHouseholdSettings();
+    await harness.adapter.refreshHousehold();
+
+    const fold = harness.get('householdUnboundFold');
+    const toggle = harness.get('householdUnboundToggle');
+    expect(fold.dataset.collapsed).toBe('true');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+    toggle.click();
+    expect(fold.dataset.collapsed).toBe('false');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+    toggle.click();
+    expect(fold.dataset.collapsed).toBe('true');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('绑定校验失败自动展开未绑定手风琴，既有 .hidden 契约不变', async () => {
+    const harness = loadAdapter(createMiniDocument());
+    harness.window.DafanHouseholdSync = harness.host;
+    harness.status.bound = false;
+    harness.adapter.wireHouseholdSettings();
+    await harness.adapter.refreshHousehold();
+
+    const fold = harness.get('householdUnboundFold');
+    expect(fold.dataset.collapsed).toBe('true');
+
+    harness.get('householdOriginInput').value = '';
+    await harness.adapter.submitHouseholdBind();
+
+    expect(text('householdBindError', harness)).not.toBe('');
+    expect(fold.dataset.collapsed).toBe('false');
+    expect(harness.get('householdUnboundToggle').getAttribute('aria-expanded')).toBe('true');
+    expect(isHidden(harness, 'householdUnbound')).toBe(false);
+    expect(isHidden(harness, 'householdBound')).toBe(true);
+    expect(harness.host.initOwner).not.toHaveBeenCalled();
+  });
+
+  it('生成邀请码自动展开馆主抽屉，面板 .hidden 契约不变', async () => {
+    const harness = loadAdapter(createMiniDocument());
+    harness.window.DafanHouseholdSync = harness.host;
+    harness.adapter.wireHouseholdSettings();
+    await harness.adapter.refreshHousehold();
+
+    expect(isHidden(harness, 'householdOwnerPanel')).toBe(false);
+    expect(isHidden(harness, 'householdMemberPanel')).toBe(true);
+
+    const fold = harness.get('householdOwnerFold');
+    const toggle = harness.get('householdOwnerToggle');
+    expect(fold.dataset.collapsed).toBe('true');
+
+    toggle.click();
+    expect(fold.dataset.collapsed).toBe('false');
+    toggle.click();
+    expect(fold.dataset.collapsed).toBe('true');
+
+    await harness.adapter.createInvite();
+    expect(fold.dataset.collapsed).toBe('false');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(isHidden(harness, 'householdOwnerPanel')).toBe(false);
+    expect(isHidden(harness, 'householdMemberPanel')).toBe(true);
+    expect(isHidden(harness, 'householdInviteCopy')).toBe(false);
+  });
+
+  it('馆主成员数徽标在成员列表就绪后展示', async () => {
+    const harness = loadAdapter(createMiniDocument());
+    harness.window.DafanHouseholdSync = harness.host;
+    harness.adapter.wireHouseholdSettings();
+    await harness.adapter.refreshHousehold();
+
+    expect(text('householdMemberCountBadge', harness)).toBe('1 位成员');
+    expect(isHidden(harness, 'householdMemberCountBadge')).toBe(false);
+  });
+
+  it('同步中挂上 is-pulsing 波纹类，恢复 ok 后移除', async () => {
+    const harness = loadAdapter(createMiniDocument());
+    harness.window.DafanHouseholdSync = harness.host;
+    harness.status.phase = 'syncing';
+    harness.adapter.wireHouseholdSettings();
+    await harness.adapter.refreshHousehold();
+    expect(harness.get('householdSyncBadge').classList.contains('is-pulsing')).toBe(true);
+
+    harness.status.phase = 'ok';
+    await harness.adapter.refreshHousehold();
+    expect(harness.get('householdSyncBadge').classList.contains('is-pulsing')).toBe(false);
+  });
+
+  it('成员态不暴露馆主抽屉，也不显示恢复按钮', async () => {
+    const harness = loadAdapter(createMiniDocument());
+    harness.window.DafanHouseholdSync = harness.host;
+    harness.status.role = 'MEMBER';
+    harness.identity.role = 'MEMBER';
+    harness.identity.nickname = '小李';
+    harness.adapter.wireHouseholdSettings();
+    await harness.adapter.refreshHousehold();
+
+    expect(isHidden(harness, 'householdOwnerPanel')).toBe(true);
+    expect(isHidden(harness, 'householdMemberPanel')).toBe(false);
+    expect(isHidden(harness, 'google2RestoreButton')).toBe(true);
+    expect(harness.get('householdOwnerFold').dataset.collapsed).toBe('true');
+  });
+});
+
+describe('M3 回归：折叠焦点隔离、口令清理与同步脉冲', () => {
+  it('折叠区收起时同步 inert / aria-hidden，展开后解除焦点隔离', async () => {
+    const harness = loadAdapter(createMiniDocument());
+    harness.window.DafanHouseholdSync = harness.host;
+    harness.status.bound = false;
+    harness.adapter.wireHouseholdSettings();
+    await harness.adapter.refreshHousehold();
+
+    const unboundFold = harness.get('householdUnboundFold');
+    const unboundToggle = harness.get('householdUnboundToggle');
+    // 夹具初始态与真实标记对齐，避免“实现没写 inert 但夹具自带”造成假绿
+    const html = readFileSync(resolve(import.meta.dirname, '..', 'index.html'), 'utf8');
+    for (const foldId of ['householdUnboundFold', 'householdOwnerFold']) {
+      expect(html, `index.html 的 ${foldId} 收起态应同时带 inert 与 aria-hidden="true"`).toMatch(
+        new RegExp(`id="${foldId}"[^>]*\\binert\\b[^>]*aria-hidden="true"`),
+      );
+    }
+    expect(foldInert(unboundFold), '未绑定折叠初始应收起（inert）').toBe(true);
+    expect(unboundFold.getAttribute('aria-hidden'), '未绑定折叠初始应 aria-hidden=true').toBe(
+      'true',
+    );
+    expect(unboundFold.dataset.collapsed).toBe('true');
+    expect(unboundFold.getAttribute('inert'), '收起态应带 inert 属性').toBe('');
+
+    unboundToggle.click();
+    expect(foldInert(unboundFold), '展开后不应再隔离焦点').toBe(false);
+    expect(unboundFold.getAttribute('aria-hidden'), '展开后应 aria-hidden=false').toBe('false');
+    expect(unboundFold.dataset.collapsed).toBe('false');
+    expect(unboundFold.getAttribute('inert'), '展开后应移除 inert 属性').toBeNull();
+    expect(unboundToggle.getAttribute('aria-expanded')).toBe('true');
+
+    unboundToggle.click();
+    expect(foldInert(unboundFold), '再次收起应恢复 inert').toBe(true);
+    expect(unboundFold.getAttribute('aria-hidden'), '再次收起应 aria-hidden=true').toBe('true');
+    expect(unboundFold.dataset.collapsed).toBe('true');
+    expect(unboundToggle.getAttribute('aria-expanded')).toBe('false');
+
+    // 馆主已绑定态：refreshHousehold 不主动收起 owner fold，先展开一次再点回收起
+    const ownerHarness = loadAdapter(createMiniDocument());
+    ownerHarness.window.DafanHouseholdSync = ownerHarness.host;
+    ownerHarness.adapter.wireHouseholdSettings();
+    await ownerHarness.adapter.refreshHousehold();
+
+    const ownerFold = ownerHarness.get('householdOwnerFold');
+    const ownerToggle = ownerHarness.get('householdOwnerToggle');
+    expect(foldInert(ownerFold), '馆主折叠初始应收起（inert）').toBe(true);
+    expect(ownerFold.getAttribute('aria-hidden'), '馆主折叠初始应 aria-hidden=true').toBe('true');
+    expect(ownerFold.dataset.collapsed).toBe('true');
+
+    ownerToggle.click();
+    expect(foldInert(ownerFold), '馆主折叠展开后不应隔离焦点').toBe(false);
+    expect(ownerFold.getAttribute('aria-hidden'), '馆主折叠展开后应 aria-hidden=false').toBe(
+      'false',
+    );
+    expect(ownerFold.dataset.collapsed).toBe('false');
+    expect(ownerToggle.getAttribute('aria-expanded')).toBe('true');
+
+    ownerToggle.click();
+    expect(foldInert(ownerFold), '馆主折叠再次收起应恢复 inert').toBe(true);
+    expect(ownerFold.getAttribute('aria-hidden'), '馆主折叠再次收起应 aria-hidden=true').toBe(
+      'true',
+    );
+    expect(ownerFold.dataset.collapsed).toBe('true');
+    expect(ownerToggle.getAttribute('aria-expanded')).toBe('false');
+
+    // createInvite 会走实现里的 expandOwnerFold()，验证真实业务路径也解除焦点隔离
+    await ownerHarness.adapter.createInvite();
+    expect(foldInert(ownerFold), '生成邀请展开馆主抽屉后不应隔离焦点').toBe(false);
+    expect(ownerFold.getAttribute('aria-hidden'), '生成邀请后应 aria-hidden=false').toBe('false');
+    expect(ownerFold.dataset.collapsed).toBe('false');
+    expect(ownerToggle.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('绑定成功后清空敏感口令但保留 Worker 地址与昵称', async () => {
+    const harness = loadAdapter(createMiniDocument());
+    harness.window.DafanHouseholdSync = harness.host;
+    harness.status.bound = false;
+    harness.adapter.wireHouseholdSettings();
+    await harness.adapter.refreshHousehold();
+
+    // 先展开未绑定抽屉，否则“绑定后收起”的断言会被夹具初始收起态掩盖
+    harness.get('householdUnboundToggle').click();
+    expect(harness.get('householdUnboundFold').dataset.collapsed).toBe('false');
+
+    harness.get('householdOriginInput').value = ORIGIN;
+    harness.get('householdBootstrapSecret').value = 'top-secret';
+    harness.get('householdOwnerNickname').value = '老王';
+    const bound = await harness.adapter.submitHouseholdBind();
+    expect(bound, '馆主创建绑定应成功返回 true').toBe(true);
+    expect(harness.host.initOwner, '应走 initOwner 创建路径').toHaveBeenCalledTimes(1);
+
+    expect(harness.get('householdBootstrapSecret').value, 'Bootstrap Secret 应被清空').toBe('');
+    expect(harness.get('householdInviteCode').value, '邀请码输入应被清空').toBe('');
+    expect(text('householdBindError', harness), '绑定错误文案应清空').toBe('');
+    // 关键兼容铁律：同会话换机找回复用这些已填值，绝不能顺手清掉
+    expect(harness.get('householdOriginInput').value, 'Worker 地址必须保留').toBe(ORIGIN);
+    expect(harness.get('householdOwnerNickname').value, '馆主昵称必须保留').toBe('老王');
+    const unboundFold = harness.get('householdUnboundFold');
+    expect(unboundFold.dataset.collapsed, '绑定成功后未绑定抽屉应自动收起').toBe('true');
+    expect(foldInert(unboundFold), '绑定成功后未绑定抽屉应收起隔离焦点').toBe(true);
+
+    // join 路径：清邀请码，保留加入昵称
+    harness.adapter.setBindMode('join');
+    harness.get('householdInviteCode').value = 'A'.repeat(43);
+    harness.get('householdJoinNickname').value = '小李';
+    const joined = await harness.adapter.submitHouseholdBind();
+    expect(joined, '凭邀请码加入应成功返回 true').toBe(true);
+    expect(harness.host.join, '应走 join 路径').toHaveBeenCalledTimes(1);
+    expect(harness.get('householdInviteCode').value, '邀请码用完即清').toBe('');
+    expect(harness.get('householdJoinNickname').value, '加入昵称必须保留').toBe('小李');
+  });
+
+  it('退家确认后清空馆主旧邀请态并收起馆主抽屉', async () => {
+    const harness = loadAdapter(createMiniDocument());
+    harness.window.DafanHouseholdSync = harness.host;
+    harness.adapter.wireHouseholdSettings();
+    await harness.adapter.refreshHousehold();
+
+    await harness.adapter.createInvite();
+    expect(text('householdInviteShare', harness), '生成邀请后分享文案应非空').not.toBe('');
+    expect(isHidden(harness, 'householdInviteCopy'), '邀请复制按钮应可见').toBe(false);
+    expect(text('householdMemberCountBadge', harness)).toBe('1 位成员');
+    expect(harness.get('householdOwnerFold').dataset.collapsed).toBe('false');
+
+    // 退家前的敏感口令与未绑定抽屉：退家必须一并清空/收起（否则下一次绑定会残留旧口令）
+    harness.get('householdBootstrapSecret').value = 'leave-secret';
+    harness.get('householdInviteCode').value = 'LEAVE-CODE';
+    harness.get('householdBindError').textContent = '旧错误';
+    harness.get('householdUnboundToggle').click();
+    expect(harness.get('householdUnboundFold').dataset.collapsed).toBe('false');
+
+    harness.adapter.leaveHousehold();
+    expect(isHidden(harness, 'modalHouseholdOverwrite'), '应打开退家确认框').toBe(false);
+    harness.get('householdOverwriteConfirm').click();
+    await flush();
+    await flush();
+
+    expect(harness.host.leaveAndWipe, '确认退家应调用 leaveAndWipe').toHaveBeenCalledTimes(1);
+    expect(harness.get('householdBootstrapSecret').value, '退家后 Bootstrap Secret 应清空').toBe(
+      '',
+    );
+    expect(harness.get('householdInviteCode').value, '退家后邀请码输入应清空').toBe('');
+    expect(text('householdBindError', harness), '退家后绑定错误文案应清空').toBe('');
+    expect(
+      harness.get('householdUnboundFold').dataset.collapsed,
+      `退家后未绑定抽屉应收起，实际 ${harness.get('householdUnboundFold').dataset.collapsed}`,
+    ).toBe('true');
+    expect(foldInert(harness.get('householdUnboundFold')), '退家后未绑定抽屉应收起隔离焦点').toBe(
+      true,
+    );
+    expect(text('householdInviteShare', harness), '退家后分享文案应清空').toBe('');
+    expect(isHidden(harness, 'householdInviteCopy'), '退家后复制按钮应隐藏').toBe(true);
+    expect(isHidden(harness, 'householdMemberCountBadge'), '退家后成员徽标应隐藏').toBe(true);
+    expect(text('householdMemberCountBadge', harness), '退家后成员徽标文本应清空').toBe('');
+    expect(
+      harness.get('householdMemberList').children.length,
+      `退家后成员列表应清空，实际 ${harness.get('householdMemberList').children.length} 项`,
+    ).toBe(0);
+    const ownerFold = harness.get('householdOwnerFold');
+    expect(
+      ownerFold.dataset.collapsed,
+      `退家后馆主抽屉应收起，实际 ${ownerFold.dataset.collapsed}`,
+    ).toBe('true');
+    expect(
+      foldInert(ownerFold),
+      `退家后馆主抽屉应收起隔离焦点，实际 inert=${foldInert(ownerFold)}`,
+    ).toBe(true);
+  });
+
+  it('馆主降级为普通成员后清空旧邀请态并收起馆主抽屉', async () => {
+    const harness = loadAdapter(createMiniDocument());
+    harness.window.DafanHouseholdSync = harness.host;
+    harness.adapter.wireHouseholdSettings();
+    await harness.adapter.refreshHousehold();
+
+    await harness.adapter.createInvite();
+    expect(text('householdInviteShare', harness), '生成邀请后分享文案应非空').not.toBe('');
+    expect(harness.get('householdOwnerFold').dataset.collapsed).toBe('false');
+
+    harness.identity.role = 'MEMBER';
+    harness.status.role = 'MEMBER';
+    await harness.adapter.refreshHousehold();
+
+    expect(text('householdInviteShare', harness), '降级后分享文案应清空').toBe('');
+    expect(isHidden(harness, 'householdInviteCopy'), '降级后复制按钮应隐藏').toBe(true);
+    expect(isHidden(harness, 'householdMemberCountBadge'), '降级后成员徽标应隐藏').toBe(true);
+    expect(text('householdMemberCountBadge', harness), '降级后成员徽标文本应清空').toBe('');
+    expect(
+      harness.get('householdMemberList').children.length,
+      `降级后成员列表应清空，实际 ${harness.get('householdMemberList').children.length} 项`,
+    ).toBe(0);
+    const ownerFold = harness.get('householdOwnerFold');
+    expect(
+      ownerFold.dataset.collapsed,
+      `降级后馆主抽屉应收起，实际 ${ownerFold.dataset.collapsed}`,
+    ).toBe('true');
+    expect(
+      foldInert(ownerFold),
+      `降级后馆主抽屉应收起隔离焦点，实际 inert=${foldInert(ownerFold)}`,
+    ).toBe(true);
+    expect(isHidden(harness, 'householdOwnerPanel'), '降级后馆主面板应隐藏').toBe(true);
+    expect(isHidden(harness, 'householdMemberPanel'), '降级后成员面板应可见').toBe(false);
+  });
+
+  it('同步徽标脉冲只跟随真实传输态，离线积压与忙碌态分别验证', async () => {
+    const harness = loadAdapter(createMiniDocument());
+    harness.window.DafanHouseholdSync = harness.host;
+    harness.adapter.wireHouseholdSettings();
+    await harness.adapter.refreshHousehold();
+
+    // 离线积压：tone 仍是 syncing，但并非真实传输中，不应脉冲
+    harness.status.phase = 'ok';
+    harness.status.pendingImageUploads = 2;
+    await harness.adapter.refreshHousehold();
+    const badge = harness.get('householdSyncBadge');
+    expect(
+      badge.classList.contains('household-badge-syncing'),
+      '图片积压时徽标色调应为 syncing',
+    ).toBe(true);
+    expect(badge.classList.contains('is-pulsing'), '图片积压不属于真实传输，不应脉冲').toBe(false);
+
+    harness.status.phase = 'syncing';
+    await harness.adapter.refreshHousehold();
+    expect(badge.classList.contains('is-pulsing'), 'phase=syncing 时应脉冲').toBe(true);
+
+    // 首次上传等待也是真实传输态，应脉冲（且与 phase=ok 的离线积压区分开）
+    harness.status.phase = 'ok';
+    harness.status.pendingInitialUpload = true;
+    await harness.adapter.refreshHousehold();
+    expect(badge.classList.contains('is-pulsing'), 'pendingInitialUpload=true 时应脉冲').toBe(true);
+    harness.status.pendingInitialUpload = false;
+
+    // 手动同步忙碌态：pushNow 挂起期间应脉冲，收尾后移除
+    let resolvePush: () => void = () => undefined;
+    const pendingPush = new Promise<void>((resolve) => {
+      resolvePush = resolve;
+    });
+    harness.host.pushNow.mockImplementation(() => pendingPush);
+    harness.status.phase = 'ok';
+    harness.status.pendingImageUploads = 0;
+    await harness.adapter.refreshHousehold();
+    expect(badge.classList.contains('is-pulsing'), '恢复 ok 后应停止脉冲').toBe(false);
+
+    harness.get('householdSyncNow').click();
+    await flush();
+    expect(harness.host.pushNow, '点击同步应触发 pushNow').toHaveBeenCalledTimes(1);
+    expect(badge.classList.contains('is-pulsing'), '同步忙碌态应脉冲').toBe(true);
+
+    resolvePush();
+    await flush();
+    await flush();
+    expect(badge.classList.contains('is-pulsing'), '同步收尾后应移除脉冲').toBe(false);
+  });
+
+  it('成员数徽标兼容 listMembers 直接返回裸数组', async () => {
+    const harness = loadAdapter(createMiniDocument());
+    harness.window.DafanHouseholdSync = harness.host;
+    const members: Member[] = [
+      {
+        id: 'm-1',
+        nickname: '馆主',
+        role: 'OWNER',
+        status: 'ACTIVE',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        revokedAt: null,
+      },
+      {
+        id: 'm-2',
+        nickname: '小李',
+        role: 'MEMBER',
+        status: 'ACTIVE',
+        createdAt: '2026-01-02T00:00:00.000Z',
+        revokedAt: null,
+      },
+    ];
+    harness.host.listMembers.mockImplementation(async () => members as never);
+    harness.adapter.wireHouseholdSettings();
+    await harness.adapter.refreshHousehold();
+
+    expect(text('householdMemberCountBadge', harness), '裸数组应按长度计数').toBe('2 位成员');
+    expect(isHidden(harness, 'householdMemberCountBadge')).toBe(false);
+    expect(
+      harness.get('householdMemberList').children.length,
+      `裸数组应逐条渲染为成员行，实际 ${harness.get('householdMemberList').children.length} 行`,
+    ).toBe(2);
+  });
+});
+
 describe('静态安全与契约', () => {
   it('index.html 保留既有四行设置，并包含新面板/深色规则', () => {
     const html = readFileSync(resolve(import.meta.dirname, '..', 'index.html'), 'utf8');
-    for (const title of ['外观主题', '食用者忌口偏好', '🔒 本地 PIN 保护', '数据备份与导出']) {
+    for (const title of ['外观主题', '食用者忌口偏好', '本地 PIN 保护', '数据备份与导出']) {
       expect(html).toContain(title);
     }
     for (const id of [
@@ -1255,6 +1726,28 @@ describe('静态安全与契约', () => {
     expect(html).toMatch(/id="householdJoinNickname"[^>]*maxlength="128"/);
     expect(html).toContain('placeholder="https://your-worker.workers.dev"');
     const settingsStart = html.indexOf('id="page-settings"');
+    const settingsEnd = html.indexOf('</section>', settingsStart);
+    const settingsSlice = html.slice(settingsStart, settingsEnd);
+    expect(settingsSlice).toContain('data-dafan-icon="lock"');
+    expect(settingsSlice).not.toMatch(/\p{Extended_Pictographic}/u);
+    expect((settingsSlice.match(/class="lip-card settings-card"/g) ?? []).length).toBe(3);
+    expect(settingsSlice).not.toContain('break-all');
+    expect(settingsSlice).not.toContain('访问本站');
+    expect(settingsSlice).toContain('data-collapsed="true"');
+    for (const id of [
+      'google2BackupButton',
+      'google2TabooEdit',
+      'householdUnboundToggle',
+      'householdUnboundFold',
+      'householdOwnerToggle',
+      'householdOwnerFold',
+      'householdIdentityDotNickname',
+      'householdIdentityDotOrigin',
+      'householdMemberCountBadge',
+      'themeSwitchGroup',
+    ]) {
+      expect(settingsSlice).toContain(`id="${id}"`);
+    }
     const sectionStart = html.lastIndexOf('<section', settingsStart);
     const barIndex = html.indexOf('id="householdConflictBar"');
     expect(barIndex).toBeGreaterThanOrEqual(0);
@@ -1276,6 +1769,7 @@ describe('静态安全与契约', () => {
     }
     expect(JSON.stringify(keys)).not.toContain('memberToken');
     const source = readFileSync(ADAPTER_PATH, 'utf8');
+    expect(source).not.toContain("parts.push('云端：' + status.cloudOrigin)");
     expect(source).not.toMatch(/\.(innerHTML|outerHTML)\s*=/);
     expect(source).not.toContain('insertAdjacentHTML(');
     expect(source).not.toContain('document.write(');

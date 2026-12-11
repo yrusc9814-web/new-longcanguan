@@ -4217,7 +4217,8 @@
     }
   }
   function wireTabooSettings() {
-    const button = settingsRowButton(SETTINGS_ROW_TITLES.taboo);
+    const button =
+      document.getElementById('google2TabooEdit') || settingsRowButton(SETTINGS_ROW_TITLES.taboo);
     if (button && !button.dataset.tabooBound) {
       button.dataset.tabooBound = 'true';
       button.removeAttribute('onclick');
@@ -4283,7 +4284,8 @@
     wireHouseholdSettings();
     await Promise.all([loadSettings().catch(fail), loadActiveDiners().catch(fail)]);
     applyHouseholdDefaultNickname();
-    const backupButton = settingsRowButton(SETTINGS_ROW_TITLES.backup);
+    const backupButton =
+      document.getElementById('google2BackupButton') || settingsRowButton(SETTINGS_ROW_TITLES.backup);
     if (backupButton && !backupButton.dataset.backupBound) {
       backupButton.dataset.backupBound = 'true';
       backupButton.removeAttribute('onclick');
@@ -4385,9 +4387,68 @@
     const node = householdEl(id);
     if (node) node.textContent = value == null ? '' : String(value);
   }
+  function setHouseholdFold(foldId, toggleId, collapsed) {
+    const fold = householdEl(foldId);
+    const toggle = householdEl(toggleId);
+    const next = collapsed ? 'true' : 'false';
+    if (fold) {
+      fold.dataset.collapsed = next;
+      // 收起态必须同时隔离焦点与可访问性树，避免 grid 0fr 内出现“幽灵焦点”。
+      fold.inert = Boolean(collapsed);
+      if (collapsed) fold.setAttribute('inert', '');
+      else fold.removeAttribute?.('inert');
+      fold.setAttribute('aria-hidden', collapsed ? 'true' : 'false');
+    }
+    if (toggle) toggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+  }
+  function isHouseholdFoldCollapsed(foldId) {
+    const fold = householdEl(foldId);
+    return !fold || fold.dataset.collapsed === 'true';
+  }
+  function toggleHouseholdFold(foldId, toggleId) {
+    setHouseholdFold(foldId, toggleId, !isHouseholdFoldCollapsed(foldId));
+  }
+  function expandUnboundFold() {
+    setHouseholdFold('householdUnboundFold', 'householdUnboundToggle', false);
+  }
+  function expandOwnerFold() {
+    setHouseholdFold('householdOwnerFold', 'householdOwnerToggle', false);
+  }
+  function collapseOwnerFold() {
+    setHouseholdFold('householdOwnerFold', 'householdOwnerToggle', true);
+  }
+  function collapseUnboundFold() {
+    setHouseholdFold('householdUnboundFold', 'householdUnboundToggle', true);
+  }
+  /**
+   * 仅清空敏感输入与绑定错误。
+   * 强调：绝不动 #householdOriginInput / #householdOwnerNickname / #householdJoinNickname，
+   * 既有换机找回流程会在同一会话内复用这些已填值。
+   */
+  function clearHouseholdSensitiveInputs() {
+    const secret = householdEl('householdBootstrapSecret');
+    const invite = householdEl('householdInviteCode');
+    if (secret) secret.value = '';
+    if (invite) invite.value = '';
+    setHouseholdText('householdBindError', '');
+  }
+  /** 退家 / 降级为普通成员 / 未绑定时，清掉馆主独占的旧邀请分享态与展开态。 */
+  function resetHouseholdOwnerTransientUi() {
+    householdState.inviteShareText = '';
+    setHouseholdText('householdInviteShare', '');
+    setHouseholdHidden('householdInviteCopy', true);
+    setHouseholdText('householdMemberCountBadge', '');
+    setHouseholdHidden('householdMemberCountBadge', true);
+    householdEl('householdMemberList')?.replaceChildren();
+    collapseOwnerFold();
+  }
   function showHouseholdActionError(message) {
     setHouseholdText('householdActionError', message || '');
     setHouseholdHidden('householdActionError', !message);
+    if (message) {
+      if (!householdEl('householdUnbound')?.classList.contains('hidden')) expandUnboundFold();
+      if (!householdEl('householdOwnerPanel')?.classList.contains('hidden')) expandOwnerFold();
+    }
   }
   function openHouseholdModal(id) {
     householdEl(id)?.classList.remove('hidden');
@@ -4455,6 +4516,11 @@
     HOUSEHOLD_BADGE_TONES.forEach((tone) => badge.classList.remove(tone));
     badge.classList.add(`household-badge-${next.tone}`);
     badge.textContent = next.text;
+    const syncing =
+      householdState.syncNowBusy === true ||
+      householdState.lastStatus?.phase === 'syncing' ||
+      householdState.lastStatus?.pendingInitialUpload === true;
+    badge.classList.toggle('is-pulsing', syncing);
   }
   function formatMemberJoinedAt(value) {
     if (typeof value !== 'string' || !value) return '加入日期未知';
@@ -4605,14 +4671,21 @@
   }
   function renderHouseholdIdentity(me) {
     setHouseholdText('householdIdentityRole', me?.role === 'OWNER' ? '馆主' : '成员');
-    setHouseholdText('householdIdentityNickname', me?.nickname || '');
-    setHouseholdText('householdIdentityOrigin', householdState.lastStatus?.cloudOrigin || '');
+    const nickname = String(me?.nickname || '').trim();
+    const origin = String(householdState.lastStatus?.cloudOrigin || '').trim();
+    setHouseholdText('householdIdentityNickname', nickname);
+    setHouseholdText('householdIdentityOrigin', origin);
+    setHouseholdHidden('householdIdentityNickname', !nickname);
+    setHouseholdHidden('householdIdentityDotNickname', !nickname);
+    setHouseholdHidden('householdIdentityOrigin', !origin);
+    setHouseholdHidden('householdIdentityDotOrigin', !origin);
+    const originNode = householdEl('householdIdentityOrigin');
+    if (originNode) originNode.setAttribute('title', origin);
   }
   function renderSyncMeta(status) {
     const meta = householdEl('householdSyncMeta');
     if (!meta) return;
     const parts = [];
-    if (status?.cloudOrigin) parts.push('云端：' + status.cloudOrigin);
     if (Number(status?.epoch) > 0) parts.push('代际 v' + Number(status.epoch));
     if (status?.latestSafetyBackup) parts.push('已自动留底：' + status.latestSafetyBackup);
     if (status?.lastSyncedAt) {
@@ -4716,6 +4789,7 @@
     try {
       origin = validateWorkerOrigin(fields.origin?.value);
     } catch (error) {
+      expandUnboundFold();
       setHouseholdText(
         'householdBindError',
         error instanceof Error ? error.message : 'Worker 地址不正确',
@@ -4728,17 +4802,20 @@
     let body;
     if (isOwnerMode && isCreate) {
       if (!secret) {
+        expandUnboundFold();
         setHouseholdText('householdBindError', '请填写 Bootstrap Secret');
         return false;
       }
       const nickname = String(fields.ownerNickname?.value || '').trim();
       if (!nickname) {
+        expandUnboundFold();
         setHouseholdText('householdBindError', '请填写馆主昵称');
         return false;
       }
       body = { bootstrapSecret: secret, nickname };
     } else if (isOwnerMode) {
       if (!secret) {
+        expandUnboundFold();
         setHouseholdText('householdBindError', '请填写 Bootstrap Secret');
         return false;
       }
@@ -4748,10 +4825,12 @@
       const inviteCode = String(fields.inviteCode?.value || '').trim();
       const nickname = String(fields.joinNickname?.value || '').trim();
       if (!inviteCode) {
+        expandUnboundFold();
         setHouseholdText('householdBindError', '请填写邀请码');
         return false;
       }
       if (!nickname) {
+        expandUnboundFold();
         setHouseholdText('householdBindError', '请填写加入昵称');
         return false;
       }
@@ -4764,6 +4843,9 @@
       if (isOwnerMode && isCreate) await host.initOwner(body, options);
       else if (isOwnerMode) await host.recoverOwner(body, options);
       else await host.join(body, options);
+      // 绑定成功即回落敏感口令与未绑定抽屉；origin / nickname 保留供同会话复用。
+      clearHouseholdSensitiveInputs();
+      collapseUnboundFold();
       await refreshHousehold();
       return true;
     } catch (error) {
@@ -4776,6 +4858,7 @@
         });
         return false;
       }
+      expandUnboundFold();
       setHouseholdText('householdBindError', describeHouseholdError(error));
       return false;
     } finally {
@@ -4794,6 +4877,7 @@
         householdState.lastStatus?.cloudOrigin,
       );
       if (share) share.textContent = householdState.inviteShareText;
+      if (householdState.inviteShareText) expandOwnerFold();
       setHouseholdHidden('householdInviteCopy', !householdState.inviteShareText);
       if (householdState.inviteShareText) await copyHouseholdInvite();
       return invite;
@@ -4841,6 +4925,9 @@
         const host = householdHost();
         if (!host || typeof host.leaveAndWipe !== 'function') return;
         await host.leaveAndWipe();
+        clearHouseholdSensitiveInputs();
+        collapseUnboundFold();
+        resetHouseholdOwnerTransientUi();
         householdState.lastStatus = null;
         householdState.planConflict = null;
         householdState.ingredientConflict = null;
@@ -5115,6 +5202,7 @@
   async function refreshHousehold() {
     const host = householdHost();
     if (!host) {
+      resetHouseholdOwnerTransientUi();
       setHouseholdHidden('householdUnavailable', false);
       setHouseholdHidden('householdUnbound', true);
       setHouseholdHidden('householdBound', true);
@@ -5130,6 +5218,7 @@
     }
     householdState.lastStatus = status || null;
     if (!status || status.bound !== true) {
+      resetHouseholdOwnerTransientUi();
       setHouseholdHidden('householdBound', true);
       setHouseholdHidden('householdUnbound', false);
       setHouseholdHidden('householdSyncNow', true);
@@ -5154,6 +5243,8 @@
     renderHouseholdIdentity(me || { role: status.role, nickname: '' });
     const role = me?.role || status.role;
     const isOwner = role === 'OWNER';
+    // 馆主降级为普通成员时，旧邀请码 / 展开态 / 成员徽标全部作废。
+    if (!isOwner) resetHouseholdOwnerTransientUi();
     setHouseholdHidden('householdOwnerPanel', !isOwner);
     setHouseholdHidden('householdMemberPanel', isOwner);
     setHouseholdHidden('google2RestoreButton', !isOwner);
@@ -5165,9 +5256,18 @@
       } catch {
         members = null;
       }
-      renderMemberList(container, members?.members || [], 'OWNER', {
+      // listMembers 既可能返回数组，也可能返回 { members: [...] }；统一归一化后再渲染与计数。
+      const memberList = Array.isArray(members)
+        ? members
+        : Array.isArray(members?.members)
+          ? members.members
+          : [];
+      renderMemberList(container, memberList, 'OWNER', {
         onRevoke: handleRevokeMember,
       });
+      const count = memberList.length;
+      setHouseholdText('householdMemberCountBadge', count ? count + ' 位成员' : '');
+      setHouseholdHidden('householdMemberCountBadge', count === 0);
     } else if (container) {
       container.replaceChildren();
     }
@@ -5196,6 +5296,20 @@
       return;
     }
     card.dataset.householdWired = 'true';
+    const unboundToggle = householdEl('householdUnboundToggle');
+    if (unboundToggle && !unboundToggle.dataset.householdFoldBound) {
+      unboundToggle.dataset.householdFoldBound = 'true';
+      unboundToggle.addEventListener('click', () =>
+        toggleHouseholdFold('householdUnboundFold', 'householdUnboundToggle'),
+      );
+    }
+    const ownerToggle = householdEl('householdOwnerToggle');
+    if (ownerToggle && !ownerToggle.dataset.householdFoldBound) {
+      ownerToggle.dataset.householdFoldBound = 'true';
+      ownerToggle.addEventListener('click', () =>
+        toggleHouseholdFold('householdOwnerFold', 'householdOwnerToggle'),
+      );
+    }
     applyHouseholdModeVisibility();
     const bindForm = householdEl('householdBindForm');
     if (bindForm && !bindForm.dataset.householdBound) {
@@ -5235,12 +5349,14 @@
       householdState.syncNowBusy = true;
       button.disabled = true;
       button.setAttribute('aria-busy', 'true');
+      renderSyncBadge();
       void Promise.resolve()
         .then(() => syncHost.pushNow())
         .then(() => refreshHousehold())
         .catch((error) => showHouseholdActionError(describeHouseholdError(error)))
         .finally(() => {
           householdState.syncNowBusy = false;
+          renderSyncBadge();
           button.disabled = false;
           button.removeAttribute('aria-busy');
         });

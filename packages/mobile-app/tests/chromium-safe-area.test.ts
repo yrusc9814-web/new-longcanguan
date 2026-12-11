@@ -603,6 +603,7 @@ interface CapsuleLongCopyResult {
   secondPass: {
     conflictHeight: number;
     capsuleHidden: boolean;
+    capsuleSuppressed: boolean;
     capsuleInlineTop: string;
   };
 }
@@ -1763,6 +1764,8 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         const dock = document.querySelector('.mobile-floating-dock');
         // 先让胶囊可见并等入场动画（320ms）跑完，避免 transform 中间态污染 getBoundingClientRect
         capsule.classList.remove('hidden');
+        // 清掉上一用例可能残留的独立抑制类，保证本用例从“可见且未抑制”起步
+        capsule.classList.remove('is-offset-suppressed');
         await new Promise((r) => setTimeout(r, 420));
         conflict.classList.remove('hidden');
         // 中长文案（3~4 行）：冲突条明显高于单行，但仍给胶囊留下可用位置
@@ -1782,9 +1785,11 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
           capsuleAboveDock: capsuleRect.bottom <= rect(dock).top + 0.5,
           capsuleOverflowX: capsuleRect.left < -0.5 || capsuleRect.right > window.innerWidth + 0.5,
         };
-        // 极端超长文案：冲突条高到没有空位时，胶囊必须隐藏而不是叠字或压住底栏
-        text.textContent =
+        // 极端超长文案：必须真的长到冲突条底缘压过胶囊可用区间（dockTop - 胶囊高 - 8），
+        // 否则胶囊仍能正常避让，抑制分支永远不会被覆盖。
+        const extremeCopy =
           '你与队友对本周末的家庭菜单存在冲突：对方已安排「番茄土豆牛腩煲配手打宽面」，你改选了「清蒸柠檬香草鲈鱼配烤时蔬」，请选择改选其他餐次或直接确认替换，否则周末聚餐将出现两份主菜，且冰箱空间不足以同时存放两份食材，需要尽快确认最终方案。';
+        text.textContent = extremeCopy.repeat(20);
         window.syncTimerCapsuleOffset();
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
         window.syncTimerCapsuleOffset();
@@ -1792,6 +1797,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         const secondPass = {
           conflictHeight: rect(conflict).height,
           capsuleHidden: capsule.classList.contains('hidden'),
+          capsuleSuppressed: capsule.classList.contains('is-offset-suppressed'),
           capsuleInlineTop: capsule.style.top || '',
         };
         capsule.classList.add('hidden');
@@ -1810,10 +1816,750 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(first.overlapsConflict, '长文案下胶囊不得与冲突条叠字').toBe(false);
     expect(first.capsuleAboveDock, '胶囊不得压到悬浮底栏').toBe(true);
     expect(first.capsuleOverflowX, '胶囊不得横向溢出视口').toBe(false);
-    // 极端超长文案：要么仍能排在冲突条下方，要么整体隐藏，绝不允许叠字
-    if (!result.secondPass.capsuleHidden) {
-      expect(result.secondPass.capsuleInlineTop, '未隐藏时胶囊仍必须写入避让 top').not.toBe('');
+    // 极端超长文案：要么仍能排在冲突条下方，要么被隐藏/抑制，绝不允许叠字
+    expect(
+      result.secondPass.capsuleHidden || result.secondPass.capsuleSuppressed,
+      `极端文案下胶囊既未隐藏也未抑制（hidden=${result.secondPass.capsuleHidden}, suppressed=${result.secondPass.capsuleSuppressed}）`,
+    ).toBe(true);
+    expect(result.secondPass.capsuleInlineTop, '被抑制时不得残留内联 top').toBe('');
+  }, 120000);
+  it('M3-AC1 360px 设置页三卡 · 三段主题滑块 · 按钮单行', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+
+    interface SettingsCardGeometry {
+      pageSettings: {
+        clientWidth: number;
+        scrollWidth: number;
+        cardCount: number;
+        cardGap: number;
+        cardTops: number[];
+        cardWidths: number[];
+        scrollHeight: number;
+        emojiText: string;
+      };
+      theme: {
+        groupScrollWidth: number;
+        groupClientWidth: number;
+        segmentTops: number[];
+        labelHeights: number[];
+        lineHeights: number[];
+        thumbWidth: number;
+        thumbTransformBefore: string;
+        thumbLeftBefore: number;
+        activeBefore: string;
+        thumbTransformAfter: string;
+        thumbLeftAfter: number;
+        activeAfter: string;
+        pressedAfter: boolean[];
+        darkThemeAttr: string | null;
+      };
+      buttons: Array<{
+        id: string;
+        scrollWidth: number;
+        clientWidth: number;
+        height: number;
+        lineHeight: number;
+        whiteSpace: string;
+        inlineSingleLine: boolean;
+      }>;
+      pin: {
+        description: string;
+        statusHeight: number;
+        rowScrollWidth: number;
+        rowClientWidth: number;
+        items: Array<{
+          id: string;
+          top: number;
+          scrollWidth: number;
+          clientWidth: number;
+          height: number;
+          lineHeight: number;
+          whiteSpace: string;
+        }>;
+      };
+      errors: string[];
     }
+
+    const result = await chrome!.ws.evaluate<
+      SettingsCardGeometry | { error: string }
+    >(`(async () => {
+        const nextFrame = () =>
+          new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const errors = [];
+        try {
+          window.switchPage('settings');
+          await wait(420);
+          await nextFrame();
+
+          // 同一 Chrome profile 会持久化 mochi_theme：先显式归零到浅色并等滑块弹簧归位，
+          // 再读取「切换前」初态，避免用例间 localStorage 污染导致 activeBefore 漂移。
+          window.setAppTheme('light');
+          await wait(420);
+          await nextFrame();
+
+          const page = document.getElementById('page-settings');
+          const cards = Array.from(page.querySelectorAll('.settings-card'));
+          const cardRects = cards.map((card) => card.getBoundingClientRect());
+          const scroller = document.querySelector('.app-scroller');
+
+          const group = document.getElementById('themeSwitchGroup');
+          const thumb = group.querySelector('.theme-segment-thumb');
+          const segments = Array.from(group.querySelectorAll('.theme-segment'));
+          const thumbRectBefore = thumb.getBoundingClientRect();
+          // 关键：before 状态必须在 setAppTheme('dark') 之前快照，
+          // 否则 return 里读取 dataset/transform 时已被切换成 dark。
+          const thumbTransformBefore = getComputedStyle(thumb).transform;
+          const activeBefore = group.dataset.activeTheme || '';
+          const pressedAfterRead = () => segments.map((s) => s.getAttribute('aria-pressed') === 'true');
+
+          window.setAppTheme('dark');
+          await wait(420);
+          await nextFrame();
+          const thumbRectAfter = thumb.getBoundingClientRect();
+          const thumbTransformAfter = getComputedStyle(thumb).transform;
+          const activeAfter = group.dataset.activeTheme || '';
+          const pressedAfter = pressedAfterRead();
+
+          const buttons = [
+            'google2TabooEdit',
+            'google2PinEnable',
+            'google2BackupButton',
+            'google2RestoreButton',
+          ].map((id) => {
+            const el = document.getElementById(id);
+            const style = getComputedStyle(el);
+            const rect = el.getBoundingClientRect();
+            // 图标盒高 14、文案行盒高 18，居中对齐时子元素 top 天然差 2px；
+            // 折行会把文案整体下移约半个行高，因此比较「垂直中心」并用 3px 容差判定单行。
+            const centers = Array.from(el.children).map((child) => {
+              const childRect = child.getBoundingClientRect();
+              return childRect.top + childRect.height / 2;
+            });
+            return {
+              id,
+              scrollWidth: el.scrollWidth,
+              clientWidth: el.clientWidth,
+              height: rect.height,
+              lineHeight: parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2,
+              whiteSpace: style.whiteSpace,
+              inlineSingleLine:
+                centers.length < 2 || Math.max(...centers) - Math.min(...centers) <= 3,
+            };
+          });
+
+          const pinDescription = document.getElementById('google2PinDescription');
+          const pinStatus = document.getElementById('google2PinStatus');
+          const emoji = ((page.textContent || '').match(/\\p{Extended_Pictographic}/gu) || []).join('');
+
+          // PIN 启用态：状态徽标 + 修改/关闭必须同排齐整、各自单行且整行不横向爆框
+          const pinRow = pinStatus.parentElement;
+          pinStatus.textContent = '已启用';
+          document.getElementById('google2PinEnable').classList.add('hidden');
+          document.getElementById('google2PinChange').classList.remove('hidden');
+          document.getElementById('google2PinDisable').classList.remove('hidden');
+          await nextFrame();
+          const pinItems = ['google2PinStatus', 'google2PinChange', 'google2PinDisable'].map(
+            (id) => {
+              const el = document.getElementById(id);
+              const style = getComputedStyle(el);
+              const rect = el.getBoundingClientRect();
+              return {
+                id,
+                top: rect.top,
+                scrollWidth: el.scrollWidth,
+                clientWidth: el.clientWidth,
+                height: rect.height,
+                lineHeight: parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2,
+                whiteSpace: style.whiteSpace,
+              };
+            },
+          );
+          const pin = {
+            description: pinDescription.textContent.trim(),
+            statusHeight: pinStatus.getBoundingClientRect().height,
+            rowScrollWidth: pinRow.scrollWidth,
+            rowClientWidth: pinRow.clientWidth,
+            items: pinItems,
+          };
+
+          const labelInfo = segments.map((segment) => {
+            const label = segment.querySelector('span:last-child') || segment;
+            const style = getComputedStyle(label);
+            return {
+              height: label.getBoundingClientRect().height,
+              lineHeight: parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2,
+            };
+          });
+
+          return {
+            pageSettings: {
+              clientWidth: page.clientWidth,
+              scrollWidth: page.scrollWidth,
+              cardCount: cards.length,
+              cardGap: cardRects.length > 1 ? cardRects[1].top - cardRects[0].bottom : 0,
+              cardTops: cardRects.map((r) => r.top),
+              cardWidths: cardRects.map((r) => r.width),
+              scrollHeight: scroller ? scroller.scrollHeight : 0,
+              emojiText: emoji,
+            },
+            theme: {
+              groupScrollWidth: group.scrollWidth,
+              groupClientWidth: group.clientWidth,
+              segmentTops: segments.map((s) => s.getBoundingClientRect().top),
+              labelHeights: labelInfo.map((item) => item.height),
+              lineHeights: labelInfo.map((item) => item.lineHeight),
+              thumbWidth: thumbRectBefore.width,
+              thumbTransformBefore,
+              thumbLeftBefore: thumbRectBefore.left,
+              activeBefore,
+              thumbTransformAfter,
+              thumbLeftAfter: thumbRectAfter.left,
+              activeAfter,
+              pressedAfter,
+              darkThemeAttr: document.documentElement.getAttribute('data-theme'),
+            },
+            buttons,
+            pin,
+            errors,
+          };
+        } catch (e) {
+          return { error: String(e) };
+        }
+      })()`);
+    expect('error' in result ? result.error : undefined, 'evaluate 抛错').toBeUndefined();
+    console.info(`[chromium-safe-area] M3-AC1 实际值 ${JSON.stringify(result)}`);
+    if ('error' in result) return;
+    expect(result.errors).toEqual([]);
+
+    expect(result.pageSettings.cardCount).toBe(3);
+    expect(result.pageSettings.scrollWidth).toBeLessThanOrEqual(
+      result.pageSettings.clientWidth + 1,
+    );
+    expect(result.pageSettings.cardGap).toBeGreaterThan(0);
+    for (let i = 1; i < result.pageSettings.cardTops.length; i += 1) {
+      expect(result.pageSettings.cardTops[i]).toBeGreaterThan(
+        result.pageSettings.cardTops[i - 1] + 10,
+      );
+    }
+    const widths = result.pageSettings.cardWidths;
+    expect(Math.max(...widths) - Math.min(...widths)).toBeLessThanOrEqual(1);
+    expect(result.pageSettings.emojiText, `残留 Emoji：${result.pageSettings.emojiText}`).toBe('');
+
+    expect(result.theme.groupScrollWidth).toBeLessThanOrEqual(result.theme.groupClientWidth + 1);
+    const tops = result.theme.segmentTops;
+    expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1);
+    result.theme.labelHeights.forEach((height, index) => {
+      expect(height, `第 ${index} 段文案折行`).toBeLessThanOrEqual(
+        result.theme.lineHeights[index] + 1.5,
+      );
+    });
+    expect(result.theme.thumbWidth).toBeGreaterThan(30);
+    expect(result.theme.activeBefore).toBe('light');
+    expect(result.theme.activeAfter).toBe('dark');
+    expect(result.theme.darkThemeAttr).toBe('dark');
+    expect(result.theme.pressedAfter).toEqual([false, true, false]);
+    const matrix = parseMatrix2d(result.theme.thumbTransformAfter);
+    expect(matrix, `thumb transform 无法解析：${result.theme.thumbTransformAfter}`).not.toBeNull();
+    expect(
+      Math.abs((matrix ? matrix.e : 0) - result.theme.thumbWidth),
+      `thumb 位移=${matrix ? matrix.e : 0} 段宽=${result.theme.thumbWidth}`,
+    ).toBeLessThanOrEqual(2);
+    expect(result.theme.thumbLeftAfter).toBeGreaterThan(result.theme.thumbLeftBefore + 20);
+
+    for (const button of result.buttons) {
+      expect(button.whiteSpace, `${button.id} white-space=${button.whiteSpace}`).toBe('nowrap');
+      expect(
+        button.scrollWidth,
+        `${button.id} scrollWidth=${button.scrollWidth} > clientWidth=${button.clientWidth}`,
+      ).toBeLessThanOrEqual(button.clientWidth + 1);
+      expect(
+        button.height,
+        `${button.id} 高度=${button.height} 行高=${button.lineHeight}`,
+      ).toBeLessThanOrEqual(button.lineHeight * 2.4);
+      expect(button.inlineSingleLine, `${button.id} 图标与文案不在同一行`).toBe(true);
+    }
+
+    expect(result.pin.description).toBe('启用后打开本应用与私密相册需验证本地 PIN');
+    expect(result.pin.description).not.toContain('访问本站');
+    expect(result.pin.statusHeight).toBeGreaterThan(20);
+
+    // 启用态三控件（徽标 / 修改 PIN / 关闭 PIN）必须同排、各自单行、整行不横向溢出
+    expect(result.pin.rowScrollWidth).toBeLessThanOrEqual(result.pin.rowClientWidth + 1);
+    expect(result.pin.items).toHaveLength(3);
+    for (const item of result.pin.items) {
+      expect(item.whiteSpace, `${item.id} white-space=${item.whiteSpace}`).toBe('nowrap');
+      expect(
+        item.scrollWidth,
+        `${item.id} scrollWidth=${item.scrollWidth} > clientWidth=${item.clientWidth}`,
+      ).toBeLessThanOrEqual(item.clientWidth + 1);
+      expect(
+        item.height,
+        `${item.id} 高度=${item.height} 行高=${item.lineHeight}`,
+      ).toBeLessThanOrEqual(item.lineHeight * 2.1);
+      expect(
+        Math.abs(item.top - result.pin.items[0].top),
+        `${item.id} top=${item.top} 与首项 ${result.pin.items[0].top} 不在同一行`,
+      ).toBeLessThanOrEqual(2);
+    }
+
+    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
+  }, 120000);
+
+  it('M3-AC2 360px 家庭云身份名片单次 URL · 零悬空圆点 · 手风琴折叠高度', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+
+    interface HouseholdFoldGeometry {
+      bound: {
+        visible: boolean;
+        nicknameHidden: boolean;
+        dotNicknameHidden: boolean;
+        originHidden: boolean;
+        dotOriginHidden: boolean;
+        originText: string;
+        originScrollWidth: number;
+        originClientWidth: number;
+        originLineHeight: number;
+        originHeight: number;
+        cardScrollWidth: number;
+        cardClientWidth: number;
+        metaText: string;
+        uriHitsInMeta: number;
+        uriHitsInCard: number;
+      };
+      ownerFold: {
+        expandedBefore: string;
+        heightCollapsed: number;
+        heightExpanded: number;
+        collapsedAfterToggle: string;
+        expandedAfterToggle: string;
+      };
+      unboundFold: {
+        heightCollapsed: number;
+        heightExpanded: number;
+        collapsedAfterFirst: string;
+        expandedAfterFirst: string;
+        collapsedAfterSecond: string;
+      };
+      badge: { hasPulseClass: boolean; pulseContent: string };
+      errors: string[];
+    }
+
+    const result = await chrome!.ws.evaluate<
+      HouseholdFoldGeometry | { error: string }
+    >(`(async () => {
+        const nextFrame = () =>
+          new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const uri = 'https://family-kitchen-demo.workers.dev';
+        const status = {
+          phase: 'ok',
+          bound: true,
+          householdId: 'hh-1',
+          memberId: 'm-1',
+          role: 'OWNER',
+          epoch: 3,
+          lastSeq: 1,
+          pendingOperations: 0,
+          lastError: null,
+          lastSyncedAt: '2026-12-11T04:00:00.000Z',
+          latestSafetyBackup: 'dafan-epoch-2-to-3.zip',
+          cloudOrigin: uri,
+          pendingInitialUpload: false,
+          pendingImageUploads: 0,
+          lastErrorCode: null,
+        };
+        const errors = [];
+        window.switchPage('settings');
+        await wait(420);
+
+        const card = document.getElementById('householdSyncCard');
+        window.DafanHouseholdSync = {
+          status: async () => ({ ...status }),
+          getMe: async () => ({ role: 'OWNER', nickname: '' }),
+          listMembers: async () => ({ members: [] }),
+          createInvite: async () => ({ inviteCode: 'ABC123', expiresAt: '2026-12-31T00:00:00.000Z' }),
+          revokeMember: async () => undefined,
+          leaveAndWipe: async () => undefined,
+          pushNow: async () => undefined,
+          consumeRemovedNotice: async () => null,
+          initOwner: async () => ({}),
+          recoverOwner: async () => ({}),
+          join: async () => ({}),
+        };
+        try {
+          window.DafanHouseholdAdapter.wireHouseholdSettings();
+          await window.DafanHouseholdAdapter.refreshHousehold();
+          await wait(420);
+          await nextFrame();
+        } catch (e) {
+          errors.push('refresh: ' + String(e));
+        }
+
+        const isHidden = (id) => {
+          const el = document.getElementById(id);
+          return !el || el.classList.contains('hidden') || getComputedStyle(el).display === 'none';
+        };
+        const metaNode = document.getElementById('householdSyncMeta');
+        const originNode = document.getElementById('householdIdentityOrigin');
+        const originStyle = getComputedStyle(originNode);
+        const boundInfo = {
+          visible: !isHidden('householdBound'),
+          nicknameHidden: isHidden('householdIdentityNickname'),
+          dotNicknameHidden: isHidden('householdIdentityDotNickname'),
+          originHidden: isHidden('householdIdentityOrigin'),
+          dotOriginHidden: isHidden('householdIdentityDotOrigin'),
+          originText: originNode.textContent.trim(),
+          originScrollWidth: originNode.scrollWidth,
+          originClientWidth: originNode.clientWidth,
+          originLineHeight:
+            parseFloat(originStyle.lineHeight) || parseFloat(originStyle.fontSize) * 1.2,
+          originHeight: originNode.getBoundingClientRect().height,
+          cardScrollWidth: card.scrollWidth,
+          cardClientWidth: card.clientWidth,
+          metaText: metaNode.textContent,
+          uriHitsInMeta: metaNode.textContent.split(uri).length - 1,
+          uriHitsInCard: card.textContent.split(uri).length - 1,
+        };
+
+        const ownerFold = document.getElementById('householdOwnerFold');
+        const ownerToggle = document.getElementById('householdOwnerToggle');
+        const collapsedHeight = ownerFold.getBoundingClientRect().height;
+        const expandedBefore = ownerToggle.getAttribute('aria-expanded');
+        ownerToggle.click();
+        await wait(420);
+        await nextFrame();
+        const expandedHeight = ownerFold.getBoundingClientRect().height;
+        ownerToggle.click();
+        await wait(420);
+        const ownerInfo = {
+          expandedBefore,
+          heightCollapsed: collapsedHeight,
+          heightExpanded: expandedHeight,
+          collapsedAfterToggle: ownerFold.dataset.collapsed,
+          expandedAfterToggle: ownerToggle.getAttribute('aria-expanded'),
+        };
+
+        window.DafanHouseholdSync.status = async () => ({ ...status, bound: false, role: null });
+        try {
+          await window.DafanHouseholdAdapter.refreshHousehold();
+        } catch (e) {
+          errors.push('refresh-unbound: ' + String(e));
+        }
+        await wait(420);
+        await nextFrame();
+        const unboundFold = document.getElementById('householdUnboundFold');
+        const unboundToggle = document.getElementById('householdUnboundToggle');
+        const unboundCollapsed = unboundFold.getBoundingClientRect().height;
+        unboundToggle.click();
+        await wait(420);
+        await nextFrame();
+        const unboundExpanded = unboundFold.getBoundingClientRect().height;
+        const collapsedAfterFirst = unboundFold.dataset.collapsed;
+        const expandedAfterFirst = unboundToggle.getAttribute('aria-expanded');
+        unboundToggle.click();
+        await wait(420);
+        const unboundInfo = {
+          heightCollapsed: unboundCollapsed,
+          heightExpanded: unboundExpanded,
+          collapsedAfterFirst,
+          expandedAfterFirst,
+          collapsedAfterSecond: unboundFold.dataset.collapsed,
+        };
+
+        window.DafanHouseholdSync.status = async () => ({ ...status, phase: 'syncing' });
+        try {
+          await window.DafanHouseholdAdapter.refreshHousehold();
+        } catch (e) {
+          errors.push('refresh-syncing: ' + String(e));
+        }
+        await wait(300);
+        const badgeNode = document.getElementById('householdSyncBadge');
+        const badgeInfo = {
+          hasPulseClass: badgeNode.classList.contains('is-pulsing'),
+          pulseContent: getComputedStyle(badgeNode, '::after').content,
+        };
+
+        return {
+          bound: boundInfo,
+          ownerFold: ownerInfo,
+          unboundFold: unboundInfo,
+          badge: badgeInfo,
+          errors,
+        };
+      })()`);
+    expect('error' in result ? result.error : undefined, 'evaluate 抛错').toBeUndefined();
+    console.info(`[chromium-safe-area] M3-AC2 实际值 ${JSON.stringify(result)}`);
+    if ('error' in result) return;
+    expect(result.errors).toEqual([]);
+
+    expect(result.bound.visible).toBe(true);
+    expect(result.bound.metaText).not.toContain('云端：');
+    expect(result.bound.uriHitsInMeta).toBe(0);
+    expect(result.bound.uriHitsInCard).toBe(1);
+    expect(result.bound.originText).toBe('https://family-kitchen-demo.workers.dev');
+    expect(result.bound.nicknameHidden).toBe(true);
+    expect(result.bound.dotNicknameHidden).toBe(true);
+    expect(result.bound.originHidden).toBe(false);
+    expect(result.bound.dotOriginHidden).toBe(false);
+    expect(result.bound.originHeight).toBeLessThanOrEqual(result.bound.originLineHeight * 1.8);
+    expect(result.bound.originScrollWidth).toBeLessThanOrEqual(result.bound.originClientWidth + 1);
+    expect(result.bound.cardScrollWidth).toBeLessThanOrEqual(result.bound.cardClientWidth + 1);
+
+    expect(result.ownerFold.expandedBefore).toBe('false');
+    expect(result.ownerFold.heightCollapsed).toBeLessThanOrEqual(1);
+    expect(result.ownerFold.heightExpanded).toBeGreaterThan(80);
+    expect(result.ownerFold.collapsedAfterToggle).toBe('true');
+    expect(result.ownerFold.expandedAfterToggle).toBe('false');
+    expect(result.unboundFold.heightCollapsed).toBeLessThanOrEqual(1);
+    expect(result.unboundFold.heightExpanded).toBeGreaterThan(120);
+    // 首次点击展开后必须立即是展开态（此前误在第二次点击后才读取，恒真）
+    expect(result.unboundFold.collapsedAfterFirst).toBe('false');
+    expect(result.unboundFold.expandedAfterFirst).toBe('true');
+    expect(result.unboundFold.collapsedAfterSecond).toBe('true');
+
+    expect(result.badge.hasPulseClass).toBe(true);
+    expect(result.badge.pulseContent).not.toBe('none');
+
+    await chrome!.ws.evaluate<void>(`(() => {
+        delete window.DafanHouseholdSync;
+        const card = document.getElementById('householdSyncCard');
+        if (card) card.dataset.householdWired = 'true';
+      })()`);
+    await navigate(baseUrl);
+  }, 120000);
+
+  it('M3-AC3 危险色语义 · 主题连点零竞态 · 折叠焦点隔离', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+
+    interface DangerousColorResult {
+      danger: {
+        okBtnColor: string;
+        okBtnBorderTopColor: string;
+        okBtnBackground: string;
+        okBtnBoxShadow: string;
+        dangerRgb: string;
+        forestRgb: string;
+        surfaceRgb: string;
+      };
+      progress: {
+        redBg: string;
+        emeraldBg: string;
+        redEqualsEmerald: boolean;
+        redEqualsDanger: boolean;
+      };
+      themeRapid: {
+        themeAttrAfter: string | null;
+        activeAfter: string;
+        lightPressed: string;
+        darkPressed: string;
+        systemPressed: string;
+        themeAttrAfterInvalid: string | null;
+        activeAfterInvalid: string;
+        invalidPressed: string;
+        storedAfterInvalid: string | null;
+      };
+      foldFocus: {
+        unboundInert: boolean;
+        unboundAriaHidden: string | null;
+        unboundVisibility: string;
+        ownerInert: boolean;
+        ownerAriaHidden: string | null;
+        ownerVisibility: string;
+        focusMovedIn: boolean;
+        activeTagAfterFocus: string;
+      };
+      errors: string[];
+    }
+
+    const result = await chrome!.ws.evaluate<
+      DangerousColorResult | { error: string }
+    >(`(async () => {
+        const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+        const nextFrame = () =>
+          new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const errors = [];
+        // 归零到浅色并等滑块 / 转场归位
+        window.setAppTheme('light');
+        await wait(420);
+
+        // ---- D1 危险色语义 ----
+        const tokenRgb = (name) => {
+          const probeEl = document.createElement('span');
+          probeEl.style.color = 'var(' + name + ')';
+          document.body.append(probeEl);
+          const value = getComputedStyle(probeEl).color;
+          probeEl.remove();
+          return value;
+        };
+        const dangerRgb = tokenRgb('--color-danger');
+        const forestRgb = tokenRgb('--color-forest');
+        const surfaceRgb = tokenRgb('--color-surface');
+        const okBtn = document.getElementById('mobileConfirmOkBtn');
+        const okStyle = getComputedStyle(okBtn);
+        // 动态插入真实进度条句柄，实测语义桥接（未插入 DOM 时 getComputedStyle 返回空串）
+        const probeBox = document.createElement('div');
+        probeBox.style.position = 'fixed';
+        probeBox.style.left = '-9999px';
+        const redProbe = document.createElement('span');
+        redProbe.className = 'bg-red-500';
+        const emeraldProbe = document.createElement('span');
+        emeraldProbe.className = 'bg-emerald-500';
+        probeBox.append(redProbe, emeraldProbe);
+        document.body.append(probeBox);
+        const redBg = getComputedStyle(redProbe).backgroundColor;
+        const emeraldBg = getComputedStyle(emeraldProbe).backgroundColor;
+        probeBox.remove();
+
+        // ---- D2 主题快速连点 ----
+        // 同一同步帧连点：深 → 浅
+        window.setAppTheme('dark');
+        window.setAppTheme('light');
+        await wait(380);
+        const themeAttrAfter = document.documentElement.getAttribute('data-theme');
+        const group = document.getElementById('themeSwitchGroup');
+        const activeAfter = group.getAttribute('data-active-theme');
+        const lightPressed = document.getElementById('btnThemeLight').getAttribute('aria-pressed');
+        const darkPressed = document.getElementById('btnThemeDark').getAttribute('aria-pressed');
+        const systemPressed = document.getElementById('btnThemeSystem').getAttribute('aria-pressed');
+        window.setAppTheme('invalid-value');
+        await wait(380);
+        const themeAttrAfterInvalid = document.documentElement.getAttribute('data-theme');
+        const activeAfterInvalid = group.getAttribute('data-active-theme');
+        const invalidPressed = document.getElementById('btnThemeLight').getAttribute('aria-pressed');
+        let storedAfterInvalid = null;
+        try {
+          storedAfterInvalid = localStorage.getItem('mochi_theme');
+        } catch (e) {
+          storedAfterInvalid = null;
+        }
+
+        // ---- D3 折叠焦点隔离 ----
+        // 必须先切到设置页，否则祖先 .view-panel 的 display:none 会让“聚焦被拒”变成假阳性
+        window.switchPage('settings');
+        await wait(420);
+        if (!document.getElementById('page-settings').classList.contains('active')) {
+          errors.push('settings page not active');
+        }
+        document.getElementById('householdBound').classList.remove('hidden');
+        document.getElementById('householdUnbound').classList.remove('hidden');
+        document.getElementById('householdOwnerPanel').classList.remove('hidden');
+        await nextFrame();
+        const unboundFold = document.getElementById('householdUnboundFold');
+        const ownerFold = document.getElementById('householdOwnerFold');
+        const secretInput = document.getElementById('householdBootstrapSecret');
+        secretInput.focus();
+        const focusMovedIn = document.activeElement === secretInput;
+        const activeTagAfterFocus = document.activeElement
+          ? document.activeElement.id || document.activeElement.tagName
+          : '';
+        const foldFocus = {
+          unboundInert: unboundFold.inert === true,
+          unboundAriaHidden: unboundFold.getAttribute('aria-hidden'),
+          unboundVisibility: getComputedStyle(unboundFold).visibility,
+          ownerInert: ownerFold.inert === true,
+          ownerAriaHidden: ownerFold.getAttribute('aria-hidden'),
+          ownerVisibility: getComputedStyle(ownerFold).visibility,
+          focusMovedIn,
+          activeTagAfterFocus,
+        };
+
+        return {
+          danger: {
+            okBtnColor: okStyle.color,
+            okBtnBorderTopColor: okStyle.borderTopColor,
+            okBtnBackground: okStyle.backgroundColor,
+            okBtnBoxShadow: okStyle.boxShadow,
+            dangerRgb,
+            forestRgb,
+            surfaceRgb,
+          },
+          progress: {
+            redBg,
+            emeraldBg,
+            redEqualsEmerald: redBg === emeraldBg,
+            redEqualsDanger: redBg === dangerRgb,
+          },
+          themeRapid: {
+            themeAttrAfter,
+            activeAfter,
+            lightPressed,
+            darkPressed,
+            systemPressed,
+            themeAttrAfterInvalid,
+            activeAfterInvalid,
+            invalidPressed,
+            storedAfterInvalid,
+          },
+          foldFocus,
+          errors,
+        };
+      })()`);
+    expect('error' in result ? result.error : undefined, 'evaluate 抛错').toBeUndefined();
+    console.info(`[chromium-safe-area] M3-AC3 实际值 ${JSON.stringify(result)}`);
+    if ('error' in result) return;
+    expect(result.errors).toEqual([]);
+
+    const d = result.danger;
+    expect(d.okBtnColor, `确认键文字色 ${d.okBtnColor} 应等于 danger ${d.dangerRgb}`).toBe(
+      d.dangerRgb,
+    );
+    expect(
+      d.okBtnBorderTopColor,
+      `确认键描边 ${d.okBtnBorderTopColor} 应等于 danger ${d.dangerRgb}`,
+    ).toBe(d.dangerRgb);
+    expect(d.okBtnBackground, `确认键底色不得是森林绿 ${d.forestRgb}`).not.toBe(d.forestRgb);
+    expect(
+      d.okBtnBackground,
+      `确认键底色 ${d.okBtnBackground} 应等于 surface ${d.surfaceRgb}`,
+    ).toBe(d.surfaceRgb);
+    expect(d.okBtnBoxShadow, '确认键应有 2px 危险色实体下唇').toContain('2px');
+    expect(result.progress.redEqualsEmerald, '危险红进度条绝不能与 emerald 同色').toBe(false);
+    expect(
+      result.progress.redEqualsDanger,
+      `危险红进度条 ${result.progress.redBg} 应为 danger ${d.dangerRgb}`,
+    ).toBe(true);
+    expect(
+      result.progress.emeraldBg,
+      `emerald 进度条 ${result.progress.emeraldBg} 应为 forest ${d.forestRgb}`,
+    ).toBe(d.forestRgb);
+
+    expect(
+      result.themeRapid.themeAttrAfter,
+      '浅→深→浅 连点后必须停在浅色（data-theme 为 null）',
+    ).toBeNull();
+    expect(result.themeRapid.activeAfter).toBe('light');
+    expect(result.themeRapid.lightPressed).toBe('true');
+    expect(result.themeRapid.darkPressed).toBe('false');
+    expect(result.themeRapid.systemPressed).toBe('false');
+    expect(result.themeRapid.themeAttrAfterInvalid, '非法值必须归一化为浅色').toBeNull();
+    expect(result.themeRapid.activeAfterInvalid).toBe('light');
+    expect(result.themeRapid.invalidPressed).toBe('true');
+    expect(result.themeRapid.storedAfterInvalid, '非法值不得写进 localStorage').toBe('light');
+
+    expect(result.foldFocus.unboundInert, '收起态 unbound fold 必须 inert').toBe(true);
+    expect(result.foldFocus.unboundAriaHidden).toBe('true');
+    expect(result.foldFocus.unboundVisibility, '收起态 unbound fold 必须 visibility:hidden').toBe(
+      'hidden',
+    );
+    expect(result.foldFocus.ownerInert, '收起态 owner fold 必须 inert').toBe(true);
+    expect(result.foldFocus.ownerAriaHidden).toBe('true');
+    expect(result.foldFocus.ownerVisibility, '收起态 owner fold 必须 visibility:hidden').toBe(
+      'hidden',
+    );
+    expect(result.foldFocus.focusMovedIn, '收起态内的敏感输入不得获得焦点').toBe(false);
+
+    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
+    await navigate(baseUrl);
   }, 120000);
 });
 
