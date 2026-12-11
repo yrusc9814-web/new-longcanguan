@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, type TestContext } from 'vitest';
+import { HOME_EXIT_WINDOW_MS, decideBackAction } from '../src/native/back-button.js';
 
 const distDir = fileURLToPath(new URL('../dist', import.meta.url));
 const distEntry = path.join(distDir, 'index.html');
@@ -2561,6 +2562,1166 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
     await navigate(baseUrl);
   }, 120000);
+
+  // -------------------------------------------------------------------------
+  // M4（VAN-270）：27 弹窗抗挤压 / 动效 #4 幻影流态 / 动效 #17 PIN 动效 / 360px 双态
+  // -------------------------------------------------------------------------
+  interface M4ButtonMetric {
+    sel: string;
+    text: string;
+    scrollWidth: number;
+    clientWidth: number;
+    whiteSpace: string;
+  }
+
+  /** 在页面内测量某个已打开弹窗内所有可见按钮的单行/溢框情况。 */
+  const M4_PROBE_MODAL = `(modalId) => {
+    const modal = document.getElementById(modalId);
+    if (!modal || modal.classList.contains('hidden')) return null;
+    const dialog = modal.querySelector('.modal-dialog');
+    if (!dialog) return null;
+    const visible = (el) => {
+      const style = getComputedStyle(el);
+      if (style.display === 'none' || style.visibility === 'hidden') return false;
+      const rect = el.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    };
+    const dialogRect = dialog.getBoundingClientRect();
+    return {
+      dialogLeft: dialogRect.left,
+      dialogRight: dialogRect.right,
+      dialogWidth: dialogRect.width,
+      viewportWidth: window.innerWidth,
+      buttons: Array.from(dialog.querySelectorAll('button'))
+        .filter(visible)
+        .map((btn) => ({
+          sel: btn.id ? '#' + btn.id : String(btn.className || btn.tagName),
+          text: (btn.textContent || '').trim().slice(0, 24),
+          scrollWidth: btn.scrollWidth,
+          clientWidth: btn.clientWidth,
+          whiteSpace: getComputedStyle(btn).whiteSpace,
+        })),
+      iconButtons: Array.from(dialog.querySelectorAll('.m4-sheet-head .lip-icon-btn')).map(
+        (btn) => {
+          const rect = btn.getBoundingClientRect();
+          return { w: rect.width, h: rect.height, hasSvg: Boolean(btn.querySelector('svg')) };
+        },
+      ),
+    };
+  }`;
+
+  /**
+   * headless Chrome 无 Capacitor SQLite：本地 API 的详情读回会失败，导致 adapter 的
+   * `getByIdRemote` 抛错并阻断开窗。这里把三个详情服务的远端读取收敛到已写入的缓存对象上，
+   * 只替换「数据来源」，adapter 的 await → pending morph → originalOpen 全链路保持真实执行。
+   */
+  const installM4RemoteStubs = () =>
+    chrome!.ws.evaluate<void>(`(() => {
+        const svc = window.BentoService;
+        if (!svc) return;
+        const localOnly = (name) => {
+          const service = svc[name];
+          if (!service || typeof service.getById !== 'function') return;
+          service.getByIdRemote = async (id) => service.getById(id) ?? { id, version: 1 };
+        };
+        localOnly('recipes');
+        localOnly('stores');
+        localOnly('pantry');
+      })()`);
+
+  /**
+   * 把真实的 decideBackAction 注入页面（替换模块级常量为其字面量，保持函数自包含）。
+   * 这样用例可以完全按「getState → decideBackAction → perform」的真实闭环在同一同步帧连按。
+   */
+  const decideBackSource = decideBackAction
+    .toString()
+    .replace(/HOME_EXIT_WINDOW_MS/g, String(HOME_EXIT_WINDOW_MS));
+
+  const installBackDecisionProbe = () =>
+    chrome!.ws.evaluate<void>(`(() => {
+        window.__m4DecideBack = ${decideBackSource};
+      })()`);
+
+  /** 统一断言：按钮单行 + 不横向溢出 + 弹窗不越出视口。 */
+  const assertM4ButtonsFit = (
+    label: string,
+    snapshot: {
+      dialogLeft: number;
+      dialogRight: number;
+      viewportWidth: number;
+      buttons: M4ButtonMetric[];
+    },
+  ) => {
+    expect(
+      snapshot.dialogLeft,
+      `${label} 弹窗左边距 ${snapshot.dialogLeft} 不得 < 0`,
+    ).toBeGreaterThanOrEqual(-0.5);
+    expect(
+      snapshot.dialogRight,
+      `${label} 弹窗右边距 ${snapshot.dialogRight} 不得超出视口 ${snapshot.viewportWidth}`,
+    ).toBeLessThanOrEqual(snapshot.viewportWidth + 0.5);
+    for (const btn of snapshot.buttons) {
+      expect(btn.whiteSpace, `${label} 按钮 ${btn.sel} 必须 nowrap（零竖排立碑字）`).toBe('nowrap');
+      expect(
+        btn.scrollWidth,
+        `${label} 按钮「${btn.text}」(${btn.sel}) 横向溢出：scrollWidth=${btn.scrollWidth} > clientWidth=${btn.clientWidth}`,
+      ).toBeLessThanOrEqual(btn.clientWidth + 1);
+    }
+  };
+
+  it('M4-AC1 360px 明暗双态弹窗防断字 · 顶栏图标键 SVG 化 · 确认框 SVG 化', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
+    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 460))`);
+
+    // 4 大详情 + 3 大高频挤压弹窗：统一通过真实装配入口打开（夹具写入真实服务缓存）
+    const detailCases = [
+      {
+        label: 'recipeDetail',
+        modalId: 'modalRecipeDetail',
+        open: `(() => {
+            const seed = {
+              id: 'm4-recipe-1',
+              name: '家常番茄牛腩煲（长标题防断字验证）',
+              category: '特色正餐',
+              icon: '🥘',
+              cookTimeMinutes: 45,
+              difficulty: '中等',
+              calories: 520,
+              favorite: false,
+              ingredients: [
+                { name: '牛腩', amount: '500g', ingredientId: null },
+                { name: '番茄', amount: '3 个', ingredientId: null }
+              ],
+              steps: [
+                { title: '焯水去腥', desc: '冷水下锅，撇去浮沫后捞出备用。', timerMinutes: 5 },
+                { title: '慢炖收汁', desc: '小火慢炖，出锅前收汁。', timerMinutes: 30 }
+              ],
+              version: 1
+            };
+            const list = window.BentoService.recipes.getAll();
+            const idx = list.findIndex((r) => r.id === seed.id);
+            if (idx >= 0) list[idx] = seed; else list.unshift(seed);
+            return window.BentoModal.open('recipeDetail', seed.id);
+          })()`,
+      },
+      {
+        label: 'storeDetail',
+        modalId: 'modalStoreDetail',
+        open: `(() => {
+            const seed = {
+              id: 'm4-store-1',
+              name: '巷口老灶炖汤铺（长店铺名）',
+              category: '滋补靓汤',
+              icon: '🍲',
+              price: 38,
+              rating: 4.8,
+              phone: '021-12345678',
+              hours: '11:00-21:00',
+              address: '长宁区某某路 123 号 1 层（近地铁站）',
+              dishes: '菌菇老鸭汤、山药排骨汤',
+              notes: '汤底每日现熬，售完即止。',
+              supportsDineIn: true,
+              supportsTakeout: true,
+              favorite: false,
+              menuItems: [
+                { name: '菌菇老鸭汤（大份）', price: 45, icon: '🍲', desc: '砂锅慢炖四小时', isSignature: true },
+                { name: '山药排骨汤', price: 38, icon: '🍲', desc: null, isSignature: false }
+              ],
+              history: [],
+              version: 1
+            };
+            const list = window.BentoService.stores.getAll();
+            const idx = list.findIndex((s) => s.id === seed.id);
+            if (idx >= 0) list[idx] = seed; else list.unshift(seed);
+            return window.BentoModal.open('storeDetail', seed.id);
+          })()`,
+      },
+      {
+        label: 'ingredientDetail',
+        modalId: 'modalIngredientDetail',
+        open: `(() => {
+            const seed = {
+              id: 'm4-pantry-1',
+              name: '内蒙古草原牛腩（真空包装）',
+              category: '肉禽',
+              icon: '🥩',
+              unit: 'g',
+              unitKey: 'GRAM',
+              stock: 1200,
+              version: 3,
+              expireDaysLeft: 4,
+              storageLocation: '冷冻层',
+              purchaseDate: '2026-12-01',
+              expireDate: '2026-12-15'
+            };
+            const list = window.BentoService.pantry.getAll();
+            const idx = list.findIndex((p) => p.id === seed.id);
+            if (idx >= 0) list[idx] = seed; else list.unshift(seed);
+            return window.BentoModal.open('ingredientDetail', seed.id);
+          })()`,
+      },
+      {
+        label: 'dailyDiary',
+        modalId: 'modalDailyDiary',
+        open: `(() => {
+            const now = new Date();
+            return window.BentoModal.open('dailyDiary', {
+              year: now.getFullYear(),
+              month: now.getMonth() + 1,
+              day: now.getDate()
+            });
+          })()`,
+      },
+      {
+        label: 'shoppingCheckinPrompt',
+        modalId: 'modalShoppingCheckinPrompt',
+        open: `(() => window.openShoppingCheckinPrompt({
+            items: [
+              { id: 'm4-shop-1', name: '有机番茄（带枝）', amount: '500g' },
+              { id: 'm4-shop-2', name: '散养土鸡蛋', amount: '10 个' }
+            ],
+            hasStructuredItems: false
+          }))()`,
+      },
+      {
+        label: 'expiredPlanAlert',
+        modalId: 'modalExpiredPlanAlert',
+        open: `(() => {
+            const now = new Date();
+            const pad = (n) => String(n).padStart(2, '0');
+            const today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+            const plan = {
+              id: 'm4-plan-1',
+              date: today,
+              time: '00:00',
+              slot: '午餐',
+              title: '番茄牛腩煲 · 午餐',
+              subtext: '自烹',
+              icon: '🥘',
+              type: 'cook',
+              targetType: 'recipe',
+              channel: 'cook',
+              targetId: 'm4-recipe-1',
+              isCompleted: false,
+              linkedRecordId: null
+            };
+            const list = window.BentoService.plans.data;
+            const idx = list.findIndex((p) => p.id === plan.id);
+            if (idx >= 0) list[idx] = plan; else list.push(plan);
+            window.PlanReminderScheduler.activeReminderOccurrences.add(
+              plan.id + '|' + window.getScheduledTimestamp(plan)
+            );
+            return window.BentoModal.open('expiredPlanAlert');
+          })()`,
+      },
+      {
+        label: 'pantryRecommend',
+        modalId: 'modalPantryRecommend',
+        open: `window.BentoModal.open('pantryRecommend')`,
+      },
+    ];
+
+    for (const theme of ['light', 'dark'] as const) {
+      await chrome!.ws.evaluate<void>(`window.setAppTheme('${theme}')`);
+      await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 460))`);
+
+      for (const testCase of detailCases) {
+        const snapshot = await chrome!.ws.evaluate<{
+          dialogLeft: number;
+          dialogRight: number;
+          viewportWidth: number;
+          buttons: M4ButtonMetric[];
+          iconButtons: Array<{ w: number; h: number; hasSvg: boolean }>;
+        } | null>(`(async () => {
+            ${testCase.open};
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            // 展开动画（240ms/220ms modalPop）进行中 getBoundingClientRect 会带上 scale，
+            // 必须等动画彻底结束再量，否则图标键会被误判成 <36px。
+            await new Promise((r) => setTimeout(r, 320));
+            const probe = (${M4_PROBE_MODAL})('${testCase.modalId}');
+            if (!probe) return null;
+            return probe;
+          })()`);
+
+        const label = `${theme}/${testCase.label}`;
+        expect(snapshot, `${label} 弹窗未成功打开`).not.toBeNull();
+        assertM4ButtonsFit(label, snapshot!);
+        for (const iconBtn of snapshot!.iconButtons) {
+          expect(iconBtn.w, `${label} 顶栏图标键宽 ${iconBtn.w} 应 ≥36`).toBeGreaterThanOrEqual(36);
+          expect(iconBtn.h, `${label} 顶栏图标键高 ${iconBtn.h} 应 ≥36`).toBeGreaterThanOrEqual(36);
+          expect(iconBtn.hasSvg, `${label} 顶栏图标键必须内含 <svg>`).toBe(true);
+        }
+        if (
+          ['recipeDetail', 'storeDetail', 'ingredientDetail', 'dailyDiary'].includes(testCase.label)
+        ) {
+          // 只对「控件」断言零裸 Emoji：详情正文里的记录/食材图标属于业务数据（M5 范围），
+          // 不属于本轮 SVG 化的控件范围。
+          const buttonEmoji = await chrome!.ws.evaluate<string>(`(() => {
+              const modal = document.getElementById('${testCase.modalId}');
+              if (!modal) return '';
+              const buttons = Array.from(modal.querySelectorAll('button'));
+              return buttons
+                .map((btn) => (btn.textContent || '').match(/\\p{Extended_Pictographic}/gu) || [])
+                .reduce((all, list) => all.concat(list), [])
+                .join('');
+            })()`);
+          expect(buttonEmoji, `${label} 按钮内不得出现裸 Emoji：${buttonEmoji}`).toBe('');
+        }
+        await chrome!.ws.evaluate<void>(`window.BentoModal.close(true)`);
+        await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 260))`);
+      }
+
+      // 表单动态行：recipeForm 步骤行 / storeForm 菜品行（双层网格 + 删除键 36px）
+      for (const formCase of [
+        {
+          label: 'recipeForm',
+          modalId: 'modalRecipeForm',
+          open: `window.BentoModal.open('recipeForm')`,
+          rowSelector: '#formRecipeStepList > *',
+          delSelector: '#modalRecipeForm .m4-row-del',
+          rowScope: '.m4-form-card, .recipe-step-row, .recipe-ing-row',
+        },
+        {
+          label: 'storeForm',
+          modalId: 'modalStoreForm',
+          open: `window.BentoModal.open('storeForm')`,
+          rowSelector: '#formStoreMenuList .store-dish-row',
+          delSelector: '#formStoreMenuList .store-dish-row .m4-row-del',
+          rowScope: '.store-dish-row',
+        },
+      ]) {
+        const formSnapshot = await chrome!.ws.evaluate<{
+          dialogLeft: number;
+          dialogRight: number;
+          viewportWidth: number;
+          buttons: M4ButtonMetric[];
+          rowCount: number;
+          deleteBoxes: Array<{ w: number; h: number }>;
+          delRightGap: number;
+        } | null>(`(async () => {
+            ${formCase.open};
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            await new Promise((r) => setTimeout(r, 320));
+            const probe = (${M4_PROBE_MODAL})('${formCase.modalId}');
+            if (!probe) return null;
+            const rows = document.querySelectorAll('${formCase.rowSelector}');
+            const dels = Array.from(document.querySelectorAll('${formCase.delSelector}'));
+            const deleteBoxes = dels.map((btn) => {
+              const r = btn.getBoundingClientRect();
+              return { w: r.width, h: r.height };
+            });
+            const firstDel = dels[0] || null;
+            const firstRow = firstDel ? firstDel.closest('${formCase.rowScope}') : null;
+            const delRect = firstDel ? firstDel.getBoundingClientRect() : null;
+            const rowRect = firstRow ? firstRow.getBoundingClientRect() : null;
+            return {
+              ...probe,
+              rowCount: rows.length,
+              deleteBoxes,
+              delRightGap: delRect && rowRect ? rowRect.right - delRect.right : -1,
+            };
+          })()`);
+
+        const label = `${theme}/${formCase.label}`;
+        expect(formSnapshot, `${label} 表单未成功打开`).not.toBeNull();
+        assertM4ButtonsFit(label, formSnapshot!);
+        expect(formSnapshot!.rowCount, `${label} 应装配出动态行`).toBeGreaterThan(0);
+        expect(formSnapshot!.deleteBoxes.length, `${label} 应有删除键`).toBeGreaterThan(0);
+        for (const box of formSnapshot!.deleteBoxes) {
+          expect(box.w, `${label} 删除键宽 ${box.w} 应 ≥36`).toBeGreaterThanOrEqual(36);
+          expect(box.h, `${label} 删除键高 ${box.h} 应 ≥36`).toBeGreaterThanOrEqual(36);
+        }
+        if (formCase.label === 'storeForm') {
+          expect(
+            formSnapshot!.delRightGap,
+            `${label} 菜品行删除键必须右对齐：右间距 ${formSnapshot!.delRightGap}px 应 ≤12px`,
+          ).toBeLessThanOrEqual(12);
+          expect(
+            formSnapshot!.delRightGap,
+            `${label} 菜品行删除键右间距不得为负（${formSnapshot!.delRightGap}px）`,
+          ).toBeGreaterThanOrEqual(-1);
+        }
+        await chrome!.ws.evaluate<void>(`window.BentoModal.close(true)`);
+        await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 260))`);
+      }
+
+      // 确认框：Emoji 入参 → SVG，零裸 Emoji，双键单行，框体不越界
+      const confirmSnapshot = await chrome!.ws.evaluate<{
+        hasSvg: boolean;
+        iconEmoji: string;
+        titleEmoji: string;
+        okWhiteSpace: string;
+        okOverflow: boolean;
+        cancelOverflow: boolean;
+        boxWithinViewport: boolean;
+      }>(`(async () => {
+          const pending = window.openMobileConfirmOverlay({
+            title: '确认删除这道菜谱',
+            message: '删除后无法从本机恢复，确认继续吗？',
+            icon: '🗑️',
+            okText: '确认删除',
+            cancelText: '取消',
+            onConfirm: async () => {}
+          });
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const iconEl = document.getElementById('mobileConfirmIcon');
+          const okBtn = document.getElementById('mobileConfirmOkBtn');
+          const cancelBtn = document.getElementById('mobileConfirmCancelBtn');
+          const box = document.getElementById('mobileConfirmModalBox').getBoundingClientRect();
+          const result = {
+            hasSvg: Boolean(iconEl && iconEl.querySelector('svg')),
+            iconEmoji: ((iconEl ? iconEl.textContent : '') || '').match(/\\p{Extended_Pictographic}/gu) ? 'emoji' : '',
+            titleEmoji: ((document.getElementById('mobileConfirmTitle').textContent || '').match(/\\p{Extended_Pictographic}/gu) || []).join(''),
+            okWhiteSpace: getComputedStyle(okBtn).whiteSpace,
+            okOverflow: okBtn.scrollWidth > okBtn.clientWidth + 1,
+            cancelOverflow: cancelBtn.scrollWidth > cancelBtn.clientWidth + 1,
+            boxWithinViewport: box.left >= -0.5 && box.right <= window.innerWidth + 0.5,
+          };
+          cancelBtn.click();
+          await pending.catch(() => undefined);
+          await new Promise((r) => setTimeout(r, 80));
+          return result;
+        })()`);
+
+      expect(confirmSnapshot.hasSvg, `${theme} 确认框图标必须渲染 <svg>`).toBe(true);
+      expect(confirmSnapshot.iconEmoji, `${theme} 确认框图标不得残留裸 Emoji`).toBe('');
+      expect(confirmSnapshot.titleEmoji, `${theme} 确认框标题不得含 Emoji`).toBe('');
+      expect(confirmSnapshot.okWhiteSpace, `${theme} 确认键必须 nowrap`).toBe('nowrap');
+      expect(confirmSnapshot.okOverflow, `${theme} 确认键不得横向溢出`).toBe(false);
+      expect(confirmSnapshot.cancelOverflow, `${theme} 取消键不得横向溢出`).toBe(false);
+      expect(confirmSnapshot.boxWithinViewport, `${theme} 确认框不得越出视口`).toBe(true);
+    }
+
+    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
+    await navigate(baseUrl);
+  }, 240000);
+
+  /** M4-AC2 / M4-AC3 复用的夹具：菜谱 + 两种食材 + 内存消耗（不发真实请求）。 */
+  const M4_SEED_TIMER_AND_PANTRY = `(() => {
+    const recipe = {
+      id: 'm4-timer-recipe',
+      name: '计时验证菜谱',
+      category: '暖胃炖菜',
+      icon: '🥘',
+      cookTimeMinutes: 20,
+      difficulty: '简单',
+      calories: 300,
+      favorite: false,
+      ingredients: [],
+      steps: [
+        { title: '小火慢炖', desc: '保持小火。', timerMinutes: 3 },
+        { title: '大火收汁', desc: '收至浓稠。', timerMinutes: 2 }
+      ],
+      version: 1
+    };
+    const recipeList = window.BentoService.recipes.getAll();
+    const rIdx = recipeList.findIndex((r) => r.id === recipe.id);
+    if (rIdx >= 0) recipeList[rIdx] = recipe; else recipeList.unshift(recipe);
+
+    const seeded = [
+      { id: 'm4-p-1', name: '番茄', category: '蔬菜', icon: '🍅', unit: 'g', unitKey: 'GRAM', stock: 900, version: 2, expireDaysLeft: 6, storageLocation: '冷藏层', purchaseDate: '', expireDate: '' },
+      { id: 'm4-p-2', name: '土豆', category: '蔬菜', icon: '🥔', unit: 'g', unitKey: 'GRAM', stock: 400, version: 2, expireDaysLeft: 3, storageLocation: '阴凉处', purchaseDate: '', expireDate: '' }
+    ];
+    const pantry = window.BentoService.pantry.getAll();
+    seeded.forEach((item) => {
+      const idx = pantry.findIndex((p) => p.id === item.id);
+      if (idx >= 0) pantry[idx] = item; else pantry.unshift(item);
+    });
+    window.BentoService.pantry.consume = async (payload, amount) => {
+      const id = typeof payload === 'object' ? payload?.id : payload;
+      const item = window.BentoService.pantry.getById(id);
+      if (!item) return null;
+      if (amount === 'all') item.stock = 0;
+      else if (typeof amount === 'object' && amount)
+        item.stock = Math.max(0, item.stock - Number(amount.quantity || 0));
+      window.BentoBus.emit('pantry:changed');
+      return item;
+    };
+    return { recipeId: recipe.id, pantryId: seeded[0].id, otherId: seeded[1].id };
+  })()`;
+
+  interface M4TimerAndPantryResult {
+    fillAfterStart: string;
+    fillAfterReopen: string;
+    buttonTextAfterReopen: string;
+    liquidTransition: string;
+    tickTransition: string;
+    pausedButtonText: string;
+    doneLabel: string;
+    alarmErrors: string[];
+    levelAfterAlarmClose: string;
+    barWrapHidden: string;
+    consumeScrollWidth: number;
+    consumeClientWidth: number;
+    consumeTops: number[];
+    consumeLabels: string[];
+    phantomAfterRefresh: number;
+    stackDepthAfterRefresh: number;
+    popAfterSameItem: boolean;
+    popAfterOtherItem: boolean;
+    detailVisibleAfterOther: boolean;
+    stockBefore: string;
+    stockAfter: string;
+    errors: string[];
+  }
+
+  it('M4-AC2 步骤计时重开恢复 · 关闹铃零报错 · 食材原地刷新无幻影且跨食材不误跳字', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
+    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 460))`);
+
+    const result = await chrome!.ws.evaluate<M4TimerAndPantryResult>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const nextFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const errors = [];
+        const seed = ${M4_SEED_TIMER_AND_PANTRY};
+
+        // ---- 1. 步骤计时：启动 → 关闭详情 → 从胶囊重开 ----
+        window.BentoModal.open('recipeDetail', seed.recipeId);
+        await nextFrame();
+        document.getElementById('stepTimerBtn-0').click();
+        await wait(1100);
+        const cardBefore = document.querySelector('#recipeDetailStepsList .step-liquid-card');
+        const fillAfterStart = getComputedStyle(cardBefore.querySelector('.step-liquid-fill')).transform;
+        const liquidTransition = getComputedStyle(cardBefore.querySelector('.step-liquid-fill')).transitionProperty;
+        const tickTransition = getComputedStyle(cardBefore.querySelector('.step-liquid-tick')).transitionProperty;
+
+        window.BentoModal.close(true);
+        await wait(300);
+        window.restoreActiveCookingModal();
+        await wait(320);
+        await nextFrame();
+        const detail = document.getElementById('modalRecipeDetail');
+        if (!detail || detail.classList.contains('hidden')) errors.push('reopen: 详情未重新打开');
+        const cardAfter = document.querySelector('#recipeDetailStepsList .step-liquid-card');
+        const fillAfterReopen = cardAfter
+          ? getComputedStyle(cardAfter.querySelector('.step-liquid-fill')).transform
+          : 'missing';
+        const buttonTextAfterReopen = (document.getElementById('stepTimerBtn-0')?.textContent || '').trim();
+
+        document.getElementById('stepTimerBtn-0')?.click();
+        await nextFrame();
+        const pausedButtonText = (document.getElementById('stepTimerBtn-0')?.textContent || '').trim();
+
+        const stepKey = seed.recipeId + '_step_0';
+        const alarmErrors = [];
+        const onPageError = (event) => alarmErrors.push(String(event.message || event.error || 'pageerror'));
+        window.addEventListener('error', onPageError);
+        document.getElementById('stepTimerBtn-0')?.click();
+        await nextFrame();
+        const liveTimer = window.activeStepTimers[stepKey];
+        if (liveTimer) liveTimer.endTime = Date.now() - 1000;
+        await wait(700);
+        const doneBtn = document.getElementById('stepTimerBtn-0');
+        const doneLabel = (doneBtn?.textContent || '').trim();
+        if (doneBtn) doneBtn.click();
+        await wait(220);
+        window.removeEventListener('error', onPageError);
+        if (doneLabel.indexOf('完成') === -1) errors.push('alarm: 完成态文案缺失 实际=' + doneLabel);
+
+        const cardAfterAlarm = document.querySelector('#recipeDetailStepsList .step-liquid-card');
+        const levelAfterAlarmClose = cardAfterAlarm
+          ? cardAfterAlarm.style.getPropertyValue('--step-level').trim()
+          : 'missing';
+        const barWrap = document.getElementById('stepTimerBarWrap-0');
+        const barWrapHidden = barWrap ? String(barWrap.classList.contains('hidden')) : 'missing';
+        window.BentoModal.close(true);
+        await wait(320);
+
+        // ---- 2. 食材详情：3 列消耗胶囊 + 原地刷新无幻影 + 跨食材不误跳字 ----
+        window.BentoModal.open('ingredientDetail', seed.pantryId);
+        await wait(360);
+        const group = document.getElementById('ingredientDetailConsumeGroup');
+        const consumeButtons = Array.from(group.querySelectorAll('button'));
+        const consumeScrollWidth = group.scrollWidth;
+        const consumeClientWidth = group.clientWidth;
+        const consumeTops = consumeButtons.map((b) => Math.round(b.getBoundingClientRect().top));
+        const consumeLabels = consumeButtons.map((b) => (b.textContent || '').trim());
+
+        const stockNode = document.getElementById('ingredientDetailStock');
+        const stockBefore = stockNode.textContent.trim();
+        document.getElementById('ingredientDetailConsume-100').click();
+        await wait(360);
+        const popAfterSameItem = stockNode.classList.contains('is-pop');
+        const stockAfter = stockNode.textContent.trim();
+        const phantomAfterRefresh = document.querySelectorAll('#m4PhantomLayer .m4-phantom').length;
+        const stackDepthAfterRefresh = window.BentoModal.modalStack.length;
+        if (stockBefore === stockAfter) errors.push('consume: 余量文本未变化 ' + stockBefore);
+
+        window.BentoModal.close(true);
+        await wait(320);
+        window.BentoModal.open('ingredientDetail', seed.otherId);
+        await wait(360);
+        const otherStock = document.getElementById('ingredientDetailStock');
+        const popAfterOtherItem = otherStock.classList.contains('is-pop');
+        const detailVisibleAfterOther = !document
+          .getElementById('modalIngredientDetail')
+          .classList.contains('hidden');
+        window.BentoModal.close(true);
+        await wait(320);
+
+        return {
+          fillAfterStart, fillAfterReopen, buttonTextAfterReopen, liquidTransition, tickTransition,
+          pausedButtonText, doneLabel, alarmErrors, levelAfterAlarmClose, barWrapHidden,
+          consumeScrollWidth, consumeClientWidth, consumeTops, consumeLabels,
+          phantomAfterRefresh, stackDepthAfterRefresh, popAfterSameItem, popAfterOtherItem,
+          detailVisibleAfterOther, stockBefore, stockAfter, errors,
+        };
+      })()`);
+
+    console.info(`[chromium-safe-area] M4-AC2 实际值 ${JSON.stringify(result)}`);
+    expect(result.errors, `M4-AC2 页面内错误：${result.errors.join('; ')}`).toEqual([]);
+
+    const startFill = parseMatrix2d(result.fillAfterStart);
+    const reopenFill = parseMatrix2d(result.fillAfterReopen);
+    expect(startFill, `启动后液面 transform 无法解析：${result.fillAfterStart}`).not.toBeNull();
+    expect(reopenFill, `重开后液面 transform 无法解析：${result.fillAfterReopen}`).not.toBeNull();
+    expect(startFill!.d, `启动 1.1s 后液面 scaleY=${startFill!.d} 应 > 0`).toBeGreaterThan(0);
+    expect(startFill!.d, `启动 1.1s 后液面 scaleY=${startFill!.d} 应 < 1`).toBeLessThan(1);
+    expect(
+      reopenFill!.d,
+      `重开后液面 scaleY=${reopenFill!.d} 必须回填到接近关闭前 ${startFill!.d}`,
+    ).toBeGreaterThan(startFill!.d - 0.02);
+    expect(
+      result.buttonTextAfterReopen,
+      `重开后按钮应回填 MM:SS，实际=${result.buttonTextAfterReopen}`,
+    ).toMatch(/\d{1,2}:\d{2}/);
+    expect(
+      result.pausedButtonText,
+      `暂停后按钮应显示「继续 + MM:SS」，实际=${result.pausedButtonText}`,
+    ).toContain('继续');
+    expect(result.liquidTransition, '液面填充必须过渡 transform').toContain('transform');
+    expect(result.liquidTransition, '液面填充不得过渡 bottom 布局属性').not.toContain('bottom');
+    expect(result.tickTransition, '刻度线必须过渡 transform/opacity').toContain('transform');
+    expect(result.tickTransition, '刻度线严禁过渡 bottom（会触发 Layout 重排）').not.toContain(
+      'bottom',
+    );
+    expect(result.alarmErrors, `关闹铃出现 pageerror：${result.alarmErrors.join('; ')}`).toEqual(
+      [],
+    );
+    expect(
+      Number(result.levelAfterAlarmClose),
+      `关闹铃后水位应归零，实际=${result.levelAfterAlarmClose}`,
+    ).toBe(0);
+    expect(result.barWrapHidden, '关闹铃后进度条容器应隐藏').toBe('true');
+
+    expect(result.consumeScrollWidth).toBeLessThanOrEqual(result.consumeClientWidth + 1);
+    expect(result.consumeTops.length).toBe(3);
+    expect(
+      Math.max(...result.consumeTops) - Math.min(...result.consumeTops),
+      `3 颗消耗胶囊必须同排单行，top=${result.consumeTops.join(',')}`,
+    ).toBeLessThanOrEqual(1);
+    expect(result.consumeLabels, '快捷消耗应生成 -100g / -250g / 用完').toEqual([
+      '-100g',
+      '-250g',
+      '用完',
+    ]);
+    expect(result.phantomAfterRefresh, '同详情原地刷新不得生成退场幻影').toBe(0);
+    expect(result.stackDepthAfterRefresh, '原地刷新不得叠加栈层').toBe(1);
+    expect(result.popAfterSameItem, '同食材余量变化必须触发 .is-pop 跳字').toBe(true);
+    expect(result.popAfterOtherItem, '切换到另一食材不得误触发 .is-pop').toBe(false);
+    expect(result.detailVisibleAfterOther).toBe(true);
+
+    await navigate(baseUrl);
+  }, 180000);
+
+  /** 统计全文档重复 ID（出现 >1 次的 id 数量）。 */
+  const M4_DUPLICATE_ID_PROBE = `(() => {
+    const seen = new Map();
+    document.querySelectorAll('[id]').forEach((el) => {
+      const id = el.id;
+      if (!id) return;
+      seen.set(id, (seen.get(id) || 0) + 1);
+    });
+    let dups = 0;
+    const names = [];
+    seen.forEach((count, id) => {
+      if (count > 1) { dups += 1; if (names.length < 6) names.push(id + '×' + count); }
+    });
+    return { dups, names };
+  })()`;
+
+  it('M4-AC3 流态展开 + 无 ID 幻影退场 + 返回键连按零竞态 + PIN 弹开/急震 + 减动效降级', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+    await installBackDecisionProbe();
+    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
+    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 460))`);
+    // 恢复默认（不减弱动效）媒体特性，确保动效分支真实执行
+    await chrome!.ws.send('Emulation.setEmulatedMedia', { features: [] });
+
+    interface M4MotionResult {
+      morphOriginCaptured: boolean;
+      transformAfterOpen: string;
+      inlineTransformAfterOpen: string;
+      inlineOpacityAfterOpen: string;
+      inlineWillChangeAfterOpen: string;
+      depthAfterFirstBack: number;
+      depthAfterSecondBack: number;
+      planPickerHiddenAfterFirst: boolean;
+      recipeDetailHiddenAfterSecond: boolean;
+      recipeDetailHiddenSync: boolean;
+      depthSyncAfterSecond: number;
+      phantomCountSync: number;
+      phantomPointerEvents: string;
+      phantomLayerPointerEvents: string;
+      phantomLayerAriaHidden: string;
+      phantomLayerInert: boolean;
+      phantomLayerOutsideStage: boolean;
+      duplicateIdsSync: number;
+      duplicateNames: string[];
+      phantomDanglingRefs: string;
+      phantomCountSettled: number;
+      pinInitialIcon: string;
+      pinIconAfterOpen: string;
+      pinShakeOnInvalid: boolean;
+      pinShakeOnWrong: boolean;
+      pinHiddenSyncOnSuccess: boolean;
+      pinPhantomPresent: boolean;
+      pinPhantomUnlockIcon: string;
+      pinPhantomPasswordLeak: string;
+      pinPhantomInputValues: string;
+      pinPhantomDanglingRefs: string;
+      pinPhantomCountSettled: number;
+      reducedMatchesNow: boolean;
+      errors: string[];
+    }
+
+    const result = await chrome!.ws.evaluate<M4MotionResult>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const nextFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+        const errors = [];
+
+        // ---- 1. 真实点击列表卡片 → 详情流态展开 ----
+        const seedRecipe = {
+          id: 'm4-morph-recipe',
+          name: '流态动效验证菜谱',
+          category: '快手家常',
+          icon: '🥘',
+          cookTimeMinutes: 15,
+          difficulty: '简单',
+          calories: 260,
+          favorite: false,
+          ingredients: [{ name: '鸡蛋', amount: '2 个', ingredientId: null }],
+          steps: [{ title: '翻炒', desc: '快速翻炒。', timerMinutes: 2 }],
+          version: 1
+        };
+        const recipeList = window.BentoService.recipes.getAll();
+        const rIdx = recipeList.findIndex((r) => r.id === seedRecipe.id);
+        if (rIdx >= 0) recipeList[rIdx] = seedRecipe; else recipeList.unshift(seedRecipe);
+        window.switchPage('recipes');
+        await wait(320);
+        const card = document.querySelector('#recipesCardGrid .neo-card');
+        if (!card) errors.push('morph: 菜谱列表卡片缺失');
+        if (card) card.click();
+        await wait(340);
+
+        const detailModal = document.getElementById('modalRecipeDetail');
+        const dialog = detailModal ? detailModal.querySelector('.modal-dialog') : null;
+        const morphOriginCaptured = Boolean(window.BentoModal.getTop()?.morphOrigin);
+        const transformAfterOpen = dialog ? getComputedStyle(dialog).transform : 'missing';
+        const inlineTransformAfterOpen = dialog ? dialog.style.transform : 'missing';
+        const inlineOpacityAfterOpen = dialog ? dialog.style.opacity : 'missing';
+        const inlineWillChangeAfterOpen = dialog ? dialog.style.willChange : 'missing';
+
+        // ---- 2. 叠加 planPicker，同一同步帧连按两次返回键 ----
+        window.BentoModal.open('planPicker', { targetType: 'recipe', targetId: seedRecipe.id });
+        await nextFrame();
+        const backHost = window.DafanBackButtonHost;
+        const backNow = window.__m4DecideBack;
+        if (typeof backNow !== 'function') errors.push('back: 决策器未注入');
+
+        let depthAfterFirstBack = -1;
+        let depthAfterSecondBack = -1;
+        let planPickerHiddenAfterFirst = false;
+        let recipeDetailHiddenAfterSecond = false;
+        let recipeDetailHiddenSync = false;
+        let depthSyncAfterSecond = -1;
+        let phantomCountSync = 0;
+        let phantomPointerEvents = 'missing';
+        let phantomLayerPointerEvents = 'missing';
+        let phantomLayerAriaHidden = 'n/a';
+        let phantomLayerInert = false;
+        let phantomLayerOutsideStage = false;
+        let duplicateIdsSync = -1;
+        let duplicateNames = [];
+        let phantomDanglingRefs = 'n/a';
+        if (typeof backNow === 'function') {
+          const act1 = backNow(backHost.getState());
+          backHost.perform(act1);
+          depthAfterFirstBack = window.BentoModal.modalStack.length;
+          planPickerHiddenAfterFirst = document
+            .getElementById('modalPlanPicker')
+            .classList.contains('hidden');
+          // 同一同步帧（无任何 await / rAF）立刻再按第二次
+          const act2 = backNow(backHost.getState());
+          backHost.perform(act2);
+          depthAfterSecondBack = window.BentoModal.modalStack.length;
+          depthSyncAfterSecond = window.DafanBackButtonHost.getState().bentoModalDepth;
+          recipeDetailHiddenSync = detailModal.classList.contains('hidden');
+          recipeDetailHiddenAfterSecond = recipeDetailHiddenSync;
+          const layer = document.getElementById('m4PhantomLayer');
+          const ghosts = layer ? layer.querySelectorAll('.m4-phantom') : [];
+          phantomCountSync = ghosts.length;
+          if (ghosts[0]) phantomPointerEvents = getComputedStyle(ghosts[0]).pointerEvents;
+          if (layer) {
+            phantomLayerPointerEvents = getComputedStyle(layer).pointerEvents;
+            phantomLayerAriaHidden = layer.getAttribute('aria-hidden');
+            phantomLayerInert = layer.inert === true || layer.hasAttribute('inert');
+            phantomLayerOutsideStage = !document.getElementById('appStageShell').contains(layer);
+          }
+          const dupProbe = ${M4_DUPLICATE_ID_PROBE};
+          duplicateIdsSync = dupProbe.dups;
+          duplicateNames = dupProbe.names;
+          // 引用属性检查：退场幻影里任何 id/for/name/form/list/aria-* 引用都会指向真实 DOM
+          // （只扫描幻影克隆体，层自身合法的 id 不算）
+          {
+            const dangling = [];
+            for (const ghostNode of Array.from(
+              document.querySelectorAll('#m4PhantomLayer .m4-phantom'),
+            )) {
+              for (const node of Array.from(ghostNode.querySelectorAll('*')).concat([ghostNode])) {
+                for (const attr of [
+                  'id',
+                  'for',
+                  'name',
+                  'form',
+                  'list',
+                  'aria-labelledby',
+                  'aria-describedby',
+                  'aria-controls',
+                  'aria-owns',
+                  'aria-activedescendant',
+                ]) {
+                  if (node.hasAttribute(attr)) dangling.push(attr);
+                }
+              }
+            }
+            phantomDanglingRefs = dangling.length === 0 ? 'clean' : 'DIRTY:' + dangling.join(',');
+          }
+        }
+
+        await wait(420);
+        const phantomCountSettled = document.querySelectorAll('#m4PhantomLayer .m4-phantom').length;
+
+        // ---- 3. PIN 锁：初始 lock → 输错急震 → 成功同步关闭 + 无明文幻影弹开 ----
+        const pinRoot = document.getElementById('modalPinUnlock');
+        const pinBadge = pinRoot.querySelector('.pin-lock-badge');
+        const pinInput = document.getElementById('google2PinInput');
+        // 静态初始图标（弹窗尚未打开时读取，验证 HTML 默认是闭合 lock）
+        const pinInitialIcon =
+          (pinBadge.querySelector('[data-dafan-icon]')?.getAttribute('data-dafan-icon') || 'missing');
+
+        const pinAdapter = window.DafanPinAdapter;
+        const pinMotion = window.DafanPinMotion;
+        if (!pinAdapter || !pinMotion) errors.push('pin: 动效/适配器接口缺失');
+
+        // 拦截 PIN verify：只回成功 token，其余请求原样透传
+        const realFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          if (url.indexOf('/settings/pin/verify') >= 0) {
+            return new Response(
+              JSON.stringify({
+                success: true,
+                data: { valid: true, required: true, token: 'm4-pin-token' }
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return realFetch(input, init);
+        };
+
+        // 记录 popUnlock 被调用时真实弹窗是否仍可见（证明它在 .hidden 之前同步执行）
+        let popUnlockSawVisible = false;
+        if (pinMotion) {
+          const originalPopUnlock = pinMotion.popUnlock;
+          pinMotion.popUnlock = function (root) {
+            popUnlockSawVisible = Boolean(root && !root.classList.contains('hidden'));
+            return originalPopUnlock.call(this, root);
+          };
+        }
+
+        let pinUnlockPromise = null;
+        if (pinAdapter && typeof pinAdapter.ensurePinUnlock === 'function') {
+          pinUnlockPromise = pinAdapter.ensurePinUnlock().catch(() => undefined);
+        }
+        await nextFrame();
+        const pinIconAfterOpen =
+          pinBadge.querySelector('[data-dafan-icon]')?.getAttribute('data-dafan-icon') || 'missing';
+
+        const submitPinForm = () =>
+          document
+            .getElementById('google2PinUnlockForm')
+            .dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+
+        // 格式错误（非 4~8 位数字）：校验分支必须急震
+        pinInput.value = '12';
+        let pinShakeOnInvalid = false;
+        if (typeof window.DafanPinMotion?.shake === 'function') {
+          const originalShake = window.DafanPinMotion.shake;
+          let shakeCalls = 0;
+          window.DafanPinMotion.shake = function (root, input) {
+            shakeCalls += 1;
+            return originalShake.call(this, root, input);
+          };
+          submitPinForm();
+          pinShakeOnInvalid = shakeCalls > 0 && pinInput.classList.contains('is-pin-shake');
+          window.DafanPinMotion.shake = originalShake;
+        }
+        await wait(420);
+
+        // 错误 PIN：verify 回 401，适配器 catch 分支必须再次急震且可干净重触发
+        window.fetch = async (input, init) => {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          if (url.indexOf('/settings/pin/verify') >= 0) {
+            return new Response(
+              JSON.stringify({ success: false, error: { code: 'PIN_INVALID', message: 'PIN 不正确' } }),
+              { status: 401, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return realFetch(input, init);
+        };
+        pinInput.value = '9999';
+        let pinShakeOnWrong = false;
+        if (typeof window.DafanPinMotion?.shake === 'function') {
+          const originalShake = window.DafanPinMotion.shake;
+          let shakeCalls = 0;
+          window.DafanPinMotion.shake = function (root, input) {
+            shakeCalls += 1;
+            return originalShake.call(this, root, input);
+          };
+          submitPinForm();
+          await wait(220);
+          pinShakeOnWrong = shakeCalls > 0 && pinInput.classList.contains('is-pin-shake');
+          window.DafanPinMotion.shake = originalShake;
+        }
+        await wait(400);
+
+        // 恢复成功响应，走真实 finishPinUnlock 链路（popUnlock → closePinUnlockDialog 同步）
+        window.fetch = async (input, init) => {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          if (url.indexOf('/settings/pin/verify') >= 0) {
+            return new Response(
+              JSON.stringify({
+                success: true,
+                data: { valid: true, required: true, token: 'm4-pin-token' }
+              }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } }
+            );
+          }
+          return realFetch(input, init);
+        };
+        pinInput.value = '2468';
+        let pinHiddenSyncOnSuccess = false;
+        let pinPhantomPresent = false;
+        let pinPhantomUnlockIcon = 'n/a';
+        let pinPhantomPasswordLeak = 'n/a';
+        let pinPhantomInputValues = 'n/a';
+        let pinPhantomDanglingRefs = 'n/a';
+        let pinPhantomCountSettled = 0;
+        if (pinUnlockPromise) {
+          submitPinForm();
+          await wait(160);
+          pinHiddenSyncOnSuccess =
+            pinRoot.classList.contains('hidden') && popUnlockSawVisible === true;
+          const pinGhosts = document.querySelectorAll('#m4PhantomLayer .m4-phantom');
+          pinPhantomPresent = pinGhosts.length > 0;
+          if (pinGhosts.length > 0) {
+            const ghostNode = pinGhosts[pinGhosts.length - 1];
+            const ghostBadge = ghostNode.querySelector('.pin-lock-badge [data-dafan-icon]');
+            pinPhantomUnlockIcon = ghostBadge ? ghostBadge.getAttribute('data-dafan-icon') : 'missing';
+            const values = Array.from(ghostNode.querySelectorAll('input, textarea'))
+              .map((node) => node.value)
+              .join('|');
+            pinPhantomInputValues = values === '' ? 'empty' : 'LEAK:' + values;
+            // 元信息泄漏面：aria-label / title / placeholder / dataset 也可能带出明文或敏感上下文
+            const metaValues = Array.from(ghostNode.querySelectorAll('*'))
+              .concat([ghostNode])
+              .map((node) =>
+                [
+                  node.getAttribute('aria-label') || '',
+                  node.getAttribute('title') || '',
+                  node.getAttribute('placeholder') || '',
+                  node.getAttribute('value') || '',
+                  node.getAttribute('data-value') || '',
+                ].join('|'),
+              )
+              .join('|');
+            // 引用型属性残留：克隆体若有 id/for/name/form/list/aria-* 引用，
+            // 会指向真实 DOM 造成重复 ID 或读屏串联。
+            const dangling = [];
+            for (const node of Array.from(ghostNode.querySelectorAll('*')).concat([ghostNode])) {
+              for (const attr of [
+                'id',
+                'for',
+                'name',
+                'form',
+                'list',
+                'aria-labelledby',
+                'aria-describedby',
+                'aria-controls',
+                'aria-owns',
+                'aria-activedescendant',
+              ]) {
+                if (node.hasAttribute(attr)) dangling.push(attr);
+              }
+            }
+            pinPhantomDanglingRefs = dangling.length === 0 ? 'clean' : 'DIRTY:' + dangling.join(',');
+            const haystack =
+              (ghostNode.textContent || '') + '|' + values + '|' + metaValues;
+            pinPhantomPasswordLeak = /2468|9999/.test(haystack) ? 'LEAK' : 'none';
+          }
+          await wait(520);
+          pinPhantomCountSettled = document.querySelectorAll('#m4PhantomLayer .m4-phantom').length;
+        }
+        window.fetch = realFetch;
+        await pinUnlockPromise;
+        await wait(120);
+
+        // ---- 4. 减动效门控：同一守卫函数在 reduce 下必须为 true（真实 reduce 由 Node 侧模拟） ----
+        const reducedMatchesNow = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+        return {
+          morphOriginCaptured, transformAfterOpen, inlineTransformAfterOpen, inlineOpacityAfterOpen,
+          inlineWillChangeAfterOpen, depthAfterFirstBack, depthAfterSecondBack,
+          planPickerHiddenAfterFirst, recipeDetailHiddenAfterSecond, recipeDetailHiddenSync,
+          depthSyncAfterSecond, phantomCountSync, phantomPointerEvents, phantomLayerPointerEvents,
+          phantomLayerAriaHidden, phantomLayerInert, phantomLayerOutsideStage,
+          duplicateIdsSync, duplicateNames, phantomDanglingRefs, phantomCountSettled,
+          pinInitialIcon, pinIconAfterOpen, pinShakeOnInvalid, pinShakeOnWrong,
+          pinHiddenSyncOnSuccess, pinPhantomPresent, pinPhantomUnlockIcon,
+          pinPhantomPasswordLeak, pinPhantomInputValues, pinPhantomDanglingRefs,
+          pinPhantomCountSettled,
+          reducedMatchesNow,
+          errors,
+        };
+      })()`);
+
+    console.info(`[chromium-safe-area] M4-AC3 实际值 ${JSON.stringify(result)}`);
+    expect(result.errors, `M4-AC3 页面内错误：${result.errors.join('; ')}`).toEqual([]);
+
+    // 流态展开：捕获到源卡片 + 动画结束后 .modal-dialog 零内联残留
+    expect(result.morphOriginCaptured, '从列表卡片打开详情必须捕获到 morphOrigin').toBe(true);
+    expect(result.transformAfterOpen, '动画结束后 dialog 常态 transform 必须为 none').toBe('none');
+    expect(result.inlineTransformAfterOpen, '动画结束后不得残留内联 transform').toBe('');
+    expect(result.inlineOpacityAfterOpen, '动画结束后不得残留内联 opacity').toBe('');
+    expect(result.inlineWillChangeAfterOpen, '动画结束后不得残留内联 will-change').toBe('');
+
+    // 11 级返回键连按：两次都必须在同一同步栈内完成出栈与 .hidden
+    expect(result.depthAfterFirstBack, '第 1 次返回后栈深应为 1').toBe(1);
+    expect(result.planPickerHiddenAfterFirst, '第 1 次返回必须同步隐藏 planPicker').toBe(true);
+    expect(result.depthAfterSecondBack, '第 2 次返回后栈深应同步为 0').toBe(0);
+    expect(result.depthSyncAfterSecond, '返回键宿主状态必须同步为 0').toBe(0);
+    expect(result.recipeDetailHiddenSync, '第 2 次返回必须同步加上 .hidden').toBe(true);
+    expect(result.recipeDetailHiddenAfterSecond).toBe(true);
+
+    // 无 ID 幻影退场 + 层自身无交互/无读屏
+    expect(result.phantomCountSync, '同步帧内应存在 1 层退场幻影').toBe(1);
+    expect(result.phantomPointerEvents, '幻影必须 pointer-events: none').toBe('none');
+    expect(result.phantomLayerPointerEvents, '幻影层必须 pointer-events: none').toBe('none');
+    expect(result.phantomLayerAriaHidden, '幻影层必须 aria-hidden="true"').toBe('true');
+    expect(result.phantomLayerInert, '幻影层必须 inert').toBe(true);
+    expect(result.phantomLayerOutsideStage, '幻影层必须在 #appStageShell 之外').toBe(true);
+    expect(
+      result.duplicateIdsSync,
+      `幻影退场期间全文档重复 ID 必须为 0，实际重复：${result.duplicateNames.join(',')}`,
+    ).toBe(0);
+    expect(result.phantomDanglingRefs, '幻影退场期间不得残留指向真实 DOM 的引用属性').toBe('clean');
+    expect(result.phantomCountSettled, '动画结束后幻影层必须清空').toBe(0);
+
+    // PIN：初始闭合 lock → 输错急震 → 成功同步关闭 + 无明文幻影锁扣弹开
+    expect(result.pinInitialIcon, '#modalPinUnlock 静态初始图标必须是 lock').toBe('lock');
+    expect(result.pinIconAfterOpen, 'ensurePinUnlock 打开时应复位为 lock').toBe('lock');
+    expect(result.pinShakeOnInvalid, '非 4~8 位数字提交必须触发水平急震').toBe(true);
+    expect(result.pinShakeOnWrong, 'PIN 错误必须再次触发水平急震').toBe(true);
+    expect(
+      result.pinHiddenSyncOnSuccess,
+      '解锁成功必须同步 .hidden，且 popUnlock 在隐藏前执行',
+    ).toBe(true);
+    expect(result.pinPhantomPresent, '解锁成功应生成锁扣弹开幻影').toBe(true);
+    expect(result.pinPhantomUnlockIcon, '幻影锁扣必须切换为 unlock').toBe('unlock');
+    expect(result.pinPhantomInputValues, '幻影内输入框必须全部为空').toBe('empty');
+    expect(result.pinPhantomPasswordLeak, '幻影内绝不得残留 PIN 明文').toBe('none');
+    expect(
+      result.pinPhantomDanglingRefs,
+      '幻影克隆不得残留 id/for/name/form/list/aria-* 引用属性',
+    ).toBe('clean');
+    expect(result.pinPhantomCountSettled, '锁扣动画结束后幻影必须清空').toBe(0);
+
+    // 默认媒体特性下 reduce 必须为 false（证明上面的动效分支真实执行而非被降级）
+    expect(result.reducedMatchesNow, '默认环境不应处于 prefers-reduced-motion').toBe(false);
+
+    // ---- 减动效：关闭详情不得生成任何幻影克隆 ----
+    await chrome!.ws.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+    });
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+    await installBackDecisionProbe();
+    const reducedResult = await chrome!.ws.evaluate<{
+      reduced: boolean;
+      morphOrigin: boolean;
+      phantomOnClose: number;
+      hiddenSync: boolean;
+      depth: number;
+    }>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const seed = {
+          id: 'm4-reduced-recipe',
+          name: '减动效验证菜谱',
+          category: '快手家常',
+          icon: '🥘',
+          cookTimeMinutes: 10,
+          difficulty: '简单',
+          calories: 200,
+          favorite: false,
+          ingredients: [],
+          steps: [{ title: '快炒', desc: '快速翻炒。', timerMinutes: 1 }],
+          version: 1
+        };
+        const list = window.BentoService.recipes.getAll();
+        const idx = list.findIndex((r) => r.id === seed.id);
+        if (idx >= 0) list[idx] = seed; else list.unshift(seed);
+        window.BentoModal.open('recipeDetail', seed.id);
+        await wait(90);
+        const morphOrigin = Boolean(window.BentoModal.getTop()?.morphOrigin);
+        window.BentoModal.close(true);
+        const phantomOnClose = document.querySelectorAll('#m4PhantomLayer *').length;
+        const hiddenSync = document.getElementById('modalRecipeDetail').classList.contains('hidden');
+        const depth = window.BentoModal.modalStack.length;
+        await wait(420);
+        return {
+          reduced: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+          morphOrigin,
+          phantomOnClose,
+          hiddenSync,
+          depth,
+        };
+      })()`);
+
+    console.info(`[chromium-safe-area] M4-AC3 减动效实际值 ${JSON.stringify(reducedResult)}`);
+    expect(reducedResult.reduced, 'reduce 媒体特性应生效').toBe(true);
+    expect(reducedResult.morphOrigin, 'reduce 下不得捕获 morphOrigin').toBe(false);
+    expect(reducedResult.phantomOnClose, 'reduce 下关闭详情不得生成幻影克隆').toBe(0);
+    expect(reducedResult.hiddenSync, 'reduce 下仍必须同步 .hidden').toBe(true);
+    expect(reducedResult.depth, 'reduce 下仍必须同步出栈').toBe(0);
+
+    await chrome!.ws.send('Emulation.setEmulatedMedia', { features: [] });
+    await navigate(baseUrl);
+  }, 200000);
 });
 
 describe.skipIf(!enableChromiumSuite)('Chromium 环境门禁', () => {

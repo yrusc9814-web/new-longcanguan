@@ -153,6 +153,8 @@
     const resolve = pinUnlockResolve;
     pinUnlockPromise = pinUnlockResolve = pinUnlockReject = null;
     pinUnlockVerifying = false;
+    // 动效 #17：真实弹窗同步 .hidden 之前，先在幻影层播放锁扣弹开（同一同步步）。
+    window.DafanPinMotion?.popUnlock?.(pinDialog().root);
     closePinUnlockDialog();
     // 通知返回键宿主：解锁成功后「初始 PIN 锁」解除
     try {
@@ -177,11 +179,16 @@
   }
   async function verifyPinFromDialog() {
     if (pinUnlockVerifying) return;
-    const { input, submit } = pinDialog();
+    const { root, input, submit } = pinDialog();
     const pin = input?.value || '';
-    if (renderPinCooldown()) return;
+    if (renderPinCooldown()) {
+      // 冷却期提交：抖动反馈（不改变任何冷却/会话状态）
+      window.DafanPinMotion?.shake?.(root, input);
+      return;
+    }
     if (!/^\d{4,8}$/.test(pin)) {
       setPinDialogError('请输入 4～8 位数字 PIN');
+      window.DafanPinMotion?.shake?.(root, input);
       input?.focus();
       return;
     }
@@ -202,6 +209,7 @@
         setPinDialogError(
           result?.required === true ? 'PIN 不正确，请重试' : '当前未启用 PIN，请刷新后重试',
         );
+        window.DafanPinMotion?.shake?.(root, input);
         if (input) input.value = '';
         return;
       }
@@ -213,6 +221,9 @@
       if (pinUnlockStale(generation)) return;
       if (!(error?.status === 429 && error?.code === 'PIN_ATTEMPTS_EXCEEDED'))
         setPinDialogError('PIN 验证失败，请稍后重试');
+      // 输错 / 429 冷却 / 请求异常：同一同步步给出水平急震反馈
+      const liveDialog = pinDialog();
+      window.DafanPinMotion?.shake?.(liveDialog.root, liveDialog.input);
     } finally {
       // 过期请求不得重置新会话的 verifying，否则会放开按钮造成并发提交
       if (!pinUnlockStale(generation)) {
@@ -244,6 +255,8 @@
       root.classList.remove('hidden');
       input.value = '';
       setPinDialogError('');
+      // 动效 #17：每次开窗都把锁形徽标复位为闭合 lock，清掉上一轮震颤/弹开残类
+      window.DafanPinMotion?.reset?.(root);
       // 已生效的 429 冷却不会被取消/重开绕过
       const coolingDown = renderPinCooldown() > 0;
       if (submit && !coolingDown) submit.disabled = false;
@@ -1606,18 +1619,18 @@
       const unitLabel = UNIT_LABELS[backendUnit] ?? (item?.unit || '份');
       if (dimension === 'mass') {
         return [
-          { label: '➖ 消耗 100g', quantity: 100, unit: 'GRAM' },
-          { label: '➖ 消耗 250g', quantity: 250, unit: 'GRAM' },
+          { label: '-100g', quantity: 100, unit: 'GRAM' },
+          { label: '-250g', quantity: 250, unit: 'GRAM' },
         ];
       }
       if (dimension === 'volume') {
         return [
-          { label: '➖ 消耗 100ml', quantity: 100, unit: 'MILLILITER' },
-          { label: '➖ 消耗 250ml', quantity: 250, unit: 'MILLILITER' },
+          { label: '-100ml', quantity: 100, unit: 'MILLILITER' },
+          { label: '-250ml', quantity: 250, unit: 'MILLILITER' },
         ];
       }
       return [1, 2].map((quantity) => ({
-        label: `➖ 消耗 ${quantity}${unitLabel || '份'}`,
+        label: `-${quantity}${unitLabel || '份'}`,
         quantity,
         unit: backendUnit || 'PORTION',
       }));
@@ -3851,6 +3864,8 @@
     }
     dialog.root.classList.remove('hidden');
     setPinSettingsError('');
+    // 动效 #17：开窗复位锁形徽标为闭合 lock
+    window.DafanPinMotion?.reset?.(dialog.root);
     if (renderPinCooldown() > 0)
       setPinSettingsError(`尝试次数过多，请 ${pinCooldownSeconds()} 秒后再试`);
     queueMicrotask(() => (copy.current ? dialog.current : dialog.next)?.focus());
@@ -3907,7 +3922,12 @@
     if (pinSettingsPending) return false;
     const mode = pinSettingsMode;
     if (!mode) return false;
-    if (renderPinCooldown() > 0) return false;
+    if (renderPinCooldown() > 0) {
+      // 429 冷却期提交：抖动反馈，不改任何冷却/会话状态
+      const cooling = pinSettingsDialog();
+      window.DafanPinMotion?.shake?.(cooling.root, cooling.current || cooling.next);
+      return false;
+    }
     const dialog = pinSettingsDialog();
     const copy = PIN_SETTINGS_MODES[mode];
     const currentPin = dialog.current?.value || '';
@@ -3915,16 +3935,19 @@
     const confirmPin = dialog.confirm?.value || '';
     if (copy.current && !/^\d{4,8}$/.test(currentPin)) {
       setPinSettingsError(PIN_SAFE_ERRORS.invalidFormat);
+      window.DafanPinMotion?.shake?.(dialog.root, dialog.current);
       dialog.current?.focus();
       return false;
     }
     if (copy.next && !/^\d{4,8}$/.test(nextPin)) {
       setPinSettingsError(PIN_SAFE_ERRORS.invalidFormat);
+      window.DafanPinMotion?.shake?.(dialog.root, dialog.next);
       dialog.next?.focus();
       return false;
     }
     if (copy.next && nextPin !== confirmPin) {
       setPinSettingsError(PIN_SAFE_ERRORS.mismatch);
+      window.DafanPinMotion?.shake?.(dialog.root, dialog.confirm);
       dialog.confirm?.focus();
       return false;
     }
@@ -3938,9 +3961,13 @@
         if (requestToken !== pinSettingsRequestToken) return false; // 已取消：不再推进写入
         if (!verified.ok) {
           if (!verified.cooldown) setPinSettingsError(PIN_SAFE_ERRORS.wrongCurrent);
+          const live = pinSettingsDialog();
+          window.DafanPinMotion?.shake?.(live.root, live.current);
           if (dialog.current) dialog.current.value = '';
           return false;
         }
+        // 中间成功步：在线弹窗先给出锁扣弹开 + 森林绿成功态
+        window.DafanPinMotion?.popBadge?.(pinSettingsDialog().root);
         // 先落地 header token：PUT /settings/pin 受 PIN 守卫保护（cookie 不能替代 header）
         storePinToken(verified.token);
       }
@@ -3970,6 +3997,8 @@
         clearPinToken();
         await refreshPinSettingsState().catch(() => undefined);
         if (requestToken === pinSettingsRequestToken) {
+          // 动效 #17：真实弹窗同步 .hidden 之前，同一同步步先在幻影层弹开锁扣
+          window.DafanPinMotion?.popUnlock?.(pinSettingsDialog().root);
           closePinSettings();
           toast('本地 PIN 已关闭', 'success');
         }
@@ -3979,6 +4008,7 @@
       await refreshPinSettingsState().catch(() => undefined);
       if (requestToken === pinSettingsRequestToken) {
         if (renewed) {
+          window.DafanPinMotion?.popUnlock?.(pinSettingsDialog().root);
           closePinSettings();
           toast(mode === 'enable' ? '本地 PIN 已启用' : '本地 PIN 已更新', 'success');
         } else setPinSettingsError(PIN_SAFE_ERRORS.renewFailed);
@@ -3987,13 +4017,19 @@
     } catch (error) {
       if (error?.status === 409 && error?.code === 'VERSION_CONFLICT') {
         await refreshPinSettingsState().catch(() => undefined);
-        if (requestToken === pinSettingsRequestToken) setPinSettingsError(PIN_SAFE_ERRORS.conflict);
+        if (requestToken === pinSettingsRequestToken) {
+          setPinSettingsError(PIN_SAFE_ERRORS.conflict);
+          const live = pinSettingsDialog();
+          window.DafanPinMotion?.shake?.(live.root, live.current || live.next);
+        }
         return false;
       }
       if (requestToken === pinSettingsRequestToken) {
         if (error?.status === 429 && error?.code === 'PIN_ATTEMPTS_EXCEEDED')
           startPinCooldown(error);
         else setPinSettingsError(PIN_SAFE_ERRORS.updateFailed);
+        const live = pinSettingsDialog();
+        window.DafanPinMotion?.shake?.(live.root, live.current || live.next);
       }
       return false;
     } finally {
@@ -6241,6 +6277,17 @@
     const DIARY_ENTRY_MARKER = '__dailyDiaryEntry__';
     modal.open = async (name, payload = null, opener = null) => {
       modal.__google2CookContext = null;
+      // 形变源同步无损捕获：必须在任何 await 之前完成（opener 可能是日记入口字符串标记，
+      // captureMorphOrigin 会自行忽略非 Element 的 hint），await 完成后写入 pending 槽位。
+      const MORPH_DETAIL_NAMES = ['storeDetail', 'recipeDetail', 'ingredientDetail', 'dailyDiary'];
+      let morphOrigin = null;
+      if (MORPH_DETAIL_NAMES.includes(name)) {
+        try {
+          morphOrigin = window.BentoModal?.captureMorphOrigin?.(opener) ?? null;
+        } catch {
+          morphOrigin = null;
+        }
+      }
       // D-001：只有「日记弹窗内补记」入口可以携带选中日期（专用标记或当前栈顶为 dailyDiary）；
       // 其他任何入口先清空，避免从「饮食记录」页新建时把上一次点开的日历日期串写进去。
       const isCookEntry = Boolean(payload && typeof payload === 'object' && payload.__cookRecipe);
@@ -6289,7 +6336,13 @@
           const top = modal.getTop?.();
           const topId = typeof top?.payload === 'object' ? top.payload?.id : top?.payload;
           // Refresh the current detail instead of stacking another copy of it.
-          if (top?.name === name && topId === payload.id) originalClose?.(true);
+          // 原地刷新是「同一次沉浸」：禁掉关闭幻影与展开动画，否则会飞出飞入闪一下。
+          if (top?.name === name && topId === payload.id) {
+            modal.__suppressClosePhantomOnce = true;
+            modal.__suppressOpenMorphOnce = true;
+            morphOrigin = null;
+            originalClose?.(true);
+          }
         } catch (error) {
           fail(error);
           return false;
@@ -6314,6 +6367,14 @@
         } catch (error) {
           fail(error);
           return false;
+        }
+      }
+      // await 之后的衔接：把捕获到的形变源写入 pending 槽位，BentoModal.open 消费后立即清零。
+      if (morphOrigin) {
+        try {
+          modal.__pendingMorphOrigin = morphOrigin;
+        } catch {
+          // 槽位写入失败不阻断开窗
         }
       }
       const result =
