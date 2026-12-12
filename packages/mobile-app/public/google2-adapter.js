@@ -1647,7 +1647,14 @@
       if (!id)
         return Promise.reject(new ApiError(422, 'INGREDIENT_ID_REQUIRED', '食材缺少真实 ID'));
       if (consumePromises.has(id)) return consumePromises.get(id);
-      const item = typeof payload === 'object' ? payload : service.getById(id);
+      // 栈帧里的旧 DTO 快照可能落后于缓存（编辑保存后 version 已递增）：
+      // 缓存版本不低于入参对象时一律用缓存，避免用陈旧 version 触发 409。
+      const cached = service.getById(id);
+      const item =
+        cached &&
+        (!payload || typeof payload !== 'object' || Number(cached.version) >= Number(payload.version || 0))
+          ? cached
+          : payload;
       const version = Number(item?.version);
       if (!Number.isInteger(version) || version < 1)
         return toast('食材版本已失效，请刷新后重试', 'error');
@@ -1706,8 +1713,11 @@
       promise.finally(() => consumePromises.delete(id)).catch(() => undefined);
       return promise;
     };
-    service.addToShopping = async (id) => {
-      const item = service.getById(id);
+    service.addToShopping = async (idOrItem) => {
+      // 详情底栏直接透传 currentPayload（完整 DTO 对象），旧实现把对象当 id 查缓存必然落空。
+      // 这里统一归一为字符串 ID 再读缓存，对象入参与裸 ID 两条链路都成立。
+      const itemId = idOrItem && typeof idOrItem === 'object' ? idOrItem.id : idOrItem;
+      const item = itemId != null && itemId !== '' ? service.getById(String(itemId)) : null;
       if (!item) return;
       const shopping = window.BentoService?.shopping;
       if (!shopping?.add) return toast();

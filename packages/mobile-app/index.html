@@ -4380,7 +4380,8 @@
     }
     .m4-chip-ok {
       background: var(--color-sage);
-      color: var(--color-forest-deep);
+      /* 深色模式 --color-sage 深底上改用 --color-forest 亮墨，对比度满足 DESIGN ≥ 4.5:1 */
+      color: var(--color-forest);
       border-color: var(--color-forest);
     }
     .m4-chip-warn {
@@ -4956,7 +4957,8 @@
       border-radius: var(--radius-chip);
       background: var(--color-sage);
       border: 1.5px solid var(--color-forest);
-      color: var(--color-forest-deep);
+      /* 与 .m4-chip-ok 同一对比度修正：深色 sage 底改用 forest 墨色（7.6:1） */
+      color: var(--color-forest);
       font-size: 10px;
       font-weight: 600;
       white-space: nowrap;
@@ -6365,7 +6367,7 @@
               <span id="storeDetailFavIcon" aria-hidden="true" data-dafan-icon="heart" data-dafan-icon-size="17"></span>
               <span id="storeDetailFavText" class="sr-only">收藏店铺</span>
             </button>
-            <button type="button" class="lip-icon-btn" aria-label="编辑店铺" onclick="BentoModal.open('storeForm', BentoModal.currentPayload)">
+            <button type="button" class="lip-icon-btn" id="btnEditStoreDetail" aria-label="编辑店铺" onclick="BentoModal.open('storeForm', BentoModal.currentPayload)">
               <span aria-hidden="true" data-dafan-icon="edit" data-dafan-icon-size="17"></span>
             </button>
             <button type="button" class="lip-icon-btn" aria-label="删除店铺" style="color: var(--color-danger);" onclick="confirmDeleteStore(BentoModal.currentPayload)">
@@ -8145,8 +8147,10 @@
           BentoBus.emit('pantry:changed');
           BentoModal.open('ingredientDetail', id); // 刷新详情
         },
-        addToShopping(id) {
-          const item = this.getById(id);
+        addToShopping(idOrItem) {
+          // 详情底栏传的是完整食材 DTO 对象；统一归一为 ID 再查缓存，否则对象比字符串恒不命中。
+          const itemId = idOrItem && typeof idOrItem === 'object' ? idOrItem.id : idOrItem;
+          const item = itemId != null && itemId !== '' ? this.getById(String(itemId)) : null;
           if (!item) return;
           BentoService.shopping.add({
             id: `shop-pantry-${Date.now()}`,
@@ -9349,7 +9353,7 @@
         if (currentTop) {
           const topDom = document.getElementById(this.getModalDomId(currentTop.name));
           if (topDom) {
-            const scrollable = topDom.querySelector('.overflow-y-auto') || topDom;
+            const scrollable = topDom.querySelector('.m4-body, .overflow-y-auto') || topDom;
             currentTop.scrollTop = scrollable.scrollTop;
           }
         }
@@ -9387,7 +9391,6 @@
           }
           modalEl.classList.remove('hidden');
         }
-
         switch (modalName) {
           case 'storeDetail':
             this.setupStoreDetail(payload);
@@ -9451,20 +9454,37 @@
             break;
         }
 
+        // 复用同一详情 DOM 重新打开时，滚动条必须归零，绝不继承上一次浏览到底部的位置
+        if (modalEl) {
+          const scroller = modalEl.querySelector('.m4-body, .overflow-y-auto');
+          if (scroller) scroller.scrollTop = 0;
+        }
+
         // 原地流态生长展开：有形变源 240ms 卡片缩放飞出，无形变源 200ms 柔和居中弹入。
         // 减动效时直接同步显隐（上方已跳过 isMorphCandidate）。
         if (modalEl && isMorphCandidate) {
           this.playModalOpenAnimation(modalEl, morphOrigin);
         }
 
-        // 聚焦首个输入控件，提升无障碍与键盘体验
+        // 聚焦首个输入控件，提升无障碍与键盘体验。
+        // 50ms 内用户可能已关闭弹窗/又叠开了别的弹窗或独立浮层：必须重新校验可见性与栈顶，
+        // 否则焦点会被抢进已隐藏的容器或被下层弹窗吞掉。
         setTimeout(() => {
-          if (modalEl) {
-            const firstInteractive = modalEl.querySelector('input:not([type="hidden"]), button:not([title="10分钟后再提醒"]):not([title="关闭"]), select, textarea');
-            if (firstInteractive) {
-              try { firstInteractive.focus({ preventScroll: true }); } catch (e) {}
-            }
+          if (!modalEl || modalEl.classList.contains('hidden')) return;
+          if (this.getTop()?.name !== modalName) return;
+          for (const overlayId of [
+            'mobileDestructiveConfirmOverlay',
+            'modalFormGuardConfirm',
+            'modalPinUnlock',
+            'modalImageLightbox'
+          ]) {
+            const overlay = document.getElementById(overlayId);
+            if (overlay && !overlay.classList.contains('hidden')) return;
           }
+          const firstInteractive = modalEl.querySelector(
+            'input:not([type="hidden"]):not([disabled]), button:not([disabled]):not([title="10分钟后再提醒"]):not([title="关闭"]):not([aria-label="关闭"]), select:not([disabled]), textarea:not([disabled])'
+          );
+          focusIfVisible(firstInteractive);
         }, 50);
 
         return true;
@@ -9496,6 +9516,15 @@
             this.cleanupModalOpenAnimation(modalEl);
             return;
           }
+          // 240ms 流态展开期间快速「关闭 → 重开」同一详情：旧动画必须显式取消，
+          // 并用代次令牌保证旧动画的 cleanup 不会清掉新动画的内联样式。
+          if (dialog.__m4OpenAnim) {
+            try {
+              dialog.__m4OpenAnim.cancel();
+            } catch (e) {}
+            dialog.__m4OpenAnim = null;
+          }
+          const token = (dialog.__m4AnimToken = (dialog.__m4AnimToken || 0) + 1);
           let keyframes;
           let duration = 200;
           if (morphOrigin && morphOrigin.rect) {
@@ -9523,10 +9552,14 @@
             easing: morphOrigin && morphOrigin.rect ? 'cubic-bezier(0.22, 1.2, 0.36, 1)' : 'cubic-bezier(0.16, 1, 0.3, 1)',
             fill: 'none'
           });
+          dialog.__m4OpenAnim = anim;
           let cleaned = false;
           const cleanup = () => {
             if (cleaned) return;
             cleaned = true;
+            // 代次不匹配说明期间已「关闭 → 重开」启动了新动画：旧 cleanup 一个字节都不许动。
+            if (dialog.__m4AnimToken !== token) return;
+            dialog.__m4OpenAnim = null;
             this.cleanupModalOpenAnimation(modalEl);
           };
           if (anim && typeof anim.finished?.then === 'function') {
@@ -9536,6 +9569,24 @@
         } catch (e) {
           this.cleanupModalOpenAnimation(modalEl);
         }
+      },
+
+      // 关闭/全量关闭时的在途展开动画清理：递增代次让旧 cleanup 失效并立即取消，
+      // 再清掉内联 transform/opacity/will-change 与 is-morphing，确保下次重开零干扰。
+      cancelModalOpenAnimation(modalEl) {
+        if (!modalEl) return;
+        try {
+          const dialog = modalEl.querySelector('.modal-dialog');
+          if (!dialog) return;
+          dialog.__m4AnimToken = (dialog.__m4AnimToken || 0) + 1;
+          if (dialog.__m4OpenAnim) {
+            try {
+              dialog.__m4OpenAnim.cancel();
+            } catch (e) {}
+            dialog.__m4OpenAnim = null;
+          }
+          this.cleanupModalOpenAnimation(modalEl);
+        } catch (e) {}
       },
 
       close(force = false) {
@@ -9609,8 +9660,19 @@
         const domId = this.getModalDomId(popped.name);
         const modalEl = document.getElementById(domId);
         if (modalEl) {
+          // 240ms 展开动画在途时关闭：先作废旧代次并取消 WAAPI，再隐藏并清干净内联样式，
+          // 保证快速「关闭 → 重开」同一详情时旧动画不会把新动画的 transform 清掉。
+          this.cancelModalOpenAnimation(modalEl);
           modalEl.classList.add('hidden');
           modalEl.style.zIndex = '';
+        }
+        // 补量入库弹窗出栈：内部状态必须同步复位，避免残留 busy/closed 阻塞下一次打开
+        if (popped.name === 'shoppingCheckinPrompt') {
+          if (typeof shoppingCheckinPromptState !== 'undefined' && shoppingCheckinPromptState) {
+            shoppingCheckinPromptState.closed = true;
+            shoppingCheckinPromptState.busy = false;
+            shoppingCheckinPromptState = null;
+          }
         }
 
         // 幻影退场动画：真实 DOM 已同步隐藏后启动，200ms 缩回源卡片，任何失败不影响主流程
@@ -9637,7 +9699,7 @@
             }
 
             // 2. 恢复滚动高度
-            const scrollable = parentEl.querySelector('.overflow-y-auto') || parentEl;
+            const scrollable = parentEl.querySelector('.m4-body, .overflow-y-auto') || parentEl;
             if (scrollable && parent.scrollTop !== undefined) {
               scrollable.scrollTop = parent.scrollTop;
             }
@@ -9647,9 +9709,36 @@
               PlanReminderScheduler.refreshModalContent();
             }
 
-            // 4. 若父层是 recipeDetail 且从 recipeForm 返回，就地刷新菜谱详情
+            // 4. 详情弹窗从表单返回：先按栈帧自己的 id 拉最新缓存，再整页重绘，杜绝旧 version/旧店名残留
+            if (parent.name === 'ingredientDetail' && popped.name === 'ingredientForm') {
+              const detailId = detailEntityId(parent.payload);
+              const latest =
+                detailId != null && detailId !== ''
+                  ? BentoService.pantry.getById(String(detailId)) || null
+                  : null;
+              if (latest) {
+                parent.payload = latest;
+                this.setupIngredientDetail(latest);
+              }
+            }
             if (parent.name === 'recipeDetail' && popped.name === 'recipeForm') {
-              this.setupRecipeDetail(parent.payload);
+              const detailId = detailEntityId(parent.payload);
+              const latest =
+                detailId != null && detailId !== ''
+                  ? BentoService.recipes.getById(String(detailId)) || null
+                  : null;
+              parent.payload = latest || parent.payload;
+              // setup 只认 id（adapter 另有对象归一包装，静态兜底也必须成立）
+              this.setupRecipeDetail(String(detailEntityId(parent.payload)));
+            }
+            if (parent.name === 'storeDetail' && popped.name === 'storeForm') {
+              const detailId = detailEntityId(parent.payload);
+              const latest =
+                detailId != null && detailId !== ''
+                  ? BentoService.stores.getById(String(detailId)) || null
+                  : null;
+              parent.payload = latest || parent.payload;
+              this.setupStoreDetail(String(detailEntityId(parent.payload)));
             }
           }
           if (typeof PlanReminderScheduler !== 'undefined' && !PlanReminderScheduler.isFormModalActive()) {
@@ -9692,15 +9781,23 @@
           'modalPlanPicker', 'modalDailyDiary', 'modalRecipeForm',
           'modalStoreForm', 'modalIngredientForm', 'modalRecordForm', 'modalShoppingForm',
           'modalPantryRecommend', 'modalToolForm', 'modalWheelWinner', 'modalImageLightbox',
-          'modalExpiredPlanAlert', 'sheetChannelConfirm', 'modalFormGuardConfirm', 'modalPinSettings'
+          'modalExpiredPlanAlert', 'sheetChannelConfirm', 'modalFormGuardConfirm', 'modalPinSettings',
+          'modalShoppingCheckinPrompt'
         ];
         modals.forEach(id => {
           const el = document.getElementById(id);
           if (el) {
+            this.cancelModalOpenAnimation(el);
             el.classList.add('hidden');
             el.style.zIndex = '';
           }
         });
+        // 全量关闭同样必须复位补量入库弹窗的内部状态（物理返回键清理链路）
+        if (typeof shoppingCheckinPromptState !== 'undefined' && shoppingCheckinPromptState) {
+          shoppingCheckinPromptState.closed = true;
+          shoppingCheckinPromptState.busy = false;
+          shoppingCheckinPromptState = null;
+        }
         document.body.classList.remove('modal-open');
         // 全量关闭后焦点不得滞留在任何已隐藏弹窗内：主动释放到 body。
         {
@@ -10372,7 +10469,7 @@
         if (!listEl) return;
 
         if (this.comboboxFiltered.length === 0) {
-          listEl.replaceChildren(createDomElement('div', 'p-3 text-center text-stone-400 bg-white rounded-xl', '无匹配的菜谱或外卖店铺'));
+          listEl.replaceChildren(createDomElement('div', 'm4-card is-quiet p-3 text-center text-[var(--color-ink-tertiary)] text-[11px] font-normal', '无匹配的菜谱或外卖店铺'));
           return;
         }
 
@@ -10398,7 +10495,7 @@
           const textBox = createDomElement('div', 'min-w-0');
           const titleRow = createDomElement('div', 'flex items-center gap-1.5');
           titleRow.append(
-            createDomElement('span', `m4-chip ${item.type === 'cook' ? 'm4-chip-ok' : 'm4-chip-muted'} text-[9px]`, item.group ?? ''),
+            createDomElement('span', `m4-chip ${(item.type === 'recipe' || item.type === 'cook') ? 'm4-chip-ok' : 'm4-chip-muted'} text-[9px]`, item.group ?? ''),
             appendHighlightedText(createDomElement('span', 'text-xs font-semibold text-[var(--color-ink)] truncate'), item.name, keyword)
           );
           const subRow = appendHighlightedText(createDomElement('div', 'text-[10px] font-normal text-[var(--color-ink-tertiary)] truncate'), item.sub, keyword);
@@ -10425,7 +10522,7 @@
         if (triggerText) {
           triggerText.replaceChildren(
             document.createTextNode(`${sanitizeIconText(icon, '🍱')} `),
-            createDomElement('span', 'font-bold text-stone-800', name ?? '')
+            createDomElement('span', 'font-bold text-[var(--color-ink)]', name ?? '')
           );
         }
         this.updatePlanPickerChannelState(val);
@@ -10780,14 +10877,14 @@
       },
 
       selectChannelConfirmOption(el, channel) {
+        // 选中态由 `.m4-card.is-selected` 定义：m4-card 是卡片边框/圆角/内边距的载体，绝不能移除。
         document.querySelectorAll('#channelConfirmOptions .channel-option-card').forEach(card => {
           card.classList.remove('is-selected');
           card.classList.add('m4-card');
           const check = card.querySelector('.channel-opt-check');
           if (check) check.classList.add('hidden');
         });
-        el.classList.remove('m4-card');
-        el.classList.add('is-selected');
+        el.classList.add('m4-card', 'is-selected');
         const check = el.querySelector('.channel-opt-check');
         if (check) check.classList.remove('hidden');
         this.channelConfirmSelected = channel;
@@ -11197,6 +11294,7 @@
             entryButton.addEventListener('click', () => BentoModal.open('ingredientForm'));
             empty.append(entryButton);
             container.replaceChildren(empty);
+            window.DafanIcons?.mount?.(container);
             return;
           }
 
@@ -12486,8 +12584,9 @@
 
     /**
      * 详情弹窗收藏按钮状态同步（M4 / VAN-268）。
-     * DafanIcons.mount 会给节点打 data-dafan-icon-mounted 并整块覆写 innerHTML，
-     * 因此切换 heart ↔ heart-filled 前必须先摘掉 mounted 标记，再走标准 mount 注入。
+     * DafanIcons.mount 用 scope.querySelectorAll('[data-dafan-icon]') 扫描，
+     * 按 DOM 规范不匹配 scope 自身，所以必须挂载到父容器（按钮）而不是图标 span 本身；
+     * 拿到新标记前先摘掉 mounted 标记，heart ↔ heart-filled 才能真实切换。
      */
     function syncDetailFavoriteButton(iconId, textId, buttonId, favorite, idleLabel) {
       const iconNode = document.getElementById(iconId);
@@ -12498,13 +12597,81 @@
         iconNode.setAttribute('data-dafan-icon-size', '17');
         iconNode.removeAttribute('data-dafan-icon-mounted');
         iconNode.style.color = favorite ? 'var(--color-danger)' : '';
-        window.DafanIcons?.mount?.(iconNode);
+        // 父容器挂载才能命中图标节点自身；无父节点时退化为直接写 SVG 标记。
+        const mountScope = button || iconNode.parentElement;
+        if (mountScope) {
+          window.DafanIcons?.mount?.(mountScope);
+        }
+        if (!iconNode.querySelector('svg')) {
+          const markup =
+            window.DafanIcons?.svg?.(favorite ? 'heart-filled' : 'heart', { size: 17 }) || '';
+          if (markup) {
+            iconNode.innerHTML = markup;
+            iconNode.setAttribute('data-dafan-icon-mounted', 'true');
+          }
+        }
       }
       if (textNode) textNode.textContent = favorite ? '已收藏' : idleLabel;
       if (button) {
         button.setAttribute('aria-label', favorite ? '取消收藏' : idleLabel);
         button.setAttribute('aria-pressed', favorite ? 'true' : 'false');
       }
+    }
+
+    /**
+     * 已打开的店铺详情：stores:changed 里只同步栈帧 payload 与顶栏心形键，
+     * 不做整页 setupStoreDetail（getByIdRemote 本身会 emit stores:changed，整页重绘会重入并打断开窗动画）。
+     */
+    function refreshOpenStoreDetail() {
+      const modal = document.getElementById('modalStoreDetail');
+      if (!modal || modal.classList.contains('hidden')) return;
+      const entry = findOpenModalEntry('storeDetail');
+      if (!entry) return;
+      const id = typeof entry.payload === 'object' ? entry.payload?.id : entry.payload;
+      if (id == null || id === '') return;
+      let latest = null;
+      try {
+        latest = BentoService.stores.getById(String(id)) || null;
+      } catch (error) {
+        latest = null;
+      }
+      if (!latest) return;
+      if (entry.payload && typeof entry.payload === 'object') entry.payload = latest;
+      syncDetailFavoriteButton(
+        'storeDetailFavIcon',
+        'storeDetailFavText',
+        'btnStoreDetailFav',
+        !!latest.favorite,
+        '收藏店铺'
+      );
+    }
+
+    /**
+     * 已打开的菜谱详情：只更新栈帧 payload 与收藏键。
+     * 完整结构重绘放在 close() 从 recipeForm 返回时执行，避免打断在跑的步骤计时液面 DOM。
+     */
+    function refreshOpenRecipeDetail() {
+      const modal = document.getElementById('modalRecipeDetail');
+      if (!modal || modal.classList.contains('hidden')) return;
+      const entry = findOpenModalEntry('recipeDetail');
+      if (!entry) return;
+      const id = typeof entry.payload === 'object' ? entry.payload?.id : entry.payload;
+      if (id == null || id === '') return;
+      let latest = null;
+      try {
+        latest = BentoService.recipes.getById(String(id)) || null;
+      } catch (error) {
+        latest = null;
+      }
+      if (!latest) return;
+      if (entry.payload && typeof entry.payload === 'object') entry.payload = latest;
+      syncDetailFavoriteButton(
+        'recipeDetailFavIcon',
+        'recipeDetailFavText',
+        'btnRecipeDetailFav',
+        !!latest.favorite,
+        '收藏菜谱'
+      );
     }
 
     // 只创建受控 <img>：加载失败时移除自身，露出同容器内的 Emoji 兜底文本
@@ -13293,8 +13460,9 @@
         hint.textContent = state.hasStructuredItems
           ? '可只入库已填数量的项，缺量项会原样保留在清单中。'
           : '当前勾选项都缺少标准数量/单位，需全部补填后才能一并入库。';
-        hint.classList.toggle('text-stone-400', state.hasStructuredItems);
-        hint.classList.toggle('text-amber-600', !state.hasStructuredItems);
+        // 语义色：结构化可入库为三级墨色，缺量阻断用杏色警示墨（深色模式自动换令牌）
+        hint.classList.toggle('text-[var(--color-ink-tertiary)]', state.hasStructuredItems);
+        hint.classList.toggle('text-[var(--color-apricot-ink)]', !state.hasStructuredItems);
       }
       setShoppingCheckinPromptBusy(state, false);
       // 打开只构建并展示：不发任何请求
@@ -13600,39 +13768,59 @@
     }
 
     /**
+     * 在弹窗栈中逆序查找指定弹窗名自己的栈帧。
+     * `BentoModal.currentPayload` 永远指向栈顶，叠栈（详情→表单 / 详情→详情）时会读到别人的 payload，
+     * 必须按 name 定位真实栈帧，绝不能拿栈顶数据回填下层详情。
+     */
+    function findOpenModalEntry(modalName) {
+      const modal = typeof BentoModal !== 'undefined' ? BentoModal : null;
+      if (!modal) return null;
+      const stack = Array.isArray(modal.modalStack) ? modal.modalStack : [];
+      for (let i = stack.length - 1; i >= 0; i -= 1) {
+        const entry = stack[i];
+        if (entry && entry.name === modalName) return entry;
+      }
+      return null;
+    }
+
+    /**
      * M4 动效 #13：食材详情打开时，消耗/编辑后的余量与保质期水位就地刷新。
-     * 只在详情弹窗可见且 payload 匹配时重跑 setupIngredientDetail，避免影响其它页面。
+     * 只刷新「食材详情」自己的栈帧，绝不消费栈顶 recipeDetail 等其它弹窗的 payload，
+     * 否则会把菜谱对象渲染进食材详情 DOM（叠栈跨层污染）。
      */
     function refreshOpenIngredientDetail() {
       const modal = document.getElementById('modalIngredientDetail');
       if (!modal || modal.classList.contains('hidden')) return;
-      const payload = BentoModal.currentPayload;
-      if (!payload) return;
-      // pantry:changed 可能由编辑保存或家庭云同步触发：payload 可能只是旧 DTO 快照，
-      // 必须先按 id 读缓存里的最新对象，否则会用旧余量/version 覆盖刚落地的新值。
-      const id = typeof payload === 'object' ? payload?.id : payload;
+      const entry = findOpenModalEntry('ingredientDetail');
+      if (!entry) return;
+      const id = typeof entry.payload === 'object' ? entry.payload?.id : entry.payload;
+      if (id == null || id === '') return;
       let latest = null;
-      if (id != null && id !== '') {
-        try {
-          latest = BentoService.pantry.getById(String(id)) || null;
-        } catch (error) {
-          latest = null;
-        }
-      }
-      if (latest) {
-        const top = BentoModal.getTop?.();
-        if (top && top.name === 'ingredientDetail') top.payload = latest;
-        BentoModal.currentPayload = latest;
-      }
       try {
-        BentoModal.setupIngredientDetail(latest || payload);
+        latest = BentoService.pantry.getById(String(id)) || null;
+      } catch (error) {
+        latest = null;
+      }
+      // 缓存里已无该食材（删除/家庭同步移除）：宁可不重绘，也绝不回退渲染非食材对象。
+      if (!latest) return;
+      entry.payload = latest;
+      try {
+        BentoModal.setupIngredientDetail(latest);
       } catch (error) {
         // 刷新失败不影响主流程，下次打开时会重新装配
       }
     }
 
     // 订阅总线事件
-    BentoBus.on('stores:changed', () => renderStores());    BentoBus.on('recipes:changed', () => renderRecipes());
+    BentoBus.on('stores:changed', () => {
+      renderStores();
+      // 收藏/编辑落库后同步已打开的店铺详情栈帧与顶栏心形键（不做整页重绘，避免 getByIdRemote 重入）
+      refreshOpenStoreDetail();
+    });
+    BentoBus.on('recipes:changed', () => {
+      renderRecipes();
+      refreshOpenRecipeDetail();
+    });
     BentoBus.on('pantry:changed', () => {
       renderInventory();
       // M4 动效 #13：消耗后若食材详情仍开着，就地刷新余量跳字与保质期水位，无需重开弹窗
@@ -16819,7 +17007,7 @@
         document.documentElement.style.overflow = 'hidden';
         document.body.style.overflow = 'hidden';
 
-        const openModalCard = document.querySelector('div[id^="modal"]:not(.hidden) .overflow-y-auto');
+        const openModalCard = document.querySelector('div[id^="modal"]:not(.hidden) .m4-body, div[id^="modal"]:not(.hidden) .overflow-y-auto');
         let savedModalCardOverflow = null;
         if (openModalCard) {
           savedModalCardOverflow = openModalCard.style.overflow;

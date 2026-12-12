@@ -3001,6 +3001,250 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     await navigate(baseUrl);
   }, 240000);
 
+  /**
+   * M4-AC4 专用 fetch 契约夹具：只替换数据来源，不 stub 任何 BentoService 业务方法。
+   * adapter 的校验 → POST/PUT → 写缓存 → 总线事件 → 栈帧刷新全链路保持真实执行。
+   * （本常量分三段拼接，避免单次编辑过大。）
+   */
+  const M4_AC4_MOCK_HEAD = `(() => {
+    const nativeFetch = window.fetch.bind(window);
+    const iso = () => new Date().toISOString();
+    const state = { requests: [], ingredients: {}, stores: {}, recipes: {}, lists: [], seq: 0 };
+    const json = (data, status) => new Response(
+      JSON.stringify({ success: true, data, error: null }),
+      { status: status || 200, headers: { 'Content-Type': 'application/json' } }
+    );
+    const fail = (status, code, message) => new Response(
+      JSON.stringify({ success: false, data: null, error: { code, message } }),
+      { status, headers: { 'Content-Type': 'application/json' } }
+    );
+    const ingredientDto = (item) => ({
+      id: item.id, name: item.name, category: item.category, imagePath: item.imagePath,
+      quantity: item.quantity, unit: item.unit, purchaseDate: item.purchaseDate,
+      expiryDate: item.expiryDate, minStock: item.minStock, maxStock: item.maxStock,
+      opened: false, location: item.location, notes: null, status: 'NORMAL', batches: [],
+      version: item.version, createdAt: item.createdAt || iso(), updatedAt: iso()
+    });
+    const storeDto = (s) => ({
+      id: s.id, name: s.name, imagePath: null, address: s.address, storeType: null,
+      cuisine: s.cuisine, averageCost: s.averageCost, supportsDineIn: s.supportsDineIn,
+      supportsTakeout: s.supportsTakeout, contact: s.contact, businessHours: s.businessHours,
+      rating: s.rating, recommendedDishes: s.recommendedDishes, avoidDishes: null,
+      tagsText: null, notes: s.notes, mealTypes: [], menuItems: s.menuItems || [],
+      favorite: s.favorite, version: s.version, createdAt: s.createdAt || iso(), updatedAt: iso()
+    });
+    const recipeDto = (r) => ({
+      id: r.id, name: r.name, category: r.category, imagePath: null,
+      cookingTimeMinutes: r.cookingTimeMinutes, difficulty: r.difficulty, spicyLevel: null,
+      servings: null, calories: r.calories, ingredientsText: null, sourceNote: null, notes: null,
+      favorite: r.favorite, enabledForRecommendation: true, version: r.version,
+      ingredients: [], steps: [], tools: [], tags: [], mealTypes: [], mealRoles: [],
+      createdAt: iso(), updatedAt: iso()
+    });
+    const listDto = (list) => ({
+      id: list.id, name: list.name, status: 'ACTIVE', version: list.version,
+      items: list.items.map((item) => Object.assign({}, item)),
+      createdAt: iso(), updatedAt: iso()
+    });
+    const readBody = (init) => {
+      try { return init && init.body ? JSON.parse(String(init.body)) : {}; } catch (e) { return {}; }
+    };
+  `;
+
+  /** M4-AC4 路由层：按后端契约返回 DTO，并校验 version；版本不符返回真实 409。 */
+  const M4_AC4_MOCK_ROUTES = `
+    const route = async (method, parts, body) => {
+      const root = parts[0];
+      const id = parts[1];
+      const action = parts[2];
+      if (root === 'diners') return json({ items: [], total: 0, page: 1, pageSize: 100 });
+      if (root === 'dashboard') return json({});
+      if (root === 'settings') return json({});
+      if (root === 'kitchen') return json({ items: [] });
+      if (root === 'ingredients') {
+        if (method === 'GET' && !id) {
+          const items = Object.keys(state.ingredients).map((key) => ingredientDto(state.ingredients[key]));
+          return json({ items, total: items.length, page: 1, pageSize: 100 });
+        }
+        if (method === 'GET' && id && !action) {
+          const item = state.ingredients[id];
+          return item ? json(ingredientDto(item)) : fail(404, 'INGREDIENT_NOT_FOUND', '食材不存在');
+        }
+        if (method === 'PUT' && id && !action) {
+          const item = state.ingredients[id];
+          if (!item) return fail(404, 'INGREDIENT_NOT_FOUND', '食材不存在');
+          if (Number(body.version) !== Number(item.version)) return fail(409, 'VERSION_CONFLICT', '版本冲突');
+          if (body.name !== undefined) item.name = body.name;
+          if (body.category !== undefined) item.category = body.category;
+          if (body.unit !== undefined) item.unit = body.unit;
+          if (body.quantity !== undefined) item.quantity = body.quantity;
+          if (body.imagePath !== undefined) item.imagePath = body.imagePath;
+          if (body.location !== undefined) item.location = body.location;
+          if (body.expiryDate !== undefined) item.expiryDate = body.expiryDate;
+          if (body.purchaseDate !== undefined) item.purchaseDate = body.purchaseDate;
+          if (body.minStock !== undefined) item.minStock = body.minStock;
+          item.version = Number(item.version) + 1;
+          return json(ingredientDto(item));
+        }
+        if (method === 'POST' && id && action === 'consume') {
+          const item = state.ingredients[id];
+          if (!item) return fail(404, 'INGREDIENT_NOT_FOUND', '食材不存在');
+          if (Number(body.ingredientVersion) !== Number(item.version))
+            return fail(409, 'VERSION_CONFLICT', '食材版本冲突');
+          if (body.mode === 'ALL') item.quantity = 0;
+          else item.quantity = Math.max(0, Number(item.quantity) - Number(body.quantity));
+          item.version = Number(item.version) + 1;
+          return json({
+            mode: body.mode,
+            consumedQuantity: body.quantity == null ? null : body.quantity,
+            consumedUnit: body.unit || item.unit,
+            allocations: [], incompatibleBatchIds: [], inventoryLogIds: [],
+            ingredient: ingredientDto(item)
+          });
+        }
+      }
+      if (root === 'stores') {
+        if (method === 'GET' && !id) {
+          const items = Object.keys(state.stores).map((key) => storeDto(state.stores[key]));
+          return json({ items, total: items.length, page: 1, pageSize: 100 });
+        }
+        if (method === 'GET' && id && !action) {
+          const store = state.stores[id];
+          return store ? json(storeDto(store)) : fail(404, 'STORE_NOT_FOUND', '店铺不存在');
+        }
+        if (method === 'POST' && id && action === 'favorite') {
+          const store = state.stores[id];
+          if (!store) return fail(404, 'STORE_NOT_FOUND', '店铺不存在');
+          if (Number(body.version) !== Number(store.version)) return fail(409, 'VERSION_CONFLICT', '版本冲突');
+          store.favorite = body.favorite === true;
+          store.version = Number(store.version) + 1;
+          return json(storeDto(store));
+        }
+        if (method === 'PUT' && id && !action) {
+          const store = state.stores[id];
+          if (!store) return fail(404, 'STORE_NOT_FOUND', '店铺不存在');
+          if (Number(body.version) !== Number(store.version)) return fail(409, 'VERSION_CONFLICT', '版本冲突');
+          if (body.name !== undefined) store.name = body.name;
+          if (body.cuisine !== undefined) store.cuisine = body.cuisine;
+          if (body.averageCost !== undefined) store.averageCost = body.averageCost;
+          if (body.contact !== undefined) store.contact = body.contact;
+          if (body.businessHours !== undefined) store.businessHours = body.businessHours;
+          if (body.address !== undefined) store.address = body.address;
+          if (body.notes !== undefined) store.notes = body.notes;
+          if (body.supportsDineIn !== undefined) store.supportsDineIn = body.supportsDineIn;
+          if (body.supportsTakeout !== undefined) store.supportsTakeout = body.supportsTakeout;
+          if (body.menuItems !== undefined) store.menuItems = body.menuItems;
+          store.version = Number(store.version) + 1;
+          return json(storeDto(store));
+        }
+      }
+      if (root === 'recipes') {
+        if (method === 'GET' && !id) {
+          const items = Object.keys(state.recipes).map((key) => recipeDto(state.recipes[key]));
+          return json({ items, total: items.length, page: 1, pageSize: 100 });
+        }
+        if (method === 'GET' && id && !action) {
+          const recipe = state.recipes[id];
+          return recipe ? json(recipeDto(recipe)) : fail(404, 'RECIPE_NOT_FOUND', '菜谱不存在');
+        }
+        if (method === 'POST' && id && action === 'favorite') {
+          const recipe = state.recipes[id];
+          if (!recipe) return fail(404, 'RECIPE_NOT_FOUND', '菜谱不存在');
+          if (Number(body.version) !== Number(recipe.version)) return fail(409, 'VERSION_CONFLICT', '版本冲突');
+          recipe.favorite = body.favorite === true;
+          recipe.version = Number(recipe.version) + 1;
+          return json(recipeDto(recipe));
+        }
+      }
+      if (root === 'shopping-lists') {
+        if (method === 'GET' && !id) return json(state.lists.map(listDto));
+        if (method === 'GET' && id) {
+          const list = state.lists.find((entry) => entry.id === id);
+          return list ? json(listDto(list)) : fail(404, 'SHOPPING_LIST_NOT_FOUND', '清单不存在');
+        }
+        if (method === 'POST' && id && action === 'items') {
+          const list = state.lists.find((entry) => entry.id === id);
+          if (!list) return fail(404, 'SHOPPING_LIST_NOT_FOUND', '清单不存在');
+          if (Number(body.version) !== Number(list.version)) return fail(409, 'VERSION_CONFLICT', '版本冲突');
+          state.seq += 1;
+          list.items.push({
+            id: 'm4-ac4-item-' + state.seq,
+            ingredientNameSnapshot: body.ingredientName,
+            ingredientId: null,
+            quantity: body.quantity == null ? null : body.quantity,
+            unit: body.unit == null ? null : body.unit,
+            amountText: body.amountText == null ? null : body.amountText,
+            category: body.category == null ? null : body.category,
+            sourceType: body.sourceType || 'MANUAL',
+            completed: body.completed === true,
+            notes: null,
+            version: 1,
+            createdAt: iso(),
+            updatedAt: iso()
+          });
+          list.version = Number(list.version) + 1;
+          return json(listDto(list));
+        }
+      }
+      if (method === 'GET') return json([]);
+      return json({});
+    };
+  `;
+
+  /** M4-AC4 收尾：安装 fetch 拦截 + 种子数据 + 可用 reload 入口。 */
+  const M4_AC4_MOCK_TAIL = `
+    window.fetch = async function (input, init) {
+      const raw = typeof input === 'string' ? input : (input && input.url) || '';
+      let url = null;
+      try { url = new URL(raw, location.origin); } catch (e) { url = null; }
+      if (!url || url.origin !== location.origin || url.pathname.indexOf('/api/v1/') !== 0) {
+        return nativeFetch(input, init);
+      }
+      const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+      const parts = url.pathname.slice('/api/v1/'.length).split('/').filter(Boolean);
+      const body = readBody(init);
+      const response = await route(method, parts, body);
+      state.requests.push({ method, path: url.pathname, query: url.search, body, status: response.status });
+      return response;
+    };
+    state.ingredients['m4-ac4-pantry'] = {
+      id: 'm4-ac4-pantry', name: '番茄', category: '蔬菜', imagePath: '🍅',
+      quantity: 500, unit: 'GRAM', purchaseDate: null, expiryDate: null,
+      minStock: null, maxStock: null, location: '冷藏室', version: 1
+    };
+    state.stores['m4-ac4-store'] = {
+      id: 'm4-ac4-store', name: '巷口汤铺', cuisine: '滋补靓汤', averageCost: 38,
+      supportsDineIn: true, supportsTakeout: true, contact: '021-12345678',
+      businessHours: '11:00-21:00', rating: 4.8, recommendedDishes: '老鸭汤',
+      address: '某路 1 号', notes: '汤底现熬',
+      menuItems: [{ name: '老鸭汤', price: 45, icon: '🍲', desc: null, isSignature: true, sortOrder: 0 }],
+      favorite: false, version: 1
+    };
+    state.recipes['m4-ac4-recipe'] = {
+      id: 'm4-ac4-recipe', name: '番茄炖牛腩', category: '暖胃炖菜', cookingTimeMinutes: 30,
+      difficulty: '简单', calories: 320, favorite: false, version: 1
+    };
+    state.lists.push({ id: 'm4-ac4-list', name: '购物补货清单', version: 1, items: [] });
+    window.BentoService.plans.data = [{
+      id: 'm4-ac4-plan', date: '2026-12-12', time: '12:30', slot: '午餐',
+      targetType: 'store', channel: 'takeout', type: 'takeout',
+      targetId: 'm4-ac4-store', title: '巷口汤铺', isCompleted: false
+    }];
+    window.__m4Ac4 = {
+      state,
+      async reload() {
+        await window.BentoService.pantry.reload();
+        await window.BentoService.stores.reload();
+        await window.BentoService.recipes.reload();
+        await window.BentoService.shopping.reload();
+        await window.DafanDinerAdapter.loadActiveDiners();
+      }
+    };
+    return true;
+  })()`;
+
+  const M4_AC4_INSTALL_MOCK = M4_AC4_MOCK_HEAD + M4_AC4_MOCK_ROUTES + M4_AC4_MOCK_TAIL;
+
   /** M4-AC2 / M4-AC3 复用的夹具：菜谱 + 两种食材 + 内存消耗（不发真实请求）。 */
   const M4_SEED_TIMER_AND_PANTRY = `(() => {
     const recipe = {
@@ -3722,6 +3966,380 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     await chrome!.ws.send('Emulation.setEmulatedMedia', { features: [] });
     await navigate(baseUrl);
   }, 200000);
+
+  interface M4Ac4Result {
+    addRequestName: string | null;
+    addRequestAmount: string | null;
+    shoppingNames: string[];
+    shoppingQuantity: number | null;
+    shoppingUnit: string | null;
+    detailClosedAfterAdd: boolean;
+    stockBefore: string;
+    stockAfterSave: string;
+    versionBeforeEdit: number | null;
+    versionAfterSave: number | null;
+    formClosedAfterSave: boolean;
+    consumeVersion: number | null;
+    consumeStatus: number | null;
+    conflictCount: number;
+    stockAfterConsume: string;
+    detailVisibleAfterConsume: boolean;
+    ingredientNameAfterEmit: string;
+    recipeNameAfterEmit: string;
+    topAfterEmit: string;
+    favIconBefore: string | null;
+    favIconAfter: string | null;
+    favSvgMounted: boolean;
+    favSvgFill: boolean;
+    favPressed: string | null;
+    storeVersionAfterFav: number | null;
+    storeNameAfterSave: string;
+    storeVersionAfterSave: number | null;
+    recipeFavIcon: string | null;
+    recipeFavSvgMounted: boolean;
+    recipeFavPressed: string | null;
+    channelSheetVisible: boolean;
+    channelCardCount: number;
+    secondCardKeepsM4Card: boolean;
+    secondCardSelected: boolean;
+    firstCardDeselected: boolean;
+    secondCardBorderWidth: number;
+    fridgeSvgMounted: boolean;
+    comboboxOpen: boolean;
+    recipeChipOk: boolean;
+    recipeChipMuted: boolean;
+    darkChipColor: string;
+    darkChipBackground: string;
+    darkChipContrast: number;
+    errors: string[];
+  }
+
+  it('M4-AC4 真实适配器联动：加入清单 / 编辑返回版本递增 / 收藏 SVG / 渠道卡与空态', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
+    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 460))`);
+    const installed = await chrome!.ws.evaluate<boolean>(M4_AC4_INSTALL_MOCK);
+    expect(installed, 'M4-AC4 fetch 契约夹具安装失败').toBe(true);
+    await chrome!.ws.evaluate<void>(`window.__m4Ac4.reload()`);
+    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 320))`);
+
+    const result = await chrome!.ws.evaluate<M4Ac4Result>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const errors = [];
+        const mock = window.__m4Ac4;
+        const requests = mock.state.requests;
+        const hidden = (id) => {
+          const el = document.getElementById(id);
+          return !el || el.classList.contains('hidden');
+        };
+        const frameOf = (name) =>
+          window.BentoModal.modalStack.find((entry) => entry.name === name) || null;
+
+        // ---- 1. 食材详情底栏「加入清单」：对象入参必须归一为真实 ID ----
+        window.BentoModal.closeAll();
+        await wait(160);
+        window.BentoModal.open('ingredientDetail', 'm4-ac4-pantry');
+        await wait(460);
+        const addMark = requests.length;
+        const addButton = document.querySelector(
+          '#modalIngredientDetail .m4-detail-foot .lip-btn-primary',
+        );
+        if (!addButton) errors.push('addToShopping: 底栏「加入清单」按钮缺失');
+        if (addButton) addButton.click();
+        await wait(680);
+        const addRequest = requests
+          .slice(addMark)
+          .find(
+            (entry) => entry.method === 'POST' && entry.path.endsWith('/items'),
+          );
+        const shoppingItems = window.BentoService.shopping.getAll();
+        const shoppingFirst = shoppingItems[0] || null;
+
+        // ---- 2. 编辑保存返回 → 快捷消耗版本递增 + 叠栈不跨层污染 ----
+        window.BentoModal.open('ingredientDetail', 'm4-ac4-pantry');
+        await wait(460);
+        const stockBefore = document.getElementById('ingredientDetailStock').textContent.trim();
+        const versionBeforeEdit = frameOf('ingredientDetail')?.payload?.version ?? null;
+        document.getElementById('btnEditIngredientDetail').click();
+        await wait(320);
+        if (hidden('modalIngredientForm')) errors.push('ingredientForm: 编辑弹窗未打开');
+        document.getElementById('formIngStockNum').value = '600';
+        document
+          .querySelector('#modalIngredientForm form')
+          .dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+        await wait(900);
+        const stockAfterSave = document.getElementById('ingredientDetailStock').textContent.trim();
+        const versionAfterSave = frameOf('ingredientDetail')?.payload?.version ?? null;
+        const formClosedAfterSave = hidden('modalIngredientForm');
+        const consumeMark = requests.length;
+        document.getElementById('ingredientDetailConsume-100').click();
+        await wait(1100);
+        const consumeRequest = requests
+          .slice(consumeMark)
+          .find((entry) => entry.method === 'POST' && entry.path.endsWith('/consume'));
+        const conflictCount = requests.filter(
+          (entry) =>
+            entry.method === 'POST' && entry.path.endsWith('/consume') && entry.status === 409,
+        ).length;
+        const stockAfterConsume = document.getElementById('ingredientDetailStock').textContent.trim();
+        const detailVisibleAfterConsume = !hidden('modalIngredientDetail');
+
+        // 叠开菜谱详情后触发 pantry:changed：食材详情必须仍渲染食材自己
+        window.BentoModal.open('recipeDetail', 'm4-ac4-recipe');
+        await wait(520);
+        window.BentoBus.emit('pantry:changed');
+        await wait(220);
+        const ingredientNameAfterEmit = document
+          .getElementById('ingredientDetailName')
+          .textContent.trim();
+        const recipeNameAfterEmit = document.getElementById('recipeDetailName').textContent.trim();
+        const topAfterEmit = window.BentoModal.getTop()?.name || 'none';
+        window.BentoModal.closeAll();
+        await wait(240);
+
+        // ---- 3. 店铺/菜谱详情顶栏收藏 SVG 与 storeForm 返回刷新 ----
+        window.BentoModal.open('storeDetail', 'm4-ac4-store');
+        await wait(520);
+        const favIconBefore = document
+          .getElementById('storeDetailFavIcon')
+          .getAttribute('data-dafan-icon');
+        document.getElementById('btnStoreDetailFav').click();
+        await wait(700);
+        const favIconNode = document.getElementById('storeDetailFavIcon');
+        const favIconAfter = favIconNode.getAttribute('data-dafan-icon');
+        const favSvgNode = favIconNode.querySelector('svg');
+        const favSvgMounted = !!favSvgNode;
+        const favSvgFill = favSvgNode
+          ? favSvgNode.innerHTML.indexOf('fill="currentColor"') >= 0
+          : false;
+        const favPressed = document
+          .getElementById('btnStoreDetailFav')
+          .getAttribute('aria-pressed');
+        const storeVersionAfterFav = frameOf('storeDetail')?.payload?.version ?? null;
+        document.getElementById('btnEditStoreDetail').click();
+        await wait(420);
+        if (hidden('modalStoreForm')) errors.push('storeForm: 编辑弹窗未打开');
+        document.getElementById('formStoreName').value = '巷口汤铺·新店';
+        document
+          .querySelector('#modalStoreForm form')
+          .dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+        await wait(980);
+        const storeNameAfterSave = document.getElementById('storeDetailName').textContent.trim();
+        const storeVersionAfterSave = frameOf('storeDetail')?.payload?.version ?? null;
+
+        window.BentoModal.closeAll();
+        await wait(240);
+        window.BentoModal.open('recipeDetail', 'm4-ac4-recipe');
+        await wait(520);
+        document.getElementById('btnRecipeDetailFav').click();
+        await wait(700);
+        const recipeFavIcon = document
+          .getElementById('recipeDetailFavIcon')
+          .getAttribute('data-dafan-icon');
+        const recipeFavSvgMounted = !!document.querySelector('#recipeDetailFavIcon svg');
+        const recipeFavPressed = document
+          .getElementById('btnRecipeDetailFav')
+          .getAttribute('aria-pressed');
+        window.BentoModal.closeAll();
+        await wait(240);
+        // ---- 4a. 渠道确认底页：切换后必须保留 .m4-card ----
+        window.BentoModal.openChannelConfirmSheet('m4-ac4-plan');
+        await wait(420);
+        const channelSheetVisible = !hidden('sheetChannelConfirm');
+        const cards = Array.from(
+          document.querySelectorAll('#channelConfirmOptions .channel-option-card'),
+        );
+        const channelCardCount = cards.length;
+        if (cards[1]) cards[1].click();
+        await wait(180);
+        const secondCardKeepsM4Card = cards[1] ? cards[1].classList.contains('m4-card') : false;
+        const secondCardSelected = cards[1] ? cards[1].classList.contains('is-selected') : false;
+        const firstCardDeselected = cards[0] ? !cards[0].classList.contains('is-selected') : false;
+        const secondCardBorderWidth = cards[1]
+          ? parseFloat(getComputedStyle(cards[1]).borderTopWidth) || 0
+          : 0;
+        window.BentoModal.closeAll();
+        await wait(240);
+
+        // ---- 4b. 空冰箱配菜 SVG + 排餐下拉自烹徽标 + 深色 chip 对比度 ----
+        window.BentoService.pantry.data = [];
+        window.BentoModal.open('pantryRecommend');
+        await wait(720);
+        const fridgeSlot = document.querySelector(
+          '#pantryRecommendContent [data-dafan-icon="fridge"]',
+        );
+        const fridgeSvgMounted = !!fridgeSlot && !!fridgeSlot.querySelector('svg');
+        window.BentoModal.closeAll();
+        await wait(240);
+
+        window.BentoModal.open('planPicker', {
+          targetType: 'recipe',
+          targetId: 'm4-ac4-recipe',
+        });
+        await wait(440);
+        document.getElementById('comboboxTriggerBtn').click();
+        await wait(300);
+        const comboboxOpen = !hidden('comboboxDropdown');
+        const rows = Array.from(
+          document.querySelectorAll('#comboboxOptionsList .bento-combobox-item'),
+        );
+        const recipeRows = rows.filter(
+          (row) => (row.textContent || '').indexOf('自烹菜谱') >= 0,
+        );
+        const recipeChipOk =
+          recipeRows.length > 0 && recipeRows.every((row) => !!row.querySelector('.m4-chip-ok'));
+        const recipeChipMuted = recipeRows.some((row) => !!row.querySelector('.m4-chip-muted'));
+        const chip = recipeRows.length ? recipeRows[0].querySelector('.m4-chip-ok') : null;
+
+        window.setAppTheme('dark');
+        await wait(700);
+        const darkChipColor = chip ? getComputedStyle(chip).color : '';
+        const darkChipBackground = chip ? getComputedStyle(chip).backgroundColor : '';
+        const darkChipContrast = (() => {
+          const parse = (value) => {
+            const match = /rgba?\\(([^)]+)\\)/.exec(value || '');
+            if (!match) return null;
+            const parts = match[1].split(',').map((part) => parseFloat(part.trim()));
+            return parts.length >= 3 ? parts.slice(0, 3) : null;
+          };
+          const lin = (channel) => {
+            const value = channel / 255;
+            return value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+          };
+          const lum = (rgb) => 0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2]);
+          const fg = parse(darkChipColor);
+          const bg = parse(darkChipBackground);
+          if (!fg || !bg) return 0;
+          const l1 = lum(fg);
+          const l2 = lum(bg);
+          return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+        })();
+        window.setAppTheme('light');
+        window.BentoModal.closeAll();
+        await wait(420);
+
+        return {
+          addRequestName: addRequest && addRequest.body ? addRequest.body.ingredientName : null,
+          addRequestAmount:
+            addRequest && addRequest.body
+              ? addRequest.body.amountText ||
+                String(addRequest.body.quantity || '') + String(addRequest.body.unit || '')
+              : null,
+          shoppingNames: shoppingItems.map((item) => item.name),
+          shoppingQuantity: shoppingFirst ? shoppingFirst.quantity : null,
+          shoppingUnit: shoppingFirst ? shoppingFirst.unitKey : null,
+          detailClosedAfterAdd: hidden('modalIngredientDetail'),
+          stockBefore,
+          stockAfterSave,
+          versionBeforeEdit,
+          versionAfterSave,
+          formClosedAfterSave,
+          consumeVersion:
+            consumeRequest && consumeRequest.body ? consumeRequest.body.ingredientVersion : null,
+          consumeStatus: consumeRequest ? consumeRequest.status : null,
+          conflictCount,
+          stockAfterConsume,
+          detailVisibleAfterConsume,
+          ingredientNameAfterEmit,
+          recipeNameAfterEmit,
+          topAfterEmit,
+          favIconBefore,
+          favIconAfter,
+          favSvgMounted,
+          favSvgFill,
+          favPressed,
+          storeVersionAfterFav,
+          storeNameAfterSave,
+          storeVersionAfterSave,
+          recipeFavIcon,
+          recipeFavSvgMounted,
+          recipeFavPressed,
+          channelSheetVisible,
+          channelCardCount,
+          secondCardKeepsM4Card,
+          secondCardSelected,
+          firstCardDeselected,
+          secondCardBorderWidth,
+          fridgeSvgMounted,
+          comboboxOpen,
+          recipeChipOk,
+          recipeChipMuted,
+          darkChipColor,
+          darkChipBackground,
+          darkChipContrast,
+          errors,
+        };
+      })()`);
+
+    console.info(`[chromium-safe-area] M4-AC4 实际值 ${JSON.stringify(result)}`);
+    expect(result.errors, `M4-AC4 页面内错误：${result.errors.join('; ')}`).toEqual([]);
+
+    // 1. 加入清单：对象入参归一为 ID，真实发出购物清单新增请求，名称不得被污染
+    expect(result.addRequestName, '加入清单必须按真实食材名创建购物项').toBe('番茄');
+    expect(String(result.addRequestName), '购物项名称不得拼接「手动补货」等污染串').not.toContain(
+      '手动补货',
+    );
+    // 购物项规格：结构化 quantity+unit 直传后端（amountText 仅保留用户原文，标准写法不带）
+    expect(
+      String(result.addRequestAmount || '').replace('GRAM', 'g'),
+      '购物项规格必须为 1g（允许后端枚举写法 1GRAM）',
+    ).toBe('1g');
+    expect(result.shoppingNames, '缓存应收到纯净食材名条目').toContain('番茄');
+    expect(result.shoppingQuantity, '购物项应携带结构化数量 1').toBe(1);
+    expect(result.shoppingUnit, '购物项应携带标准单位 GRAM').toBe('GRAM');
+    expect(result.detailClosedAfterAdd, '加入清单成功后食材详情必须自动关闭').toBe(true);
+
+    // 2. 编辑返回后余量刷新 + 快捷消耗携带递增版本 + 叠栈不跨层污染
+    expect(result.stockBefore, '初始余量应为 500 g').toBe('500 g');
+    expect(result.versionBeforeEdit, '初始栈帧版本应为 1').toBe(1);
+    expect(result.formClosedAfterSave, '保存成功后食材表单必须关闭').toBe(true);
+    expect(result.stockAfterSave, '编辑保存返回后余量应刷新为 600 g').toBe('600 g');
+    expect(result.versionAfterSave, '保存返回后栈帧 version 必须递增到 2').toBe(2);
+    expect(result.consumeVersion, '快捷消耗必须携带最新版本 2（零 409）').toBe(2);
+    expect(result.consumeStatus, '快捷消耗请求必须成功').toBe(200);
+    expect(result.conflictCount, '任意一次消耗都不得触发版本冲突').toBe(0);
+    expect(result.detailVisibleAfterConsume, '消耗完成后食材详情应仍可见').toBe(true);
+    expect(result.stockAfterConsume, '消耗 100g 后余量应刷新为 500 g').toBe('500 g');
+    expect(result.topAfterEmit, '叠栈后栈顶必须是菜谱详情').toBe('recipeDetail');
+    expect(result.ingredientNameAfterEmit, 'pantry:changed 不得把菜谱对象渲染进食材详情').toBe(
+      '番茄',
+    );
+    expect(result.recipeNameAfterEmit, '菜谱详情自身内容必须正确').toBe('番茄炖牛腩');
+
+    // 3. 收藏 SVG 切换与表单返回刷新
+    expect(result.favIconBefore, '店铺详情初始收藏图标必须是 heart').toBe('heart');
+    expect(result.favIconAfter, '收藏后图标必须切换为 heart-filled').toBe('heart-filled');
+    expect(result.favSvgMounted, '收藏图标必须真实挂载 <svg>').toBe(true);
+    expect(result.favSvgFill, 'heart-filled 路径必须带 fill="currentColor"').toBe(true);
+    expect(result.favPressed, '收藏按钮 aria-pressed 必须同步为 true').toBe('true');
+    expect(result.storeVersionAfterFav, '收藏后店铺栈帧版本必须递增到 2').toBe(2);
+    expect(result.storeNameAfterSave, 'storeForm 返回后店名必须立即刷新').toBe('巷口汤铺·新店');
+    expect(result.storeVersionAfterSave, 'storeForm 保存后栈帧版本必须递增到 3').toBe(3);
+    expect(result.recipeFavIcon, '菜谱收藏后图标必须切换为 heart-filled').toBe('heart-filled');
+    expect(result.recipeFavSvgMounted, '菜谱收藏图标必须真实挂载 <svg>').toBe(true);
+    expect(result.recipeFavPressed, '菜谱收藏按钮 aria-pressed 必须同步为 true').toBe('true');
+
+    // 4. 渠道确认卡 + 空冰箱 SVG + 排餐下拉徽标 + 深色对比度
+    expect(result.channelSheetVisible, '渠道确认底页必须打开').toBe(true);
+    expect(result.channelCardCount, '双渠道店铺应渲染 2 张渠道卡').toBe(2);
+    expect(result.secondCardKeepsM4Card, '切换选中不得移除 .m4-card').toBe(true);
+    expect(result.secondCardSelected, '第 2 张卡必须获得 is-selected').toBe(true);
+    expect(result.firstCardDeselected, '第 1 张卡必须取消 is-selected').toBe(true);
+    expect(result.secondCardBorderWidth, '选中卡边框宽度必须 > 0').toBeGreaterThan(0);
+    expect(result.fridgeSvgMounted, '空冰箱分支必须挂载 fridge SVG').toBe(true);
+    expect(result.comboboxOpen, '排餐下拉必须展开').toBe(true);
+    expect(result.recipeChipOk, '自烹菜谱项徽标必须为 m4-chip-ok').toBe(true);
+    expect(result.recipeChipMuted, '自烹菜谱项不得回落到 m4-chip-muted').toBe(false);
+    expect(
+      result.darkChipContrast,
+      `深色 .m4-chip-ok 对比度 ${result.darkChipContrast.toFixed(2)}（${result.darkChipColor} on ${result.darkChipBackground}）必须 ≥ 4.5:1`,
+    ).toBeGreaterThanOrEqual(4.5);
+
+    await navigate(baseUrl);
+  }, 240000);
 });
 
 describe.skipIf(!enableChromiumSuite)('Chromium 环境门禁', () => {
