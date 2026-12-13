@@ -356,6 +356,8 @@ const DAFAN_ILLUSTRATION_KEYS = [
   'empty-store',
   'empty-record',
   'empty-favorite',
+  'empty-tool',
+  'empty-plan',
 ] as const;
 
 describe('离线资产迁移完整性', () => {

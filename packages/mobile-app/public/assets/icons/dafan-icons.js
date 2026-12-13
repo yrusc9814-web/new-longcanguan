@@ -123,6 +123,8 @@
       '<circle cx="18" cy="18.5" r="2.5"/><path d="M8.3 10.8l7.4-4"/>' +
       '<path d="M8.3 13.2l7.4 4"/>',
     clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5.4l3.4 2"/>',
+    'map-pin':
+      '<path d="M12 21s7-5.9 7-11a7 7 0 1 0-14 0c0 5.1 7 11 7 11z"/><circle cx="12" cy="10" r="2.6"/>',
     timer:
       '<circle cx="12" cy="13.8" r="7.2"/><path d="M9.5 3.2h5"/><path d="M12 3.2v3.4"/>' +
       '<path d="M12 10.2v3.6l2.6 1.6"/><path d="M18.4 7.4l1.5-1.5"/>',
@@ -302,6 +304,26 @@
         '<path d="M16 33h64"/>' +
         '<path d="M24 26.5h9"/>' +
         '<polygon points="48 39 51.6 48.2 61.4 48.6 53.9 54.8 56.4 64.3 48 58.9 39.6 64.3 42.1 54.8 34.6 48.6 44.4 48.2"/>',
+    },
+    'empty-tool': {
+      viewBox: '0 0 96 96',
+      body:
+        '<path d="M14 40h68"/>' +
+        '<path d="M20 40v32a8 8 0 0 0 8 8h40a8 8 0 0 0 8-8V40"/>' +
+        '<path d="M10 48h6"/><path d="M80 48h6"/>' +
+        '<path d="M34 40V32a6 6 0 0 1 6-6h16a6 6 0 0 1 6 6v8"/>' +
+        '<path d="M40 22c0-4 3-5 3-8"/><path d="M54 22c0-4 3-5 3-8"/>' +
+        '<path d="M30 56h36" stroke-dasharray="3 4"/>',
+    },
+    'empty-plan': {
+      viewBox: '0 0 96 96',
+      body:
+        '<rect x="20" y="16" width="56" height="68" rx="6"/>' +
+        '<path d="M20 32h56"/>' +
+        '<path d="M34 16v-6"/><path d="M62 16v-6"/>' +
+        '<path d="M34 44l6 6 12-13"/>' +
+        '<path d="M34 64h28" stroke-dasharray="3 4"/>' +
+        '<path d="M34 74h18" stroke-dasharray="3 4"/>',
     },
   };
 

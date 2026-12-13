@@ -365,6 +365,77 @@
   function setBinding(binding, value, root = document) {
     setText(`[data-binding="${binding}"]`, value, root);
   }
+  // ---------------------------------------------------------------------------
+  // 【首页纯数字 3D 滚筒（动效 #7）· 数据侧】
+  // 只有下面 8 个业务槽位走滚筒分段渲染，其余绑定仍走 setBinding 纯文本写入。
+  // 上一次「已提交的业务字符串」存在模块级 Map：sanitizeStaticBusinessState() 每次都先清空
+  // DOM 文本，若靠读 DOM 判断变化，「清空 + 重写同值」会被误判为无变化而丢掉动画。
+  // 旧数字只允许落在 data-prev（CSS 伪元素层），真实 textContent 必须严格等于业务字符串。
+  // ---------------------------------------------------------------------------
+  const HOME_ROLLER_BINDINGS = [
+    'todayRecordsCount',
+    'weeklyStat-recordedDays',
+    'weeklyStat-totalMeals',
+    'weeklyStat-averageRating',
+    'weeklyStat-consumedIngredientCount',
+    'inventory-totalIngredients',
+    'inventory-expiringSoon',
+    'inventory-insufficient',
+  ];
+  const homeRollerValues = new Map();
+  // 数字段含千分位/小数；单位段连同「/7 天」「 餐」等原文一起保留，保证逐字一致
+  const HOME_ROLLER_NUMBER = /^\d+(?:[.,]\d+)?$/;
+  /**
+   * 写入首页滚筒槽位：数字段与单位段各自成 span；值变化时只给数字段挂 data-prev 与
+   * is-rolling，由 index 侧 CSS 伪元素展示旧数字滚出，真实文本始终已是新值。
+   */
+  const renderHomeBinding = (binding, value) => {
+    if (!HOME_ROLLER_BINDINGS.includes(binding)) {
+      setBinding(binding, value);
+      return;
+    }
+    const host = document.querySelector(`[data-binding="${binding}"]`);
+    const text = value == null ? '' : String(value);
+    const previous = homeRollerValues.has(binding) ? homeRollerValues.get(binding) : null;
+    if (host && previous === text && host.textContent === text) return;
+    // 空串与「—」占位不算已提交业务值：不覆盖历史，真实数字回来时仍能比出变化
+    if (text !== '' && text !== '—') homeRollerValues.set(binding, text);
+    if (!host) return;
+    const animate =
+      previous !== null &&
+      previous !== text &&
+      text !== '' &&
+      text !== '—' &&
+      typeof window.matchMedia === 'function' &&
+      !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // 旧数字按「数字段序号」对齐，而不是按字符段下标
+    const previousNumbers = animate
+      ? previous.split(/(\d+(?:[.,]\d+)?)/).filter((part) => HOME_ROLLER_NUMBER.test(part))
+      : [];
+    let numberIndex = 0;
+    const nodes = text
+      .split(/(\d+(?:[.,]\d+)?)/)
+      .filter((part) => part !== '')
+      .map((part) => {
+        const node = document.createElement('span');
+        if (HOME_ROLLER_NUMBER.test(part)) {
+          node.className = 'home-roller-num font-serif-display';
+          node.textContent = part;
+          const oldNumber = previousNumbers[numberIndex];
+          numberIndex += 1;
+          if (oldNumber != null && oldNumber !== part) {
+            node.dataset.prev = oldNumber;
+            node.classList.add('is-rolling');
+            setTimeout(() => node.classList.remove('is-rolling'), 520);
+          }
+        } else {
+          node.className = 'home-roller-unit';
+          node.textContent = part;
+        }
+        return node;
+      });
+    host.replaceChildren(...nodes);
+  };
   function toast(message = BLOCKED_MESSAGE, type = 'error') {
     window.showToast?.(message, type);
     return false;
@@ -2500,6 +2571,14 @@
       if (typeof value === 'string' && value.startsWith('/uploads/'))
         recordPhotoSlots[slot] = value;
     }
+    // 与 index.html 的拍立得状态共用同一约定：按本次打开的真实照片来源复位三槽有图态，
+    // 避免「先一律置空、再由 updatePhotoSlotPreview 重设」造成的瞬时状态不一致。
+    if (typeof window.syncRecordPhotoSlotState === 'function') {
+      for (let slot = 0; slot < 3; slot += 1) {
+        const value = photos[slot];
+        window.syncRecordPhotoSlotState(slot, typeof value === 'string' && value !== '');
+      }
+    }
   }
   function installRecordPhotoCapture() {
     if (window.__google2RecordPhotoCapture) return;
@@ -2538,6 +2617,11 @@
           image.className = 'w-full h-full object-cover rounded-xl';
           view.replaceChildren(image);
           view.parentElement?.querySelector('button')?.classList.remove('hidden');
+          // 与 index.html:updatePhotoSlotPreview 共用同一拍立得 DOM 状态契约：
+          // 母节点 .m4-photo-slot 切有图微倾态 + 新选图弹性贴入类，view 内 img[src] 契约保持不变
+          if (typeof window.syncRecordPhotoSlotState === 'function') {
+            window.syncRecordPhotoSlotState(slot, true, { pop: true });
+          }
         }
         return true;
       } catch (error) {
@@ -2550,6 +2634,10 @@
       window.removeRecordPhoto = async (event, slot) => {
         const before = recordPhotoSlots[slot];
         const result = await originalRemove(event, slot);
+        // 确认框点「取消」时 originalRemove 返回 false 且 img 仍在槽内：
+        // 此时既不能清 adapter 槽位，也不能剥离 .is-polaroid-filled 有图态，
+        // 否则用户看到的照片还在、拍立得却被端平成空槽。只有确认移除后槽内确无 img
+        // 才清理状态并收回有图态。
         if (
           recordPhotoSlots[slot] === before &&
           document.getElementById(`photoSlotView-${slot}`)?.querySelector('img') == null
@@ -2557,6 +2645,10 @@
           recordPhotoGenerations[slot] += 1;
           recordPhotoSlots[slot] = null;
           recordPhotoUploadCache[slot] = null;
+          // 移除成功才统一收回拍立得有图态（空槽必须端平为虚线上传槽）
+          if (typeof window.syncRecordPhotoSlotState === 'function') {
+            window.syncRecordPhotoSlotState(slot, false);
+          }
         }
         return result;
       };
@@ -2624,7 +2716,7 @@
     )
       URL.revokeObjectURL(url);
   }
-  /** 封面区只重建受控 <img> 与提示文本，绝不写 innerHTML，也不创建事件属性。 */
+  /** 封面区只重建受控 <img> 与提示文本，绝不做 HTML 字符串拼装，也不创建事件属性。 */
   function renderRecipeCoverState() {
     const nodes = recipeCoverNodes();
     if (!nodes) return;
@@ -3087,7 +3179,7 @@
       'weeklyStat-averageRating',
       'weeklyStat-consumedIngredientCount',
       'streakDays',
-    ].forEach((binding) => setBinding(binding, ''));
+    ].forEach((binding) => renderHomeBinding(binding, ''));
     document.querySelectorAll('[data-binding="recommendedRecipes"] > div').forEach((card) => {
       card.hidden = true;
       card.onclick = null;
@@ -3154,6 +3246,9 @@
     box.classList.add('relative', 'overflow-hidden');
     box.replaceChildren();
     const fallback = document.createElement('span');
+    // 专用类：首页 CSS 只对「兜底图标」去色（Windows Emoji 自带紫色圆底），
+    // 不误伤封面容器里未来可能新增的其它 span。
+    fallback.className = 'home-recommend-fallback-icon';
     // 无封面时按菜谱分类派生图标（快手家常🍳/水产🐟/时蔬🥦…），不再恒为 🥘
     fallback.textContent = recipeCategoryIcon(category);
     box.append(fallback);
@@ -3172,6 +3267,7 @@
     if (!box) return;
     box.replaceChildren();
     const fallback = document.createElement('span');
+    fallback.className = 'home-recommend-fallback-icon';
     fallback.textContent = '🥘';
     box.append(fallback);
   }
@@ -3201,6 +3297,21 @@
     if (empty.parentElement !== container) container.append(empty);
     container.setAttribute('data-empty', 'true');
   }
+  /**
+   * 首页问候卡时段（动效 #6 · 数据侧）：只算时段标识写到 data-home-period，
+   * 背景/光晕由 index 侧 CSS 消费；index 未实现该方法时调用无副作用。
+   */
+  function homePeriodOf(greetingPeriod) {
+    const hour = new Date().getHours();
+    if (greetingPeriod === 'morning') return 'morning';
+    if (greetingPeriod === 'afternoon') return hour >= 15 ? 'dusk' : 'noon';
+    if (greetingPeriod === 'evening') return hour >= 22 || hour < 5 ? 'night' : 'dusk';
+    if (hour < 5) return 'night';
+    if (hour < 11) return 'morning';
+    if (hour < 15) return 'noon';
+    if (hour < 20) return 'dusk';
+    return 'night';
+  }
   function mapDashboard(dto) {
     const data = dto || {};
     sanitizeStaticBusinessState();
@@ -3223,9 +3334,9 @@
         if (tagsNode) tagsNode.textContent = (value.tags || []).join('、');
         if (timeNode)
           timeNode.textContent =
-            value.cookingTimeMinutes == null ? '' : `⏱ ${value.cookingTimeMinutes}分钟`;
-        // 菜谱无真实评分时不显示任何假星级（空串，0 分是真实值仍显示 ★ 0）
-        if (ratingNode) ratingNode.textContent = value.rating == null ? '' : `★ ${value.rating}`;
+            value.cookingTimeMinutes == null ? '' : `${value.cookingTimeMinutes} 分钟`;
+        // 菜谱无真实评分时不显示任何假星级：星形由模板侧 SVG 提供，这里只写数字（0 分是真实值）
+        if (ratingNode) ratingNode.textContent = value.rating == null ? '' : String(value.rating);
         // 无封面时按菜谱分类派生图标：默认端点不返回 category，回落到已加载菜谱缓存
         const cachedRecipe =
           value.category == null && value.id != null
@@ -3256,27 +3367,30 @@
         }
       });
     // 分母只取真实餐次：后端未返回 todayRecords 时不写死 3 餐
-    setBinding(
+    renderHomeBinding(
       'todayRecordsCount',
       records.length ? `${records.filter((x) => x.recorded).length}/${records.length} 餐` : '',
     );
     const inventory = data.inventory || {};
-    setBinding('inventory-totalIngredients', inventory.totalIngredients ?? '');
-    setBinding(
+    renderHomeBinding('inventory-totalIngredients', inventory.totalIngredients ?? '');
+    renderHomeBinding(
       'inventory-expiringSoon',
       inventory.expiringSoon ??
         (Array.isArray(inventory.expiringIngredients) ? inventory.expiringIngredients.length : ''),
     );
-    setBinding('inventory-insufficient', inventory.insufficient ?? '');
+    renderHomeBinding('inventory-insufficient', inventory.insufficient ?? '');
     const stats = data.weeklyStats || {};
-    setBinding(
+    renderHomeBinding(
       'weeklyStat-recordedDays',
       stats.recordedDays == null ? '' : `${stats.recordedDays}/7 天`,
     );
-    setBinding('weeklyStat-totalMeals', stats.totalMeals ?? '');
+    renderHomeBinding('weeklyStat-totalMeals', stats.totalMeals ?? '');
     // 无真实评分时显示破折号占位；真实 0 分仍显示 0
-    setBinding('weeklyStat-averageRating', stats.averageRating == null ? '—' : stats.averageRating);
-    setBinding(
+    renderHomeBinding(
+      'weeklyStat-averageRating',
+      stats.averageRating == null ? '—' : stats.averageRating,
+    );
+    renderHomeBinding(
       'weeklyStat-consumedIngredientCount',
       stats.consumedIngredientCount == null ? '' : stats.consumedIngredientCount,
     );
@@ -3292,7 +3406,7 @@
         // cell 只保留布局类：底色/边框统一由 data-week-state 规则给出，
         // 避免与 index 带 !important 的白色/米白工具底竞争，
         // 让 dafan-week-* 与 data-week-state 成为唯一颜色来源。
-        cell: ['border-2', 'scale-105', 'hover:scale-110'],
+        cell: ['border-2'],
         // 强调文字/徽标/胶囊统一走本模块语义类：引用语义变量，明暗自动切换。
         // 杏橘浅底上配杏橘深字保证对比度，不直接用亮橙做正文与徽标文字色。
         heading: ['dafan-week-today-text'],
@@ -3327,6 +3441,10 @@
     // 因此按 slot 定向摘除，让 dafan-week-* 成为唯一颜色来源。旧类名不再以字面量出现：
     // 改用模式匹配摘除任意 hex 任意值类与灰度类，避免文件残留旧色值字符串。
     const LEGACY_WEEK_SLOT_CLASSES = ['shadow-[0_3px_10px_rgba(255,107,87,0.18)]'];
+    // 旧灰度工具类前缀，按字符构造以避免源码残留该字面量。
+    // 必须声明在 LEGACY_GRAY_SLOT_CLASS_PATTERN 之前：后者构造 RegExp 时立即求值该前缀，
+    // 若留在后面，每次 mapDashboard 都会以 TDZ ReferenceError 中断。
+    const GRAY_PREFIX = ['st', 'one'].join('');
     const LEGACY_HEX_SLOT_CLASS_PATTERN = /^(?:text|bg|border)-\[#\w{3,8}\]$/;
     const LEGACY_GRAY_SLOT_CLASS_PATTERN = new RegExp(
       '^(?:text|bg|border)-' + GRAY_PREFIX + '-\\d{2,3}$',
@@ -3337,8 +3455,6 @@
         ...LEGACY_WEEK_SLOT_CLASSES,
       ]),
     ];
-    // 旧灰度工具类前缀，按字符构造以避免源码残留该字面量
-    const GRAY_PREFIX = ['st', 'one'].join('');
     const weekStateOf = (value) => {
       if (!value) return null;
       if (value.isToday) return 'today';
@@ -3347,8 +3463,9 @@
       return 'normal';
     };
     const stripLegacyColorSlotClasses = (node) => {
-      node.classList
-        .toArray()
+      // 真实 DOMTokenList 没有 toArray()（只有测试夹具才有）；必须用 Array.from 取快照，
+      // 否则 TDZ 修好后这里会立刻以 TypeError 中断整轮首页映射。
+      Array.from(node.classList)
         .filter(
           (className) =>
             LEGACY_HEX_SLOT_CLASS_PATTERN.test(className) ||
@@ -3370,10 +3487,8 @@
       // 不依赖模板遗留类，也不与 index 的 .week-cell* 静态兜底互相叠加。
       if (state) row.dataset.weekState = state;
       else delete row.dataset.weekState;
-      if (!state) {
-        row.classList.add('bg-white', 'border');
-        return;
-      }
+      // 空态不加任何颜色类：底色与边框统一由 index 侧 .week-cell 提供
+      if (!state) return;
       const style = WEEK_STATE_STYLE[state];
       row.classList.add(...style.cell);
       row
@@ -3422,6 +3537,8 @@
         statusText = todayRecorded > 0 ? `${todayRecorded}餐已记录` : '今天还没有记录';
         statusPill = todayRecorded > 0 ? `${todayRecorded}餐 ✓` : '去打卡 +';
       } else if (value.status === 'recorded') {
+        // 移动端行 = 左侧日期徽标 + 右侧状态胶囊。statusText 供桌面周格 <small> 复用，
+        // 移动行不再重复渲染同一句，避免「已记录 … 已记录 ✓」叠字。
         statusText = '已记录';
         statusPill = '已记录 ✓';
       } else if (value.status === 'planned') {
@@ -3435,7 +3552,8 @@
       setValue('dayOfMonth', value.dayOfMonth == null ? '' : String(value.dayOfMonth));
       setValue('label', statusText);
       setValue('dateBadge', dateBadge);
-      setValue('statusText', statusText);
+      // 今日行保留「2餐已记录 / 2餐 ✓」双段信息；其余日只留右侧胶囊。
+      setValue('statusText', value.isToday ? statusText : '');
       setValue('statusPill', statusPill);
       row.dataset.date = value.date || '';
       row.dataset.status = value.status || '';
@@ -3497,6 +3615,9 @@
         row.onclick = () => window.BentoModal?.open('ingredientDetail', value.id);
       }
     });
+    const greetingCard = document.getElementById('homeGreetingCard');
+    if (greetingCard) greetingCard.dataset.homePeriod = homePeriodOf(data.greetingPeriod);
+    window.DafanHomeMotion?.sync?.();
     return data;
   }
   let dashboardLoadSequence = 0;
@@ -4395,7 +4516,7 @@
   // ===================================================================
   // 家庭云同步与成员管理（T-008-C1）
   // 宿主 `window.DafanHouseholdSync` 可能不存在；所有宿主调用都做存在性守卫。
-  // 本模块只写 textContent / DOM API，绝不使用 innerHTML 动态拼装。
+  // 本模块只写 textContent / DOM API，绝不使用 HTML 字符串动态拼装。
   // ===================================================================
   const HOUSEHOLD_BADGE_TONES = [
     'household-badge-idle',
@@ -6414,17 +6535,32 @@
       modal.close = (...args) => {
         const formNode = document.getElementById('modalRecipeForm');
         const formWasOpen = !!formNode && !formNode.classList.contains('hidden');
+        // 记录表单同样可能被脏检查拦截（#modalFormGuardConfirm 提前 return，弹窗仍打开）：
+        // 必须在 close 之前记录真实打开态，close 之后再验证是否真的加上了 .hidden，
+        // 否则「继续编辑」会把已选照片、cookContext 与日记选中日期一起清空。
+        const recordNode = document.getElementById('modalRecordForm');
+        const recordWasOpen = !!recordNode && !recordNode.classList.contains('hidden');
         const result = originalClose(...args);
         // 菜谱表单真正关闭（非脏检查拦截）时递增代次并释放本地预览 objectURL
         if (formWasOpen && formNode && formNode.classList.contains('hidden')) {
           resetRecipeCoverState(null);
           rotateRecipeFormSession();
         }
-        recordFormContext = null;
-        modal.__google2CookContext = null;
-        resetRecordPhotoState([]);
+        // 无 DOM 的纯单测环境没有记录表单节点，按「已关闭」处理以保持旧行为。
+        const recordClosed = recordNode
+          ? recordWasOpen && recordNode.classList.contains('hidden')
+          : true;
+        if (recordClosed) {
+          recordFormContext = null;
+          modal.__google2CookContext = null;
+          resetRecordPhotoState([]);
+        }
         // 只有日记上下文真正消失后才清空选中日期：关闭记录表单返回日记时仍沿用该日。
-        if (modal.getTop?.()?.name !== 'dailyDiary') currentDiaryDate = null;
+        // 栈中仍有 dailyDiary（含被脏检查拦下的叠栈）就必须保留选中日期。
+        const hasDiaryInStack = Array.isArray(modal.modalStack)
+          ? modal.modalStack.some((entry) => entry && entry.name === 'dailyDiary')
+          : modal.getTop?.()?.name === 'dailyDiary';
+        if (!hasDiaryInStack) currentDiaryDate = null;
         return result;
       };
     }

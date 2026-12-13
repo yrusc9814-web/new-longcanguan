@@ -3478,6 +3478,329 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     await navigate(baseUrl);
   }, 180000);
 
+  it('M5-AC2 滚筒跳字真值变化 · 同值零闪烁 · reduce 降级 · morph 源命中', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(360, 800, true, 2);
+
+    interface RollerProbe {
+      rolling: number;
+      prev: string;
+      text: string;
+    }
+    interface MotionProbe {
+      lightStable: RollerProbe[];
+      lightChanged: RollerProbe[];
+      lightSettled: RollerProbe[];
+      textAfterSettle: string[];
+      heroSlotStates: string[];
+      errors: string[];
+    }
+
+    const motion = await chrome!.ws.evaluate<MotionProbe>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const errors = [];
+        const realFetch = window.fetch.bind(window);
+        const buildDto = ${M5_HOME_DTO_BUILDER};
+        const payload = buildDto(3, 4);
+        window.fetch = async (input, init) => {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          if (url.indexOf('/dashboard') >= 0) {
+            return new Response(JSON.stringify({ success: true, data: payload }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return realFetch(input, init);
+        };
+        const probe = (bindings) =>
+          bindings.map((binding) => {
+            const host = document.querySelector('[data-binding="' + binding + '"]');
+            if (!host) {
+              errors.push('缺少宿主 ' + binding);
+              return { rolling: -1, prev: '', text: '' };
+            }
+            const nums = Array.from(host.querySelectorAll('.home-roller-num'));
+            return {
+              rolling: nums.filter((n) => n.classList.contains('is-rolling')).length,
+              prev: nums.map((n) => n.getAttribute('data-prev') || '').join('|'),
+              text: (host.textContent || '').trim(),
+            };
+          });
+        const bindings = ['weeklyStat-recordedDays', 'inventory-totalIngredients'];
+        window.setAppTheme('light');
+        await window.DafanDashboardAdapter.loadDashboard();
+        await wait(660);
+
+        // ① 同值重刷：sanitize 清空后写回同值，不得误判为变化
+        await window.DafanDashboardAdapter.mapDashboard(buildDto(3, 4));
+        await wait(40);
+        const lightStable = probe(bindings);
+
+        // ② 真值变化：必须起滚，data-prev 记录旧数字
+        await window.DafanDashboardAdapter.mapDashboard(buildDto(6, 9, 9));
+        const lightChanged = probe(bindings);
+        // 生产环境同样必须清场：500ms 后 is-rolling 归零，否则跳字层会常驻
+        await wait(700);
+        const lightSettled = probe(bindings);
+        const changedText = lightChanged.map((r) => r.text);
+        const settledText = lightSettled.map((r) => r.text);
+
+        const heroSlotStates = Array.from(
+          document.querySelectorAll('#homeHeroMeal .home-hero-slot[data-hero-slot]'),
+        ).map((slot) => slot.dataset.heroSlot + ':' + slot.classList.contains('is-current'));
+
+        return {
+          lightStable,
+          lightChanged,
+          lightSettled,
+          textAfterSettle: changedText.concat(settledText),
+          heroSlotStates,
+          errors,
+        };
+      })()`);
+    console.info(`[chromium-safe-area] M5-AC2 motion ${JSON.stringify(motion)}`);
+    expect(motion.errors).toEqual([]);
+
+    // ① 同值重刷零闪烁，textContent 恒定
+    expect(motion.lightStable[0]!.rolling, '同值重刷不得触发滚筒').toBe(0);
+    expect(motion.lightStable[0]!.text).toBe('3/7 天');
+    expect(motion.lightStable[1]!.rolling, '同值重刷不得触发滚筒').toBe(0);
+    expect(motion.lightStable[1]!.text).toBe('12');
+
+    // ② 真值变化起滚 + 旧值落 data-prev + 文本恒为新值
+    expect(motion.lightChanged[0]!.rolling, '真值变化必须起滚').toBe(1);
+    expect(motion.lightChanged[0]!.prev, 'data-prev 必须承载旧数字').toContain('3');
+    expect(motion.lightChanged[0]!.text).toBe('6/7 天');
+    // 库存读数同样是纯数字滚筒：真值变了就必须一起起滚，不能只验周统计
+    expect(motion.lightChanged[1]!.text).toBe('9');
+    expect(motion.lightChanged[1]!.prev, '库存 data-prev 必须是旧值 12').toContain('12');
+    expect(motion.lightChanged[1]!.rolling, '库存真值变化必须起滚').toBe(1);
+    // 动画结束必须清场
+    expect(motion.lightSettled[0]!.rolling, '落定后不得残留 is-rolling').toBe(0);
+    expect(motion.lightSettled[1]!.rolling, '落定后不得残留 is-rolling').toBe(0);
+    expect(motion.textAfterSettle).toEqual(['6/7 天', '9', '6/7 天', '9']);
+
+    // Hero 当前餐次唯一高亮
+    expect(motion.heroSlotStates.filter((s) => s.endsWith(':true'))).toHaveLength(1);
+
+    // ③ prefers-reduced-motion：滚筒/绿芽/氛围过渡全部静态降级
+    await chrome!.ws.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+    });
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+    const reduced = await chrome!.ws.evaluate<{
+      rolling: number;
+      text: string;
+      sprout: string;
+      transition: string;
+      period: string;
+    }>(`(async () => {
+        const realFetch = window.fetch.bind(window);
+        const buildDto = ${M5_HOME_DTO_BUILDER};
+        const payload = buildDto(4, 5);
+        window.fetch = async (input, init) => {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          if (url.indexOf('/dashboard') >= 0) {
+            return new Response(JSON.stringify({ success: true, data: payload }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return realFetch(input, init);
+        };
+        await window.DafanDashboardAdapter.loadDashboard();
+        await window.DafanDashboardAdapter.mapDashboard(buildDto(7, 8));
+        await new Promise((r) => setTimeout(r, 120));
+        const host = document.querySelector('[data-binding="weeklyStat-recordedDays"]');
+        const card = document.getElementById('homeGreetingCard');
+        return {
+          rolling: host.querySelectorAll('.home-roller-num.is-rolling').length,
+          text: (host.textContent || '').trim(),
+          sprout: getComputedStyle(card.querySelector('.home-sprout')).animationName,
+          transition: getComputedStyle(card).transitionDuration,
+          period: card.getAttribute('data-home-period') || '',
+        };
+      })()`);
+    console.info(`[chromium-safe-area] M5-AC2 reduced ${JSON.stringify(reduced)}`);
+    expect(reduced.rolling, 'reduce 下不得触发滚筒位移').toBe(0);
+    expect(reduced.text, 'reduce 下必须直出精确文案').toBe('7/7 天');
+    expect(reduced.sprout, 'reduce 下绿芽摆动必须停用').toBe('none');
+    // 全局降级契约把过渡压到 0.01ms（计算值 1e-05s，逗号列表可能多项）：
+    // 必须逐项换算，parseFloat 只读第一项会放过后面的正常时长项。
+    const transitionDurations = reduced.transition
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part) =>
+        part.endsWith('ms') ? Number.parseFloat(part) / 1000 : Number.parseFloat(part),
+      );
+    expect(transitionDurations.length, 'reduce 下过渡必须仍有声明').toBeGreaterThan(0);
+    for (const duration of transitionDurations) {
+      expect(
+        duration,
+        `reduce 下氛围过渡=${reduced.transition} 每一项都必须归零级`,
+      ).toBeLessThanOrEqual(0.001);
+    }
+    expect(['morning', 'noon', 'dusk', 'night']).toContain(reduced.period);
+
+    // ④ 恢复默认媒体特性 + 深色态：morph 源全部命中、零溢出、书签唯一
+    await chrome!.ws.send('Emulation.setEmulatedMedia', { features: [] });
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+    const morphResult = await chrome!.ws.evaluate<{
+      recipeCardLip: boolean;
+      calendarLip: boolean;
+      expiringLip: boolean;
+      quickLip: boolean;
+      recipeCardMorph: boolean;
+      calendarMorph: boolean;
+      recipeMorphMatchesClick: boolean;
+      calendarMorphMatchesClick: boolean;
+      darkOverflowDocument: number;
+      darkRibbon: number;
+      darkBoardCount: number;
+      darkEmoji: string;
+      darkButtons: Array<{ label: string; whiteSpace: string; overflow: number }>;
+      errors: string[];
+    }>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const errors = [];
+        const realFetch = window.fetch.bind(window);
+        const buildDto = ${M5_HOME_DTO_BUILDER};
+        const payload = buildDto(3, 4);
+        window.fetch = async (input, init) => {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          if (url.indexOf('/dashboard') >= 0) {
+            return new Response(JSON.stringify({ success: true, data: payload }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return realFetch(input, init);
+        };
+        // 夹具：把 6 个推荐菜谱写进本地缓存，保证详情弹窗可打开
+        const recipes = window.BentoService.recipes.getAll();
+        for (let i = 0; i < 6; i += 1) {
+          const seed = {
+            id: 'm5-recipe-' + i,
+            name: '首页推荐菜谱' + i,
+            category: '快手家常',
+            icon: '🥘',
+            cookTimeMinutes: 15,
+            difficulty: '简单',
+            calories: 300,
+            favorite: false,
+            ingredients: [{ name: '鸡蛋', amount: '2 个', ingredientId: null }],
+            steps: [{ title: '翻炒', desc: '快速翻炒。', timerMinutes: 2 }],
+            version: 1,
+          };
+          const idx = recipes.findIndex((r) => r.id === seed.id);
+          if (idx >= 0) recipes[idx] = seed; else recipes.unshift(seed);
+        }
+        window.setAppTheme('light');
+        await window.DafanDashboardAdapter.loadDashboard();
+        await wait(660);
+
+        const card = document.querySelector('#page-home .recommend-card:not([hidden])');
+        // 移动端桌面 7 格是 display:none，真正可见的是 mobile-week-row：
+        // 必须点可见的那一个（真实用户行为），否则 rect 全 0 会被 morph 合法性过滤拒绝。
+        const weekCandidates = [
+          document.querySelector('#page-home [data-binding="mobileCalendarDay-0"]'),
+          document.querySelector('#page-home [data-binding="calendarDay-0"]'),
+        ].filter(Boolean);
+        const calendarCell = weekCandidates.find((el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 24 && r.height > 24;
+        }) || weekCandidates[0];
+        const expiringRow = document.querySelector('#page-home [data-binding="expiringIngredient-0"]');
+        const quickCard = document.querySelector('#page-home .home-quick-card');
+        const recipeCardLip = Boolean(card && card.classList.contains('lip-card'));
+        const calendarLip = Boolean(calendarCell && calendarCell.classList.contains('lip-card'));
+        const expiringLip = Boolean(expiringRow && expiringRow.classList.contains('lip-card'));
+        const quickLip = Boolean(quickCard && quickCard.classList.contains('lip-card'));
+        if (!card) errors.push('推荐卡缺失');
+        if (!calendarCell) errors.push('周历格缺失');
+
+        let recipeCardMorph = false;
+        let recipeMorphMatchesClick = false;
+        if (card) {          card.click();
+          await wait(380);
+          const origin = window.BentoModal.getTop()?.morphOrigin;
+          recipeCardMorph = Boolean(origin);
+          // 只验「有 origin」会放过指向别处的错误源：必须确认源就是刚点的卡片
+          recipeMorphMatchesClick = Boolean(origin && origin.element === card);
+          window.BentoModal.close(true);
+          await wait(280);
+        }
+        let calendarMorph = false;
+        let calendarMorphMatchesClick = false;
+        if (calendarCell) {
+          // morphOrigin 合法性过滤要求源卡片与视口有交集：真实用户必须先滚动看到才能点。
+          calendarCell.scrollIntoView({ block: 'center' });
+          await wait(420);
+          calendarCell.click();
+          await wait(380);
+          const origin = window.BentoModal.getTop()?.morphOrigin;
+          calendarMorph = Boolean(origin);
+          calendarMorphMatchesClick = Boolean(origin && origin.element === calendarCell);
+          window.BentoModal.close(true);
+          await wait(280);
+        }
+
+        window.setAppTheme('dark');
+        await wait(460);
+        const page = document.getElementById('page-home');
+        const clone = page.cloneNode(true);
+        clone.querySelectorAll('.h-24').forEach((el) => el.remove());
+        const buttons = Array.from(page.querySelectorAll('button')).map((btn) => ({
+          label: (btn.textContent || '').trim().slice(0, 10),
+          whiteSpace: getComputedStyle(btn).whiteSpace,
+          overflow: btn.scrollWidth - btn.clientWidth,
+        }));
+        return {
+          recipeCardLip,
+          calendarLip,
+          expiringLip,
+          quickLip,
+          recipeCardMorph,
+          calendarMorph,
+          recipeMorphMatchesClick,
+          calendarMorphMatchesClick,
+          darkOverflowDocument: document.body.scrollWidth - document.documentElement.clientWidth,
+          darkRibbon: page.querySelectorAll('.home-hero-ribbon').length,
+          darkBoardCount: page.querySelectorAll('[data-home-board]').length,
+          darkEmoji: ((clone.textContent || '').match(/\\p{Extended_Pictographic}/gu) || []).join(''),
+          darkButtons: buttons.filter((b) => b.whiteSpace !== 'nowrap' || b.overflow > 1),
+          errors,
+        };
+      })()`);
+    console.info(`[chromium-safe-area] M5-AC2 morph/dark ${JSON.stringify(morphResult)}`);
+    expect(morphResult.errors, `页面内错误：${morphResult.errors.join('; ')}`).toEqual([]);
+    expect(morphResult.recipeCardLip, '推荐卡必须挂 .lip-card').toBe(true);
+    expect(morphResult.calendarLip, '周历格必须挂 .lip-card').toBe(true);
+    expect(morphResult.expiringLip, '临期行必须挂 .lip-card').toBe(true);
+    expect(morphResult.quickLip, '快捷入口必须挂 .lip-card').toBe(true);
+    expect(morphResult.recipeCardMorph, '点击推荐卡必须命中 morphOrigin').toBe(true);
+    expect(
+      morphResult.recipeMorphMatchesClick,
+      'morphOrigin 必须指向被点击的推荐卡，而不是任意卡片',
+    ).toBe(true);
+    expect(morphResult.calendarMorph, '点击周历格必须命中 morphOrigin').toBe(true);
+    expect(morphResult.calendarMorphMatchesClick, 'morphOrigin 必须指向被点击的周历格').toBe(true);
+    expect(morphResult.darkBoardCount).toBe(7);
+    expect(morphResult.darkOverflowDocument, '暗色态文档级横向溢出').toBeLessThanOrEqual(1);
+    expect(morphResult.darkRibbon, '暗色态黄油书签仍唯一').toBe(1);
+    expect(morphResult.darkEmoji, '暗色态零骨架 Emoji').toBe('');
+    expect(
+      morphResult.darkButtons,
+      `暗色态折行按钮=${JSON.stringify(morphResult.darkButtons)}`,
+    ).toEqual([]);
+
+    await navigate(baseUrl);
+  }, 240000);
+
   /** 统计全文档重复 ID（出现 >1 次的 id 数量）。 */
   const M4_DUPLICATE_ID_PROBE = `(() => {
     const seen = new Map();
@@ -4338,6 +4661,2654 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       `深色 .m4-chip-ok 对比度 ${result.darkChipContrast.toFixed(2)}（${result.darkChipColor} on ${result.darkChipBackground}）必须 ≥ 4.5:1`,
     ).toBeGreaterThanOrEqual(4.5);
 
+    await navigate(baseUrl);
+  }, 240000);
+  /** 首页 dashboard 夹具：7 天日历 + 3 餐 + 6 推荐 + 库存/统计，四态齐全。 */
+  const M5_HOME_DTO_BUILDER = `(recordedDays, totalMeals, totalIngredients = 12) => ({
+    branding: { appName: '搭饭小馆' },
+    currentDate: '2026-12-13',
+    greetingPeriod: 'morning',
+    greetingTitle: '早上好，馆主',
+    greetingText: '今天也要好好吃饭呀～',
+    tip: '记得记录今天吃过的每一餐。',
+    recommendedRecipes: Array.from({ length: 6 }, (_, i) => ({
+      id: 'm5-recipe-' + i,
+      name: '短标题' + (i + 1),
+      imagePath: null,
+      category: i === 0 ? null : '快手家常',
+      cookingTimeMinutes: 15 + i,
+      rating: i === 5 ? null : 4.5,
+      tags: ['快手'],
+    })),
+    todayRecords: [
+      { mealType: 'BREAKFAST', label: '早餐', recorded: true, title: '小米粥', status: 'recorded' },
+      { mealType: 'LUNCH', label: '午餐', recorded: false, title: null, status: 'empty' },
+      { mealType: 'DINNER', label: '晚餐', recorded: false, title: null, status: 'empty' },
+    ],
+    inventory: {
+      totalIngredients,
+      expiringSoon: 2,
+      insufficient: 1,
+      expiringIngredients: [
+        { id: 'm5-ing-1', name: '嫩豆腐', expiryDate: '2026-12-15' },
+        { id: 'm5-ing-2', name: '菠菜', expiryDate: '2026-12-16' },
+      ],
+    },
+    weeklyStats: {
+      recordedDays: recordedDays,
+      streakDays: 3,
+      totalMeals: totalMeals,
+      averageRating: 4.5,
+      consumedIngredientCount: 5,
+    },
+    calendarDays: [
+      ['2026-12-07', '一', 7, true, 'recorded'],
+      ['2026-12-08', '二', 8, false, 'planned'],
+      ['2026-12-09', '三', 9, false, 'recorded'],
+      ['2026-12-10', '四', 10, false, 'empty'],
+      ['2026-12-11', '五', 11, false, 'empty'],
+      ['2026-12-12', '六', 12, false, 'empty'],
+      ['2026-12-13', '日', 13, false, 'empty'],
+    ].map((row) => ({
+      date: row[0],
+      weekday: row[1],
+      dayOfMonth: row[2],
+      isToday: row[3],
+      status: row[4],
+    })),
+  })`;
+
+  /**
+   * T-M5-1 首页概览专项：真实 adapter + 360×800 明暗双态契约。
+   * 覆盖 AC1（TDZ / 四态 / 数据契约）、AC2（时段氛围）、AC3（书签 / 2×2 / morph 源）、
+   * AC4（滚筒跳字 / 减动效降级）。
+   */
+  it('M5-AC1 首页 7 板块布局 · 时段氛围 · Hero 书签 · 360px 双态零溢出', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
+    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 460))`);
+
+    const dtoFor = (recordedDays: number, totalMeals: number) => `(() => ({
+        branding: { appName: '搭饭小馆' },
+        currentDate: '2026-12-13',
+        greetingPeriod: 'morning',
+        greetingTitle: '早上好，馆主',
+        greetingText: '今天也要好好吃饭呀～',
+        tip: '记得记录今天吃过的每一餐。',
+        recommendedRecipes: Array.from({ length: 6 }, (_, i) => ({
+          id: 'm5-recipe-' + i,
+          name: '短标题' + (i + 1),
+          imagePath: null,
+          category: i === 0 ? null : '快手家常',
+          cookingTimeMinutes: 15 + i,
+          rating: i === 5 ? null : 4.5,
+          tags: ['快手'],
+        })),
+        todayRecords: [
+          { mealType: 'BREAKFAST', label: '早餐', recorded: true, title: '小米粥', status: 'recorded' },
+          { mealType: 'LUNCH', label: '午餐', recorded: false, title: null, status: 'empty' },
+          { mealType: 'DINNER', label: '晚餐', recorded: false, title: null, status: 'empty' },
+        ],
+        inventory: {
+          totalIngredients: 12,
+          expiringSoon: 2,
+          insufficient: 1,
+          expiringIngredients: [
+            { id: 'm5-ing-1', name: '嫩豆腐', expiryDate: '2026-12-15' },
+            { id: 'm5-ing-2', name: '菠菜', expiryDate: '2026-12-16' },
+          ],
+        },
+        weeklyStats: {
+          recordedDays: ${recordedDays},
+          streakDays: 3,
+          totalMeals: ${totalMeals},
+          averageRating: 4.5,
+          consumedIngredientCount: 5,
+        },
+        calendarDays: [
+          ['2026-12-07', '一', 7, true, 'recorded'],
+          ['2026-12-08', '二', 8, false, 'planned'],
+          ['2026-12-09', '三', 9, false, 'recorded'],
+          ['2026-12-10', '四', 10, false, 'empty'],
+          ['2026-12-11', '五', 11, false, 'empty'],
+          ['2026-12-12', '六', 12, false, 'empty'],
+          ['2026-12-13', '日', 13, false, 'empty'],
+        ].map(([date, weekday, dayOfMonth, isToday, status]) => ({
+          date: date,
+          weekday: weekday,
+          dayOfMonth: dayOfMonth,
+          isToday: isToday,
+          status: status,
+        })),
+      }))()`;
+
+    interface HomeSnapshot {
+      innerWidth: number;
+      overflowX: number;
+      boards: Array<{ name: string; left: number; right: number }>;
+      boardCount: number;
+      buttons: Array<{ label: string; whiteSpace: string; overflow: number }>;
+      quick: { columns: number; rows: number; minWidth: number; minHeight: number };
+      hero: {
+        count: number;
+        radius: string;
+        lip: string;
+        ribbon: number;
+        ribbonGap: number;
+        ribbonFill: string;
+        currentSlots: number;
+      };
+      greeting: {
+        period: string;
+        label: string;
+        bubbleRadius: string;
+        bubbleShadow: string;
+        bubbleBorder: string;
+        bubbleStyle: string;
+        bubbleColor: string;
+        sprout: string;
+        transition: string;
+        mascotSvg: boolean;
+      };
+      week: {
+        states: string[];
+        nav: Array<{
+          w: number;
+          h: number;
+          svg: boolean;
+          aria: string;
+          title: string;
+          onclick: string;
+        }>;
+        range: string;
+        rangeSingleLine: boolean;
+      };
+      documentOverflowX: number;
+      railScrollable: boolean;
+      skeletonEmoji: string;
+      coverIconFilters: string[];
+      coverIconCount: number;
+      coverStraySpanCount: number;
+      coverImageFiltered: boolean;
+      fontBlack: number;
+      oldGlyphs: string;
+      themeAttr: string | null;
+    }
+
+    const snapshot = (theme: 'light' | 'dark') => `(async () => {
+        window.setAppTheme('${theme}');
+        await new Promise((r) => setTimeout(r, 460));
+        const page = document.getElementById('page-home');
+        const boards = Array.from(page.querySelectorAll('[data-home-board]')).map((el) => {
+          const r = el.getBoundingClientRect();
+          return { name: el.dataset.homeBoard, left: r.left, right: r.right };
+        });
+        const buttons = Array.from(page.querySelectorAll('button')).map((btn) => ({
+          label: (btn.textContent || '').trim().slice(0, 10),
+          whiteSpace: getComputedStyle(btn).whiteSpace,
+          overflow: btn.scrollWidth - btn.clientWidth,
+        }));
+        const quickBoxes = Array.from(page.querySelectorAll('.home-quick-card')).map((el) => {
+          const r = el.getBoundingClientRect();
+          return { top: Math.round(r.top), left: Math.round(r.left), width: r.width, height: r.height };
+        });
+        const hero = document.getElementById('homeHeroMeal');
+        const heroRect = hero.getBoundingClientRect();
+        const ribbon = hero.querySelector('.home-hero-ribbon');
+        const ribbonSvg = ribbon ? ribbon.querySelector('svg') : null;
+        const ribbonRect = ribbon ? ribbon.getBoundingClientRect() : null;
+        const card = document.getElementById('homeGreetingCard');
+        const bubbleCs = getComputedStyle(card.querySelector('.home-greeting-bubble'));
+        const sproutCs = getComputedStyle(card.querySelector('.home-sprout'));
+        const weekCells = Array.from(
+          page.querySelectorAll('[data-binding="calendarDays"] [data-binding^="calendarDay-"]'),
+        );
+        const range = document.getElementById('weeklyCalendarRange');
+        const clone = page.cloneNode(true);
+        clone.querySelectorAll('.h-24').forEach((el) => el.remove());
+        // 推荐卡兜底 Emoji 的色相：Windows 下 🥘 自带紫色圆底，必须被压成低饱和暖色，
+        // 否则会直接违反「无蓝紫」硬约束。这里读计算滤镜，确保样式真的生效。
+        const coverSpans = Array.from(
+          page.querySelectorAll('.home-recommend-cover > span.home-recommend-fallback-icon'),
+        ).filter((el) => (el.textContent || '').trim() !== '');
+        // 封面容器里若出现非兜底 span，说明滤镜选择器可能误伤：必须是 0
+        const strayCoverSpans = page.querySelectorAll(
+          '.home-recommend-cover > span:not(.home-recommend-fallback-icon)',
+        ).length;
+        const coverImgFiltered = Array.from(
+          page.querySelectorAll('.home-recommend-cover > img'),
+        ).some((img) => getComputedStyle(img).filter !== 'none');
+        return {
+          innerWidth: window.innerWidth,
+          overflowX: page.scrollWidth - page.clientWidth,
+          boards: boards.filter((b) => b.left < -0.5 || b.right > window.innerWidth + 0.5),
+          boardCount: boards.length,
+          buttons: buttons.filter((b) => b.whiteSpace !== 'nowrap' || b.overflow > 1),
+          quick: {
+            columns: new Set(quickBoxes.map((b) => b.left)).size,
+            rows: new Set(quickBoxes.map((b) => b.top)).size,
+            minWidth: Math.min.apply(null, quickBoxes.map((b) => b.width)),
+            minHeight: Math.min.apply(null, quickBoxes.map((b) => b.height)),
+          },
+          hero: {
+            count: page.querySelectorAll('#homeHeroMeal').length,
+            radius: getComputedStyle(hero).borderRadius,
+            lip: getComputedStyle(hero).boxShadow,
+            ribbon: page.querySelectorAll('.home-hero-ribbon').length,
+            ribbonGap: heroRect.top - (ribbonRect ? ribbonRect.top : heroRect.top),
+            ribbonFill: ribbonSvg ? getComputedStyle(ribbonSvg).fill : '',
+            currentSlots: hero.querySelectorAll('.home-hero-slot.is-current').length,
+          },
+          greeting: {
+            period: card.getAttribute('data-home-period') || '',
+            label: (card.querySelector('.home-period-label').textContent || '').trim(),
+            bubbleRadius: bubbleCs.borderRadius,
+            bubbleShadow: bubbleCs.boxShadow,
+            bubbleBorder: bubbleCs.borderTopWidth,
+            bubbleStyle: bubbleCs.borderTopStyle,
+            bubbleColor: bubbleCs.borderTopColor,
+            sprout: sproutCs.animationName + '/' + sproutCs.animationDuration,
+            transition: getComputedStyle(card).transitionDuration,
+            mascotSvg: Boolean(card.querySelector('[data-dafan-illustration="mascot-pip"] svg')),
+          },
+          week: {
+            states: weekCells.map((c) => c.dataset.weekState || ''),
+            nav: Array.from(page.querySelectorAll('.home-week-nav .lip-icon-btn')).map((btn) => {
+              const r = btn.getBoundingClientRect();
+              return {
+                w: r.width,
+                h: r.height,
+                svg: Boolean(btn.querySelector('svg')),
+                aria: btn.getAttribute('aria-label') || '',
+                title: btn.getAttribute('title') || '',
+                onclick: btn.getAttribute('onclick') || '',
+              };
+            }),
+            range: (range.textContent || '').trim(),
+            rangeSingleLine:
+              range.scrollWidth <= range.clientWidth + 1 &&
+              getComputedStyle(range).whiteSpace === 'nowrap',
+          },
+          skeletonEmoji: ((clone.textContent || '').match(/\\p{Extended_Pictographic}/gu) || []).join(''),
+          coverIconFilters: Array.from(new Set(coverSpans.map((el) => getComputedStyle(el).filter))),
+          coverIconCount: coverSpans.length,
+          coverStraySpanCount: strayCoverSpans,
+          coverImageFiltered: coverImgFiltered,
+          // 推荐轨道是设计上的横向滑动区（scroll-snap）：页面级零溢出以 body 为准，
+          // 轨道自身则必须真的可横向滚动且不撑破页面。
+          documentOverflowX: document.body.scrollWidth - document.documentElement.clientWidth,
+          railScrollable: (() => {
+            const rail = document.querySelector('[data-binding="recommendedRecipes"]');
+            if (!rail) return false;
+            return rail.scrollWidth > rail.clientWidth && getComputedStyle(rail).overflowX !== 'visible';
+          })(),
+          fontBlack: Array.from(page.querySelectorAll('*')).filter(
+            (el) => getComputedStyle(el).fontWeight === '900',
+          ).length,
+          oldGlyphs: ['◀', '▶', '💡', '⚡', '🎲', '🧺', '🥫'].filter((g) =>
+            (page.textContent || '').includes(g),
+          ).join(''),
+          themeAttr: document.documentElement.getAttribute('data-theme'),
+        };
+      })()`;
+
+    const injectDashboard = (dto: string) => `(async () => {
+        const realFetch = window.fetch.bind(window);
+        const payload = ${dto};
+        window.fetch = async (input, init) => {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          if (url.indexOf('/dashboard') >= 0) {
+            return new Response(JSON.stringify({ success: true, data: payload }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          return realFetch(input, init);
+        };
+        try {
+          await window.DafanDashboardAdapter.loadDashboard();
+          return null;
+        } catch (error) {
+          return String(error && error.message ? error.message : error);
+        }
+      })()`;
+
+    const lightError = await chrome!.ws.evaluate<string | null>(injectDashboard(dtoFor(3, 4)));
+    const light = await chrome!.ws.evaluate<HomeSnapshot>(snapshot('light'));
+    console.info(`[chromium-safe-area] M5-AC1 light ${JSON.stringify(light)}`);
+    expect(lightError, `mapDashboard 不得抛 TDZ：${lightError}`).toBeNull();
+
+    // AC1：7 板块 + 四态周历 + 单行周区间
+    expect(light.boardCount, '首页必须 7 个板块').toBe(7);
+    expect(light.week.states.slice(0, 3)).toEqual(['today', 'planned', 'recorded']);
+    expect(light.week.states.slice(3)).toEqual(['normal', 'normal', 'normal', 'normal']);
+    expect(light.week.range, `周区间=${light.week.range}`).toMatch(/\d+月\d+日 – \d+月\d+日/);
+    expect(light.week.rangeSingleLine, '周区间必须单行不折字').toBe(true);
+
+    // AC1/AC3：360px 零横向溢出、零折字、2×2 快捷入口
+    expect(light.innerWidth).toBe(360);
+    expect(light.documentOverflowX, '#page-home 不得撑破文档宽度').toBeLessThanOrEqual(1);
+    expect(light.railScrollable, '推荐轨道必须自身横向可滑动，不撑破页面').toBe(true);
+    expect(light.boards, `越界板块=${JSON.stringify(light.boards)}`).toEqual([]);
+    expect(light.buttons, `折行/溢出按钮=${JSON.stringify(light.buttons)}`).toEqual([]);
+    expect(light.quick.columns, '快捷入口必须 2 列').toBe(2);
+    expect(light.quick.rows, '快捷入口必须 2 行').toBe(2);
+    expect(light.quick.minWidth, `双列卡宽=${light.quick.minWidth}`).toBeGreaterThan(140);
+    expect(light.quick.minHeight, '快捷入口热区 ≥48px').toBeGreaterThanOrEqual(48);
+
+    // AC3：Hero 28px 圆角 + 4px 下唇 + 唯一黄油书签伸出卡顶 6~11px
+    expect(light.hero.count).toBe(1);
+    expect(light.hero.radius, `Hero 圆角=${light.hero.radius}`).toBe('28px');
+    expect(light.hero.lip, `Hero 下唇=${light.hero.lip}`).toContain('4px');
+    expect(light.hero.ribbon, '首页黄油书签必须且仅一处').toBe(1);
+    expect(light.hero.ribbonGap, `书签伸出=${light.hero.ribbonGap}px`).toBeGreaterThanOrEqual(6);
+    expect(light.hero.ribbonGap, `书签伸出=${light.hero.ribbonGap}px`).toBeLessThanOrEqual(11);
+    expect(light.hero.ribbonFill, '书签填色必须是黄油 #F8E098').toBe('rgb(248, 224, 152)');
+    expect(light.hero.currentSlots, 'Hero 必须唯一高亮当前餐次').toBe(1);
+
+    // AC2：时段氛围 + 小羊绿芽 + 18px 无下唇气泡
+    expect(['morning', 'noon', 'dusk', 'night']).toContain(light.greeting.period);
+    expect(light.greeting.label, '时段文案必须就位').not.toBe('');
+    expect(light.greeting.bubbleRadius, '气泡 18px 圆角').toBe('18px');
+    expect(light.greeting.bubbleShadow, '气泡必须无下唇投影').toBe('none');
+    // 浏览器会把 1.5px 描边吸附到设备像素栅格（2x 下实测 1px），只校验区间与存在性
+    expect(
+      Number.parseFloat(light.greeting.bubbleBorder),
+      `气泡边框=${light.greeting.bubbleBorder} 必须为 1~1.5px 实线`,
+    ).toBeGreaterThanOrEqual(1);
+    expect(Number.parseFloat(light.greeting.bubbleBorder)).toBeLessThanOrEqual(1.5);
+    // 区间断言只能证明宽度：实线/描边色必须单独校验，否则虚线或无色也会通过
+    expect(light.greeting.bubbleStyle, '气泡边框必须是实线 solid').toBe('solid');
+    expect(
+      light.greeting.bubbleColor,
+      `气泡描边色=${light.greeting.bubbleColor} 必须是 lip 描边`,
+    ).not.toBe('rgba(0, 0, 0, 0)');
+    expect(light.greeting.mascotSvg, '小羊吉祥物必须挂载 SVG').toBe(true);
+    expect(light.greeting.sprout, `绿芽动画=${light.greeting.sprout}`).toBe(
+      'home-sprout-sway/3.2s',
+    );
+    expect(light.greeting.transition, `氛围过渡=${light.greeting.transition}`).toBe('0.6s');
+
+    // 覆写四/二：零骨架 Emoji、零 900 字重、零旧箭头
+    expect(light.skeletonEmoji, `残留骨架 Emoji：${light.skeletonEmoji}`).toBe('');
+    expect(light.fontBlack, '首页禁止 font-weight 900').toBe(0);
+    expect(light.oldGlyphs, `残留旧骨架字形：${light.oldGlyphs}`).toBe('');
+
+    // 推荐卡兜底图标必须去色：Windows 的 🥘/🍳 自带紫色圆底，属于「无蓝紫」禁令的红线。
+    expect(light.coverIconCount, '6 张推荐卡都必须有兜底分类图标').toBe(6);
+    for (const filter of light.coverIconFilters) {
+      expect(filter, `封面图标滤镜=${filter} 必须含 grayscale`).toContain('grayscale');
+    }
+    expect(light.coverImageFiltered, '受控上传封面 <img> 不得被去色').toBe(false);
+    expect(light.coverStraySpanCount, '封面内的非兜底 span 不得混入').toBe(0);
+
+    // 暗色快照：同一套滤镜会把图标压黑，必须有独立的暗色覆盖且同样是去色的
+    const dark = await chrome!.ws.evaluate<HomeSnapshot>(snapshot('dark'));
+    console.info(`[chromium-safe-area] M5-AC1 dark ${JSON.stringify(dark)}`);
+    expect(dark.themeAttr).toBe('dark');
+    expect(dark.boardCount, '暗色态首页必须 7 个板块').toBe(7);
+    expect(dark.documentOverflowX, '暗色态不得撑破文档宽度').toBeLessThanOrEqual(1);
+    expect(dark.buttons, `暗色态折行/溢出按钮=${JSON.stringify(dark.buttons)}`).toEqual([]);
+    expect(dark.hero.ribbon, '暗色态黄油书签仍唯一').toBe(1);
+    expect(dark.quick.columns, '暗色态快捷入口仍 2 列').toBe(2);
+    expect(dark.skeletonEmoji, `暗色态残留骨架 Emoji：${dark.skeletonEmoji}`).toBe('');
+    expect(dark.fontBlack, '暗色态禁止 font-weight 900').toBe(0);
+    expect(dark.greeting.bubbleStyle, `暗色态气泡边框=${dark.greeting.bubbleStyle} 必须实线`).toBe(
+      'solid',
+    );
+    for (const filter of dark.coverIconFilters) {
+      expect(filter, `暗色封面图标滤镜=${filter} 必须含 grayscale`).toContain('grayscale');
+      // 亮色与暗色的滤镜必须不同：只写一套会在对侧主题下失真
+      expect(light.coverIconFilters, '亮/暗必须使用不同亮度补偿的封面滤镜').not.toContain(filter);
+    }
+
+    // AC3：周历导航键 ≥36px 且 SVG 化；两个键语义必须与真实行为一致
+    expect(light.week.nav).toHaveLength(2);
+    for (const nav of light.week.nav) {
+      expect(nav.w, `导航键宽 ${nav.w}`).toBeGreaterThanOrEqual(36);
+      expect(nav.h, `导航键高 ${nav.h}`).toBeGreaterThanOrEqual(36);
+      expect(nav.svg, `导航键「${nav.aria}」必须 SVG`).toBe(true);
+      expect(nav.aria, '导航键必须有 aria-label').not.toBe('');
+      // 首页周历由 adapter 按本周数据渲染，客户端无法翻周：不得承诺「上一周/下一周」
+      expect(nav.aria, `导航键不得谎称可翻周：${nav.aria}`).not.toMatch(/上一?周|下一?周/);
+      // 语义必须与真实行为一一对应：两个键都只能「打开饮食日历」，不能有其它动作
+      expect(nav.aria, `导航键语义=${nav.aria}`).toBe('打开饮食日历，查看完整月份');
+      expect(nav.title, `导航键 title=${nav.title}`).toBe('打开饮食日历');
+      expect(nav.onclick, `导航键动作=${nav.onclick}`).toBe("switchPage('calendar')");
+    }
+    // 两键必须同源同义，避免出现「看起来能翻周」的不对称设计
+    expect(light.week.nav[0]!.aria).toBe(light.week.nav[1]!.aria);
+    expect(light.week.nav[0]!.title).toBe(light.week.nav[1]!.title);
+    expect(light.week.nav[0]!.onclick).toBe(light.week.nav[1]!.onclick);
+  }, 180000);
+
+  /**
+   * T-M5-2 三内容页（菜谱 / 觅食小馆 / 我的收藏）专项：360×800 明暗双态 + 动效 + 无障碍。
+   * 覆盖：零横向溢出 / 按钮单行 / 零 900 字重 / 零骨架 Emoji / Figure Strip 三列同高 /
+   * Squiggle 边界 / 书签-收藏对齐 / 动效 #8 搜索聚焦与错峰 / 动效 #14 星屑粒子 /
+   * morph 源命中 / 深色态回归 / prefers-reduced-motion 全量降级。
+   * 页面内所有错误收集进 errors 数组，最后统一 expect(errors).toEqual([])。
+   */
+  const M5AC3_FIXTURE_RECIPE = (id: string, name: string, favorite: boolean) => ({
+    id,
+    name,
+    category: '快手家常',
+    icon: '🥘',
+    cookTimeMinutes: 25,
+    difficulty: '简单',
+    calories: 320,
+    favorite,
+    ingredients: [
+      { name: '鸡蛋', amount: '2 个', ingredientId: null },
+      { name: '番茄', amount: '1 个', ingredientId: null },
+    ],
+    steps: [{ title: '翻炒', desc: '热锅快炒。', timerMinutes: 3 }],
+    version: 1,
+  });
+
+  const M5AC3_FIXTURE_STORE = (id: string, name: string, favorite: boolean) => ({
+    id,
+    name,
+    category: '滋补靓汤',
+    icon: '🍲',
+    price: 38,
+    rating: 4.8,
+    phone: '021-12345678',
+    hours: '11:00-21:00',
+    address: '长宁区某某路 123 号 1 层（近地铁站）',
+    dishes: '菌菇老鸭汤、山药排骨汤',
+    supportsDineIn: true,
+    supportsTakeout: true,
+    favorite,
+    menuItems: [
+      { name: '菌菇老鸭汤（大份）', price: 45, icon: '🍲', desc: null, isSignature: true },
+    ],
+    history: [],
+    version: 1,
+  });
+
+  const M5AC3_SEED_SCRIPT = `(() => {
+        const recipes = window.BentoService.recipes.getAll();
+        const seeds = [
+          ${JSON.stringify(M5AC3_FIXTURE_RECIPE('m5ac3-recipe-1', '家常番茄鸡蛋面', true))},
+          ${JSON.stringify(M5AC3_FIXTURE_RECIPE('m5ac3-recipe-2', '黑木耳虾仁滑蛋豆腐煲（超长菜名防溢出断行压测）', false))},
+          ${JSON.stringify(M5AC3_FIXTURE_RECIPE('m5ac3-recipe-3', '快手清炒时蔬', false))},
+        ];
+        for (const seed of seeds) {
+          const idx = recipes.findIndex((r) => r.id === seed.id);
+          if (idx >= 0) recipes[idx] = seed; else recipes.unshift(seed);
+        }
+        const stores = window.BentoService.stores.getAll();
+        const storeSeeds = [
+          ${JSON.stringify(M5AC3_FIXTURE_STORE('m5ac3-store-1', '巷口老灶炖汤铺', true))},
+          ${JSON.stringify(M5AC3_FIXTURE_STORE('m5ac3-store-2', '陈记砂锅粥铺（超长店铺名防溢出断行压测）', false))},
+          ${JSON.stringify(M5AC3_FIXTURE_STORE('m5ac3-store-3', '深夜食堂小馆', false))},
+        ];
+        for (const seed of storeSeeds) {
+          const idx = stores.findIndex((s) => s.id === seed.id);
+          if (idx >= 0) stores[idx] = seed; else stores.unshift(seed);
+        }
+        // headless 环境没有本地后端：真实 adapter 的 toggleFavorite 会打失败请求，
+        // 而实现要求「异步请求成功后才喷粒」。这里只把「写库成功」这一步收敛为内存翻转，
+        // adapter 的 await → 重新读取 → false→true 判定全链路保持真实执行。
+        const stubToggleFavorite = (service, changedEvent) => {
+          service.toggleFavorite = async (id) => {
+            const item = service.getById(id);
+            if (!item) return null;
+            item.favorite = !item.favorite;
+            window.BentoBus.emit(changedEvent);
+            window.BentoBus.emit('favorites:changed');
+            return item;
+          };
+        };
+        stubToggleFavorite(window.BentoService.recipes, 'recipes:changed');
+        stubToggleFavorite(window.BentoService.stores, 'stores:changed');
+        window.switchPage('recipes');
+        window.renderRecipes();
+        window.switchPage('discovery');
+        window.renderStores();
+        window.switchPage('favorites');
+        window.renderFavorites();
+        return null;
+      })()`;
+
+  it('M5-AC3 三内容页 360×800 明暗双态 · 动效 #8/#14 · Squiggle Tab · 书签角标 · morph 源', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+
+    interface M5Ac3Snapshot {
+      theme: string;
+      pages: Record<
+        string,
+        {
+          documentOverflowX: number;
+          pageOverflowX: number;
+          buttonViolations: Array<{
+            sel: string;
+            text: string;
+            whiteSpace: string;
+            overflow: number;
+          }>;
+          font900: number;
+          skeletonEmoji: string;
+        }
+      >;
+      figureStrip: { cells: number; tops: number[]; sameRow: boolean; statNums: boolean };
+      squiggle: { favVisible: number; favInActiveTab: boolean; others: number };
+      bookmarks: { ribbons: number; favorites: number; unfavoriteStray: boolean; match: boolean };
+      motion8: {
+        searchTransform: string;
+        transitionDuration: string;
+        enterCount: number;
+        firstDelay: string;
+        secondDelay: string;
+      };
+      errors: string[];
+    }
+
+    /** 页面内几何/红线探测（①~⑧）。 */
+    const probeContentPages = (theme: 'light' | 'dark') => `(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const errors = [];
+        const pages = ['recipes', 'discovery', 'favorites'];
+        const pageIds = { recipes: 'page-recipes', discovery: 'page-discovery', favorites: 'page-favorites' };
+        const result = { theme: '${theme}', pages: {}, errors };
+
+        for (const pageKey of pages) {
+          window.switchPage(pageKey);
+          if (pageKey === 'recipes') window.renderRecipes();
+          if (pageKey === 'discovery') window.renderStores();
+          if (pageKey === 'favorites') window.renderFavorites();
+          await wait(80);
+          const page = document.getElementById(pageIds[pageKey]);
+          if (!page) { errors.push(pageKey + ': 页面缺失'); continue; }
+
+          // ① 文档级 + 页面级横向溢出（360px 零溢出）
+          const documentOverflowX = document.body.scrollWidth - document.documentElement.clientWidth;
+          const pageOverflowX = page.scrollWidth - page.clientWidth;
+          if (documentOverflowX > 1) errors.push(pageKey + ': 文档横向溢出 ' + documentOverflowX + 'px');
+          if (pageOverflowX > 1) errors.push(pageKey + ': 页面横向溢出 ' + pageOverflowX + 'px');
+
+          // ② 所有按钮单行 nowrap 且不溢出
+          const buttonViolations = Array.from(page.querySelectorAll('button')).map((btn) => ({
+            sel: btn.id ? '#' + btn.id : String(btn.className || btn.tagName),
+            text: (btn.textContent || '').trim().slice(0, 12),
+            whiteSpace: getComputedStyle(btn).whiteSpace,
+            overflow: btn.scrollWidth - btn.clientWidth,
+          })).filter((b) => b.whiteSpace !== 'nowrap' || b.overflow > 1);
+          if (buttonViolations.length > 0) {
+            errors.push(pageKey + ': 折行/溢出按钮 ' + JSON.stringify(buttonViolations));
+          }
+
+          // ③ 零 font-weight: 900
+          const font900 = Array.from(page.querySelectorAll('*')).filter(
+            (el) => getComputedStyle(el).fontWeight === '900',
+          ).length;
+          if (font900 > 0) errors.push(pageKey + ': font-weight 900 元素 ' + font900 + ' 个');
+
+          // ④ 零骨架 Emoji：移除数据层受控 Emoji 槽后扫描
+          const clone = page.cloneNode(true);
+          clone.querySelectorAll('.m5-cover-fallback, .m5-store-icon > span, .m5-fav-icon-tile > span').forEach((el) => el.remove());
+          const skeletonEmoji = ((clone.textContent || '').match(/\\p{Extended_Pictographic}/gu) || []).join('');
+          if (skeletonEmoji !== '') errors.push(pageKey + ': 骨架 Emoji "' + skeletonEmoji + '"');
+
+          result.pages[pageKey] = { documentOverflowX, pageOverflowX, buttonViolations, font900, skeletonEmoji };
+
+          // ①b 标题不得被右上角绝对定位的收藏键遮挡（360px 下最容易被压住）
+          const overlapViolations = [];
+          for (const card of Array.from(page.querySelectorAll('.m5-recipe-card, .m5-store-card, .m5-fav-card'))) {
+            const favBtn = card.querySelector('.m5-fav-btn');
+            const titleEl = card.querySelector('.m5-card-title, .m5-store-name, .m5-fav-title');
+            if (!favBtn || !titleEl) continue;
+            const btnRect = favBtn.getBoundingClientRect();
+            const titleRect = titleEl.getBoundingClientRect();
+            if (btnRect.width === 0 || titleRect.width === 0) continue;
+            const horizontal = titleRect.right > btnRect.left + 0.5 && titleRect.left < btnRect.right - 0.5;
+            const vertical = titleRect.bottom > btnRect.top + 0.5 && titleRect.top < btnRect.bottom - 0.5;
+            if (horizontal && vertical) {
+              overlapViolations.push({
+                title: (titleEl.textContent || '').trim().slice(0, 14),
+                titleRight: Math.round(titleRect.right),
+                btnLeft: Math.round(btnRect.left),
+              });
+            }
+          }
+          if (overlapViolations.length > 0) {
+            errors.push(pageKey + ': 标题被收藏键遮挡 ' + JSON.stringify(overlapViolations));
+          }
+        }
+
+        // ⑤ 收藏页 Figure Strip：3 单元格同一行同顶
+        window.switchPage('favorites');
+        await wait(80);
+        const strip = document.querySelector('#page-favorites .m5-figure-strip');
+        const cells = strip ? Array.from(strip.querySelectorAll('.m5-figure-cell')) : [];
+        const tops = cells.map((c) => Math.round(c.getBoundingClientRect().top));
+        const sameRow = cells.length === 3 && new Set(tops).size === 1;
+        if (!sameRow) errors.push('favorites: Figure Strip cells=' + cells.length + ' tops=' + tops.join(','));
+        const statNums = ['favCountStatCook', 'favCountStatTakeout', 'favCountStatDineIn'].every((id) => {
+          const el = document.getElementById(id);
+          return Boolean(el) && /^\\d+$/.test((el.textContent || '').trim());
+        });
+        if (!statNums) errors.push('favorites: favCountStat* 含非数字文本');
+
+        // ⑥ Squiggle 边界：收藏页仅 is-active Tab 内 1 条可见；另两页为 0
+        const favLines = Array.from(document.querySelectorAll('#page-favorites .m5-squiggle-line'));
+        const favVisible = favLines.filter((l) => getComputedStyle(l).visibility === 'visible').length;
+        const activeTab = document.querySelector('#page-favorites .m5-squiggle-tab.is-active');
+        const favInActiveTab = Boolean(activeTab && activeTab.querySelector('.m5-squiggle-line'));
+        if (favVisible !== 1) errors.push('favorites: 可见 squiggle=' + favVisible + '（应为 1）');
+        if (!favInActiveTab) errors.push('favorites: 可见 squiggle 不在 is-active Tab 内');
+        window.switchPage('discovery');
+        await wait(80);
+        const discoveryLines = document.querySelectorAll('#page-discovery .m5-squiggle-line').length;
+        window.switchPage('recipes');
+        await wait(80);
+        const recipesLines = document.querySelectorAll('#page-recipes .m5-squiggle-line').length;
+        const others = discoveryLines + recipesLines;
+        if (others !== 0) errors.push('squiggle 越界：discovery=' + discoveryLines + ' recipes=' + recipesLines);
+
+        // ⑦ 书签-收藏对齐：书签数 = 已收藏卡数，未收藏卡零书签
+        const bookmarkProbe = (gridId) => {
+          const grid = document.getElementById(gridId);
+          if (!grid) { errors.push(gridId + ' 缺失'); return { ribbons: 0, favorites: 0, unfavoriteStray: false }; }
+          const cards = Array.from(grid.children);
+          let ribbons = 0;
+          let favorites = 0;
+          let unfavoriteStray = false;
+          for (const card of cards) {
+            const favBtn = card.querySelector('.m5-fav-btn');
+            const isFav = Boolean(favBtn && favBtn.classList.contains('is-favorite'));
+            const hasRibbon = Boolean(card.querySelector('.m5-bookmark'));
+            if (isFav) favorites += 1;
+            if (hasRibbon) ribbons += 1;
+            if (!isFav && hasRibbon) unfavoriteStray = true;
+          }
+          return { ribbons, favorites, unfavoriteStray };
+        };
+        const recipesBookmarks = bookmarkProbe('recipesCardGrid');
+        const storesBookmarks = bookmarkProbe('storeCardGrid');
+        const favoritesBookmarks = bookmarkProbe('favoritesCardGrid');
+        const bookmarks = {
+          ribbons: recipesBookmarks.ribbons + storesBookmarks.ribbons + favoritesBookmarks.ribbons,
+          favorites: recipesBookmarks.favorites + storesBookmarks.favorites + favoritesBookmarks.favorites,
+          unfavoriteStray: recipesBookmarks.unfavoriteStray || storesBookmarks.unfavoriteStray || favoritesBookmarks.unfavoriteStray,
+          match:
+            recipesBookmarks.ribbons === recipesBookmarks.favorites &&
+            storesBookmarks.ribbons === storesBookmarks.favorites &&
+            favoritesBookmarks.ribbons === favoritesBookmarks.favorites,
+        };
+        if (!bookmarks.match) {
+          errors.push('书签数 ≠ 已收藏卡数：recipes=' + JSON.stringify(recipesBookmarks) + ' stores=' + JSON.stringify(storesBookmarks) + ' favorites=' + JSON.stringify(favoritesBookmarks));
+        }
+        if (bookmarks.unfavoriteStray) errors.push('未收藏卡带书签');
+
+        // ⑧ 动效 #8：搜索聚焦放大 + 260ms 过渡；.m5-enter 首项 0ms / 第 2 项 30ms
+        window.switchPage('recipes');
+        await wait(80);
+        const searchField = document.querySelector('#page-recipes .m5-search-field');
+        const input = document.getElementById('recipeSearchInput');
+        let motion8 = { searchTransform: '', transitionDuration: '', enterCount: 0, firstDelay: '', secondDelay: '' };
+        let searchTransformFocused = 'missing';
+        if (!searchField || !input) {
+          errors.push('recipes: 搜索域缺失');
+        } else {
+          input.focus();
+          await wait(360);
+          const fieldCs = getComputedStyle(searchField);
+          // 聚焦瞬间记录（blur 之后 transform 会归零，不能拿 blur 后的值当证据）
+          searchTransformFocused = fieldCs.transform;
+          if (fieldCs.transform === 'none') errors.push('动效#8: 聚焦后搜索框 transform=none');
+          const durations = fieldCs.transitionDuration.split(',').map((s) => s.trim());
+          if (!durations.some((d) => Math.abs(parseFloat(d) - 0.26) < 0.02)) {
+            errors.push('动效#8: transitionDuration=' + fieldCs.transitionDuration + ' 缺 0.26s');
+          }
+          input.blur();
+        }
+        await wait(320);
+        const enterNodes = Array.from(document.querySelectorAll('#recipesCardGrid .m5-enter'));
+        if (enterNodes.length === 0) errors.push('动效#8: .m5-enter 数量为 0');
+        const firstDelay = enterNodes.length > 0 ? getComputedStyle(enterNodes[0]).animationDelay : '';
+        const secondDelay = enterNodes.length > 1 ? getComputedStyle(enterNodes[1]).animationDelay : '';
+        if (firstDelay !== '0ms' && firstDelay !== '0s') {
+          errors.push('动效#8: 首项 animationDelay=' + firstDelay);
+        }
+        if (secondDelay !== '30ms' && secondDelay !== '0.03s') {
+          errors.push('动效#8: 第 2 项 animationDelay=' + secondDelay);
+        }
+        motion8 = {
+          searchTransform: searchTransformFocused,
+          transitionDuration: searchField ? getComputedStyle(searchField).transitionDuration : '',
+          enterCount: enterNodes.length,
+          firstDelay,
+          secondDelay,
+        };
+
+        return {
+          ...result,
+          figureStrip: { cells: cells.length, tops, sameRow, statNums },
+          squiggle: { favVisible, favInActiveTab, others },
+          bookmarks,
+          motion8,
+        };
+      })()`;
+
+    /** 动效 #14 星屑粒子 + morph 源探测（独立运行，避免粒子时序被几何探测干扰）。 */
+    const probeParticlesAndMorph = () => `(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const errors = [];
+        const countParticles = () => document.getElementById('m5FxLayer')?.children.length ?? -1;
+
+        // ⑨a 列表心形键收藏（未收藏 → 已收藏）：喷 1..16 粒，900ms 后归 0
+        window.switchPage('recipes');
+        window.renderRecipes();
+        await wait(120);
+        const targetCard = Array.from(document.querySelectorAll('#recipesCardGrid .neo-card')).find((card) => {
+          const btn = card.querySelector('.m5-fav-btn');
+          return btn && !btn.classList.contains('is-favorite');
+        });
+        if (!targetCard) {
+          errors.push('动效#14a: 未找到未收藏菜谱卡');
+        } else {
+          const favButton = targetCard.querySelector('.m5-fav-btn');
+          const favKey = favButton ? favButton.getAttribute('data-favorite-key') : '';
+          const originRect = favButton ? favButton.getBoundingClientRect() : null;
+          favButton.click();
+          await wait(120);
+          const burst = countParticles();
+          if (burst < 1 || burst > 16) errors.push('动效#14a: 收藏瞬间粒子数=' + burst + '（应在 1..16）');
+          // 粒子必须喷在按钮附近，不能因为列表重绘退化到视口左上角
+          if (originRect && burst > 0) {
+            const particles = Array.from(document.getElementById('m5FxLayer').children);
+            const near = particles.filter((p) => {
+              const m = /translate3d\\(([-0-9.]+)px,\\s*([-0-9.]+)px/.exec(p.style.transform || '');
+              if (!m) return false;
+              const px = Number(m[1]);
+              const py = Number(m[2]);
+              return (
+                Math.abs(px - (originRect.left + originRect.width / 2)) < 80 &&
+                Math.abs(py - (originRect.top + originRect.height / 2)) < 80
+              );
+            }).length;
+            if (near < Math.ceil(burst / 2)) {
+              errors.push('动效#14a: 粒子落点偏离按钮 ' + near + '/' + burst);
+            }
+          }
+          // 收藏后必须重绘出同键的已收藏心形，并带 Q 弹回弹类。
+          // 必须限定在可见按钮上：同一键可能同时存在于隐藏页，取全局首个会断言到错误对象。
+          const sameKeyButtons = favKey
+            ? Array.from(document.querySelectorAll('[data-favorite-key]')).filter(
+                (node) => node.getAttribute('data-favorite-key') === favKey,
+              )
+            : [];
+          const visibleSameKey = sameKeyButtons.filter((node) => node.getClientRects().length > 0);
+          const redrawn = visibleSameKey[0] ?? null;
+          if (!redrawn) {
+            errors.push(
+              '动效#14a: 收藏后未重绘出可见同键心形键 ' +
+                favKey +
+                '（同键总数=' +
+                sameKeyButtons.length +
+                '）',
+            );
+          } else {
+            if (!redrawn.classList.contains('is-favorite')) {
+              errors.push('动效#14a: 重绘后的心形键未进入已收藏态');
+            }
+            if (!redrawn.classList.contains('is-fav-pop')) {
+              errors.push('动效#14a: 重绘后的心形键缺少 is-fav-pop 回弹（回弹打在了隐藏页按钮上）');
+            }
+          }
+          await wait(900);
+          const settled = countParticles();
+          if (settled !== 0) errors.push('动效#14a: 900ms 后残留粒子=' + settled);
+        }
+
+        // ⑨c 取消收藏（确认弹窗）零粒子；⑨b 详情顶栏收藏喷粒
+        window.switchPage('recipes');
+        window.renderRecipes();
+        await wait(120);
+        const detailCard = Array.from(document.querySelectorAll('#recipesCardGrid .neo-card')).find((card) => {
+          const btn = card.querySelector('.m5-fav-btn');
+          return btn && btn.classList.contains('is-favorite');
+        });
+        if (!detailCard) {
+          errors.push('动效#14b/c: 未找到已收藏菜谱卡');
+        } else {
+          const recipeId = detailCard.getAttribute('data-recipe-id');
+          detailCard.querySelector('.m5-fav-btn').click();
+          await wait(80);
+          const okBtn = document.getElementById('mobileConfirmOkBtn');
+          if (!okBtn) {
+            errors.push('动效#14c: 确认弹窗按钮缺失');
+          } else {
+            okBtn.click();
+            await wait(120);
+            const cancelBurst = countParticles();
+            if (cancelBurst !== 0) errors.push('动效#14c: 取消收藏喷粒=' + cancelBurst + '（应为 0）');
+          }
+          // 该卡已回到未收藏：打开详情，点顶栏按钮重新收藏
+          await wait(900);
+          window.BentoModal.open('recipeDetail', recipeId);
+          await wait(420);
+          const detailFavBtn = document.getElementById('btnRecipeDetailFav');
+          if (!detailFavBtn) {
+            errors.push('动效#14b: 详情顶栏按钮缺失');
+          } else {
+            detailFavBtn.click();
+            await wait(120);
+            const detailBurst = countParticles();
+            if (detailBurst < 1 || detailBurst > 16) errors.push('动效#14b: 详情收藏粒子数=' + detailBurst + '（应在 1..16）');
+            await wait(900);
+            if (countParticles() !== 0) errors.push('动效#14b: 详情收藏 900ms 后残留粒子=' + countParticles());
+          }
+          window.BentoModal.close(true);
+          await wait(320);
+        }
+
+        // ⑩ morph 源：三页各点一张卡，morphOrigin.element 必须指向被点卡片
+        const morphCases = [
+          { page: 'recipes', grid: 'recipesCardGrid', selector: '.neo-card' },
+          { page: 'discovery', grid: 'storeCardGrid', selector: '.lip-card' },
+          { page: 'favorites', grid: 'favoritesCardGrid', selector: '.lip-card' },
+        ];
+        for (const item of morphCases) {
+          window.switchPage(item.page);
+          window.renderRecipes();
+          window.renderStores();
+          window.renderFavorites();
+          await wait(160);
+          const card = document.querySelector('#' + item.grid + ' ' + item.selector);
+          if (!card) { errors.push('morph: ' + item.page + ' 卡片缺失'); continue; }
+          card.scrollIntoView({ block: 'center' });
+          await wait(420);
+          card.click();
+          await wait(380);
+          const origin = window.BentoModal.getTop()?.morphOrigin;
+          if (!origin) errors.push('morph: ' + item.page + ' 未命中 morphOrigin');
+          else if (origin.element !== card) errors.push('morph: ' + item.page + ' origin.element ≠ 被点卡片');
+          window.BentoModal.close(true);
+          await wait(320);
+        }
+        return { errors };
+      })()`;
+
+    // ---------- 亮色态 ----------
+    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
+    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 460))`);
+    await chrome!.ws.evaluate<void>(M5AC3_SEED_SCRIPT);
+
+    const light = await chrome!.ws.evaluate<M5Ac3Snapshot>(probeContentPages('light'));
+    console.info(`[chromium-safe-area] M5-AC3 light ${JSON.stringify(light)}`);
+    expect(light.theme).toBe('light');
+    // ①②③④：逐页零溢出 / 单行 / 零 900 / 零 Emoji（页面内已收集进 errors）
+    for (const [pageKey, metrics] of Object.entries(light.pages)) {
+      expect(
+        metrics.documentOverflowX,
+        `${pageKey} 文档横向溢出=${metrics.documentOverflowX}px`,
+      ).toBeLessThanOrEqual(1);
+      expect(
+        metrics.pageOverflowX,
+        `${pageKey} 页面横向溢出=${metrics.pageOverflowX}px`,
+      ).toBeLessThanOrEqual(1);
+      expect(
+        metrics.buttonViolations,
+        `${pageKey} 折行/溢出按钮=${JSON.stringify(metrics.buttonViolations)}`,
+      ).toEqual([]);
+      expect(metrics.font900, `${pageKey} font-weight 900 元素=${metrics.font900}`).toBe(0);
+      expect(metrics.skeletonEmoji, `${pageKey} 骨架 Emoji="${metrics.skeletonEmoji}"`).toBe('');
+    }
+    // ⑤ Figure Strip
+    expect(light.figureStrip.sameRow, `Figure Strip=${JSON.stringify(light.figureStrip)}`).toBe(
+      true,
+    );
+    expect(light.figureStrip.cells, `Figure Strip 单元格=${light.figureStrip.cells}`).toBe(3);
+    expect(light.figureStrip.statNums, 'favCountStat* 必须为纯数字').toBe(true);
+    // ⑥ Squiggle
+    expect(light.squiggle.favVisible, `可见 squiggle=${light.squiggle.favVisible}`).toBe(1);
+    expect(light.squiggle.favInActiveTab, '可见 squiggle 必须在 is-active Tab 内').toBe(true);
+    expect(light.squiggle.others, `另两页 squiggle=${light.squiggle.others}`).toBe(0);
+    // ⑦ 书签
+    expect(light.bookmarks.match, `书签统计=${JSON.stringify(light.bookmarks)}`).toBe(true);
+    expect(light.bookmarks.unfavoriteStray, '未收藏卡不得带书签').toBe(false);
+    // ⑧ 动效 #8
+    expect(light.motion8.enterCount, `.m5-enter=${light.motion8.enterCount}`).toBeGreaterThan(0);
+    // 聚焦瞬间必须真实放大（scale(1.015)），不是靠 blur 后的 none 蒙混
+    expect(
+      light.motion8.searchTransform,
+      `聚焦瞬间搜索框 transform=${light.motion8.searchTransform} 必须为有效缩放矩阵`,
+    ).not.toBe('none');
+    expect(
+      light.motion8.transitionDuration,
+      `搜索框过渡=${light.motion8.transitionDuration} 必须含 0.26s`,
+    ).toContain('0.26s');
+    // Chrome 把 0 值的 computed animationDelay 序列化为 '0s'（非 '0ms'），30ms 归一为 '0.03s'：
+    // 与页面内探针同一容差，两种等价写法都接受，避免把浏览器序列化差异误判为动效缺失。
+    expect(
+      ['0ms', '0s'],
+      `首项动画延迟=${light.motion8.firstDelay} 必须为 0ms（或等价的 0s）`,
+    ).toContain(light.motion8.firstDelay);
+    expect(
+      ['30ms', '0.03s'],
+      `第 2 项延迟=${light.motion8.secondDelay} 必须为 30ms（或等价的 0.03s）`,
+    ).toContain(light.motion8.secondDelay);
+    expect(light.errors, `亮色态页面内错误：${light.errors.join('; ')}`).toEqual([]);
+
+    // ⑨⑩ 动效 #14 + morph（亮色）
+    const lightMotion = await chrome!.ws.evaluate<{ errors: string[] }>(probeParticlesAndMorph());
+    console.info(`[chromium-safe-area] M5-AC3 light motion ${JSON.stringify(lightMotion)}`);
+    expect(lightMotion.errors, `亮色动效错误：${lightMotion.errors.join('; ')}`).toEqual([]);
+
+    // ---------- 深色态：重复 ①~⑦ 关键断言 ----------
+    await chrome!.ws.evaluate<void>(`window.setAppTheme('dark')`);
+    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 460))`);
+    const dark = await chrome!.ws.evaluate<M5Ac3Snapshot>(probeContentPages('dark'));
+    console.info(`[chromium-safe-area] M5-AC3 dark ${JSON.stringify(dark)}`);
+    expect(dark.theme).toBe('dark');
+    expect(dark.figureStrip.sameRow, `暗色 Figure Strip=${JSON.stringify(dark.figureStrip)}`).toBe(
+      true,
+    );
+    expect(dark.squiggle.favVisible, `暗色可见 squiggle=${dark.squiggle.favVisible}`).toBe(1);
+    expect(dark.squiggle.others, `暗色越界 squiggle=${dark.squiggle.others}`).toBe(0);
+    expect(dark.bookmarks.match, `暗色书签统计=${JSON.stringify(dark.bookmarks)}`).toBe(true);
+    expect(dark.bookmarks.unfavoriteStray, '暗色未收藏卡不得带书签').toBe(false);
+    expect(
+      dark.errors,
+      `暗色态页面内错误（含逐页溢出/单行/900/Emoji）：${dark.errors.join('; ')}`,
+    ).toEqual([]);
+
+    // ---------- prefers-reduced-motion 全量降级 ----------
+    await chrome!.ws.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+    });
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
+    await chrome!.ws.evaluate<void>(M5AC3_SEED_SCRIPT);
+
+    interface M5Ac3Reduced {
+      particleBurst: number;
+      enterAnimationName: string;
+      enterDuration: number;
+      searchTransform: string;
+      favFilterWorks: boolean;
+      cookOnly: boolean;
+      cookCount: number;
+      totalCards: number;
+      errors: string[];
+    }
+    const reduced = await chrome!.ws.evaluate<M5Ac3Reduced>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const errors = [];
+        const countParticles = () => document.getElementById('m5FxLayer')?.children.length ?? -1;
+
+        // reduce：收藏瞬间必须 0 粒
+        window.switchPage('recipes');
+        window.renderRecipes();
+        await wait(120);
+        const targetCard = Array.from(document.querySelectorAll('#recipesCardGrid .neo-card')).find((card) => {
+          const btn = card.querySelector('.m5-fav-btn');
+          return btn && !btn.classList.contains('is-favorite');
+        });
+        if (!targetCard) {
+          errors.push('reduce: 未找到未收藏菜谱卡');
+        } else {
+          const reduceBtn = targetCard.querySelector('.m5-fav-btn');
+          const reduceKey = reduceBtn ? reduceBtn.getAttribute('data-favorite-key') : '';
+          reduceBtn.click();
+          await wait(120);
+          if (countParticles() !== 0) errors.push('reduce: 收藏瞬间粒子=' + countParticles() + '（应为 0）');
+          // reduce 下连回归弹动画都要为 none（CSS 媒体查询已置 animation:none）
+          const reduceVisible = reduceKey
+            ? Array.from(document.querySelectorAll('[data-favorite-key]')).filter(
+                (node) =>
+                  node.getAttribute('data-favorite-key') === reduceKey &&
+                  node.getClientRects().length > 0,
+              )
+            : [];
+          const reduceRedrawn = reduceVisible[0] ?? null;
+          if (!reduceRedrawn) {
+            errors.push('reduce: 收藏后未重绘出可见同键心形键 ' + reduceKey);
+          } else {
+            const popAnimation = getComputedStyle(reduceRedrawn).animationName;
+            if (popAnimation !== 'none') {
+              errors.push('reduce: 收藏按钮回弹动画=' + popAnimation + '（应为 none）');
+            }
+          }
+        }
+
+        // reduce：.m5-enter 动画关闭（name=none 或时长 ≤0.001s）、搜索框 transform none
+        const enterNode = document.querySelector('#recipesCardGrid .m5-enter');
+        const enterCs = enterNode ? getComputedStyle(enterNode) : null;
+        const enterAnimationName = enterCs ? enterCs.animationName : 'missing';
+        const enterDuration = enterCs ? parseFloat(enterCs.animationDuration) || 0 : 0;
+        if (enterAnimationName !== 'none' && enterDuration > 0.001) {
+          errors.push('reduce: .m5-enter 动画=' + enterAnimationName + '/' + (enterCs ? enterCs.animationDuration : ''));
+        }
+        const searchField = document.querySelector('#page-recipes .m5-search-field');
+        if (!searchField) {
+          errors.push('reduce: 搜索域缺失');
+        } else {
+          const input = document.getElementById('recipeSearchInput');
+          input.focus();
+          await wait(120);
+          if (getComputedStyle(searchField).transform !== 'none') {
+            errors.push('reduce: 聚焦后搜索框 transform=' + getComputedStyle(searchField).transform);
+          }
+          input.blur();
+        }
+
+        // reduce：收藏/筛选功能仍可用（tabFav-cook 过滤后只剩 cook 项且数量与统计一致）
+        window.switchPage('favorites');
+        await wait(120);
+        const totalCards = document.querySelectorAll('#favoritesCardGrid > *').length;
+        document.getElementById('tabFav-cook')?.click();
+        await wait(200);
+        const grid = document.getElementById('favoritesCardGrid');
+        const afterCards = grid ? Array.from(grid.children) : [];
+        const cookOnly = afterCards.length > 0 && afterCards.every((card) => {
+          const kind = card.querySelector('.m5-fav-kind');
+          return kind && (kind.textContent || '').includes('自烹');
+        });
+        const cookCount = Number((document.getElementById('favCountStatCook')?.textContent || '0').trim());
+        window.setFavoriteFilter('all');
+        return {
+          particleBurst: countParticles(),
+          enterAnimationName,
+          enterDuration,
+          searchTransform: searchField ? getComputedStyle(searchField).transform : 'missing',
+          favFilterWorks: afterCards.length > 0 && cookOnly && afterCards.length === cookCount,
+          cookOnly,
+          cookCount,
+          totalCards,
+          errors,
+        };
+      })()`);
+    console.info(`[chromium-safe-area] M5-AC3 reduced ${JSON.stringify(reduced)}`);
+    expect(reduced.particleBurst, `reduce 下粒子=${reduced.particleBurst}`).toBe(0);
+    expect(reduced.enterAnimationName, `reduce 下动画名=${reduced.enterAnimationName}`).toBe(
+      'none',
+    );
+    expect(reduced.searchTransform, `reduce 下搜索框 transform=${reduced.searchTransform}`).toBe(
+      'none',
+    );
+    expect(
+      reduced.favFilterWorks,
+      `reduce 下筛选可用=${JSON.stringify({ cookOnly: reduced.cookOnly, cookCount: reduced.cookCount, totalCards: reduced.totalCards })}`,
+    ).toBe(true);
+    expect(reduced.errors, `reduce 页面内错误：${reduced.errors.join('; ')}`).toEqual([]);
+
+    // 恢复默认媒体特性并导航回首页态
+    await chrome!.ws.send('Emulation.setEmulatedMedia', { features: [] });
+    await navigate(baseUrl);
+  }, 240000);
+
+  // -------------------------------------------------------------------------
+  // M5-3（VAN-273 / VAN-274）：五业务列表页专项几何 + 动效 #13/#15 + 记录表单五星与拍立得
+  // -------------------------------------------------------------------------
+  const M5AC4_SEED_SCRIPT = `(() => {
+        const pad = (n) => String(n).padStart(2, '0');
+        const now = new Date();
+        const today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
+        const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+
+        window.BentoService.pantry.data = [
+          { id: 'm5ac4-pantry-fresh', name: '有机小番茄', category: '蔬菜', icon: '🍅', stock: 12, unit: '个', storageLocation: '冷藏室', expireDaysLeft: 6, version: 1 },
+          { id: 'm5ac4-pantry-today', name: '嫩豆腐', category: '蛋奶豆制', icon: '🫘', stock: 2, unit: '盒', storageLocation: '冷藏室', expireDaysLeft: 0, version: 1 },
+          { id: 'm5ac4-pantry-expired', name: '内蒙草原牛腩（真空包装）', category: '肉禽', icon: '🥩', stock: 800, unit: 'g', storageLocation: '冷冻室', expireDaysLeft: -3, version: 1 },
+        ];
+        window.BentoService.shopping.data = [
+          { id: 'm5ac4-shop-1', name: '散养土鸡蛋（可生食）', amount: '10 个', category: '蛋奶豆制', source: '菜谱缺料', isChecked: false },
+          { id: 'm5ac4-shop-2', name: '有机番茄', amount: '500g', category: '蔬菜', source: '手动备忘', isChecked: false },
+        ];
+        const toolSeeds = [
+          { id: 'm5ac4-tool-1', name: '北鼎珐琅铸铁炖锅（24cm 加厚款长名称压测）', icon: '🍲', category: '慢炖', status: '状态良好', notes: '每周保养一次，避免空烧。' },
+          { id: 'm5ac4-tool-2', name: '破壁料理机', icon: '🥤', category: '备菜', status: '需检修', notes: '' },
+        ];
+        localStorage.setItem('mochi_tools', JSON.stringify(toolSeeds));
+        window.BentoService.tools.data = toolSeeds;
+        window.BentoService.plans.data = [
+          { id: 'm5ac4-plan-overdue', date: today, time: '00:00', slot: '午餐', title: '番茄牛腩煲配糙米饭（超长菜名防竖排压测）', subtext: '自烹营养餐 · 预估 520 kcal', icon: '🍱', isCompleted: false, targetType: 'recipe', targetId: 'm5ac4-recipe', linkedRecordId: null },
+          { id: 'm5ac4-plan-done', date: today, time: '08:00', slot: '早餐', title: '燕麦牛奶粥', subtext: '自烹营养餐', icon: '🍱', isCompleted: true, targetType: 'recipe', targetId: 'm5ac4-recipe', linkedRecordId: null },
+        ];
+        window.BentoService.records.data = [
+          { id: 'm5ac4-rec-note', date: today, slot: '午餐', title: '番茄牛腩煲配糙米饭（超长菜名防竖排压测）', type: '自烹', calories: 520, cost: 38, satiety: 8, rating: 4.5, notes: '收汁时加了一勺番茄膏，酸甜更集中。', photos: [pixel, pixel, pixel], status: 'CONFIRMED', icon: '🍱' },
+          { id: 'm5ac4-rec-empty-note', date: today, slot: '早餐', title: '燕麦牛奶粥', type: '自烹', calories: 320, satiety: 7, rating: 3, notes: '   ', photos: [], status: 'CONFIRMED', icon: '🍱' },
+          { id: 'm5ac4-rec-draft', date: today, slot: '晚餐', title: '计划打卡草稿餐', type: '自烹', calories: 480, satiety: 8, rating: 4, notes: '', photos: [], status: 'DRAFT', icon: '🍱' },
+        ];
+        // 不写 plans._hydrated：该私有标记只用于 syncSystemNotifications 的注入门禁，
+        // 与列表页渲染无关；数据夹具通过公开 data + reload 桩保持稳定即可。
+        // 断开 adapter 的异步 reload 覆盖：本用例只验证列表页渲染与交互契约，
+        // 数据夹具必须在本用例执行期间保持稳定（否则后台 reload 会重绘 DOM、旧引用归零）。
+        ['pantry', 'shopping', 'plans', 'records', 'tools'].forEach((name) => {
+          const service = window.BentoService[name];
+          if (!service) return;
+          service.reload = async () => service.data;
+          service.getByIdRemote =
+            service.getByIdRemote ||
+            (async (id) => service.getById(id) ?? { id, version: 1 });
+        });
+        // 可控失败的勾选：失败路径走真实 rollback，成功路径只翻转内存并广播总线
+        const shoppingService = window.BentoService.shopping;
+        shoppingService.__failToggle = false;
+        shoppingService.toggle = async function (id) {
+          if (this.__failToggle) throw new Error('模拟网络失败');
+          const item = this.data.find((x) => x.id === id);
+          if (item) item.isChecked = !item.isChecked;
+          window.BentoBus.emit('shopping:changed');
+          return item;
+        };
+        return null;
+      })()`;
+
+  /** M5-AC4 页面内探针：分段拼接，避免单条 TS 模板过长。 */
+  const M5AC4_PROBE_A = `(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const errors = [];
+        const rectOf = (el) => el.getBoundingClientRect();
+        const intersects = (a, b) =>
+          a.width > 0 && b.width > 0 &&
+          a.right > b.left + 0.5 && a.left < b.right - 0.5 &&
+          a.bottom > b.top + 0.5 && a.top < b.bottom - 0.5;
+
+        // ---------- ① 冰箱食材库 ----------
+        window.switchPage('inventory');
+        window.setInventoryFilter('all');
+        await wait(140);
+        const invGrid = document.getElementById('inventoryCardGrid');
+        const chips = Array.from(document.querySelectorAll('#inventoryFilterGroup .lip-chip'));
+        const chipTops = chips.map((c) => Math.round(rectOf(c).top));
+        const track = document.getElementById('inventoryFilterGroup');
+        const trackCs = getComputedStyle(track);
+        const fillOf = (id) => {
+          const card = invGrid.querySelector('[data-pantry-id="' + id + '"]');
+          return card ? card.querySelector('.m5-meter-fill') : null;
+        };
+        const fillFresh = fillOf('m5ac4-pantry-fresh');
+        const fillToday = fillOf('m5ac4-pantry-today');
+        const fillExpired = fillOf('m5ac4-pantry-expired');
+        const freshToneClass = fillFresh ? fillFresh.className : '';
+        const todayToneClass = fillToday ? fillToday.className : '';
+        const expiredToneClass = fillExpired ? fillExpired.className : '';
+        const cardFresh = invGrid.querySelector('[data-pantry-id="m5ac4-pantry-fresh"]');
+
+        // morph 源命中：点击食材卡 → 详情弹窗 morphOrigin 必须指向该卡
+        let morphHit = false;
+        if (cardFresh) {
+          cardFresh.scrollIntoView({ block: 'center' });
+          await wait(140);
+          cardFresh.click();
+          await wait(420);
+          const origin = window.BentoModal.getTop()?.morphOrigin;
+          morphHit = Boolean(origin && origin.element === cardFresh);
+          window.BentoModal.close(true);
+          await wait(280);
+        } else {
+          errors.push('inventory: 种子食材卡缺失');
+        }
+
+        // 分类空态：切到无食材的「其他」→ 全宽 col-span-full + empty-fridge 96px 插画
+        window.setInventoryFilter('其他');
+        await wait(140);
+        const invEmpty = invGrid.querySelector('.m5-empty');
+        const emptyWidth = invEmpty ? rectOf(invEmpty).width : 0;
+        const gridWidth = invGrid ? rectOf(invGrid).width : 0;
+        const emptyIllustration = invEmpty
+          ? invEmpty.querySelectorAll('[data-dafan-illustration="empty-fridge"] svg').length
+          : 0;
+        if (!invEmpty || !invEmpty.classList.contains('col-span-full')) {
+          errors.push('inventory: 空态缺少 col-span-full');
+        }
+        if (Math.abs(emptyWidth - gridWidth) > 2) {
+          errors.push('inventory: 空态未占满容器宽 ' + emptyWidth + '/' + gridWidth);
+        }
+        if (emptyIllustration !== 1) errors.push('inventory: 空态 empty-fridge 插画数=' + emptyIllustration);
+        window.setInventoryFilter('all');
+        await wait(140);
+
+        const entry = invGrid.querySelector('.m5-enter');
+        const entryAnimation = entry ? getComputedStyle(entry).animationName : 'missing';
+        // 列表重绘后重新取样：旧引用已脱离文档，computedStyle 会返回空串
+        const fillFreshFinal = fillOf('m5ac4-pantry-fresh');
+        const fillFinalCs = fillFreshFinal ? getComputedStyle(fillFreshFinal) : null;
+        const meterTransition = fillFinalCs ? fillFinalCs.transitionDuration : '';
+        const meterProperty = fillFinalCs ? fillFinalCs.transitionProperty : '';
+        const meterScale = fillFreshFinal
+          ? fillFreshFinal.style.getPropertyValue('--m5-meter-scale')
+          : '';
+        const freshToneFinal = fillFreshFinal ? fillFreshFinal.className : '';
+
+        const inventory = {
+          chips: chips.length,
+          sameRow: chips.length === 8 && new Set(chipTops).size === 1,
+          trackOverflowX: trackCs.overflowX,
+          trackFlexWrap: trackCs.flexWrap,
+          trackScrollable: track.scrollWidth > track.clientWidth,
+          freshTone: freshToneFinal || freshToneClass,
+          todayTone: todayToneClass,
+          expiredTone: expiredToneClass,
+          meterTransition,
+          meterProperty,
+          meterScale,
+          cardIsLipCard: Boolean(cardFresh && cardFresh.classList.contains('lip-card')),
+          morphHit,
+          emptySpan: { width: emptyWidth, gridWidth, illustration: emptyIllustration },
+          entryAnimation,
+        };
+        if (!inventory.sameRow) errors.push('inventory: 8 颗胶囊不在同一行 tops=' + chipTops.join(','));
+        if (inventory.trackOverflowX !== 'auto') errors.push('inventory: 胶囊轨道 overflowX=' + inventory.trackOverflowX);
+        if (inventory.trackFlexWrap !== 'nowrap') errors.push('inventory: 胶囊轨道 flexWrap=' + inventory.trackFlexWrap);
+        if (!inventory.trackScrollable) errors.push('inventory: 胶囊轨道未横向溢出');
+        if (!inventory.freshTone.includes('tone-good')) errors.push('inventory: 新鲜水位未走 tone-good');
+        if (!inventory.todayTone.includes('tone-warn')) errors.push('inventory: 今日到期水位未走 tone-warn');
+        if (!inventory.expiredTone.includes('tone-danger')) errors.push('inventory: 已过期水位未走 tone-danger');
+        if (!inventory.meterTransition.includes('0.42s')) errors.push('inventory: 水位过渡=' + inventory.meterTransition);
+        if (!inventory.meterProperty.includes('transform')) errors.push('inventory: 水位动画属性=' + inventory.meterProperty);
+        if (!inventory.meterScale) errors.push('inventory: 缺少 --m5-meter-scale');
+        if (!inventory.cardIsLipCard) errors.push('inventory: 食材卡缺少 lip-card');
+        if (entryAnimation !== 'm5-rise') errors.push('inventory: 列表错峰入场上浮 animation=' + entryAnimation);
+`;
+
+  const M5AC4_PROBE_C = `
+        // ---------- ④ 饮食计划与排餐 ----------
+        window.switchPage('plans');
+        window.renderPlans();
+        await wait(160);
+        const planCards = Array.from(document.querySelectorAll('#plansListContainer .m5-plan-card'));
+        const planTitleWidths = planCards.map((card) =>
+          Math.round(rectOf(card.querySelector('.m5-row-title')).width),
+        );
+        const planActionNowrap = Array.from(
+          document.querySelectorAll('#plansListContainer .m5-plan-btn'),
+        ).map((btn) => getComputedStyle(btn).whiteSpace);
+        const overdueSvg = Boolean(document.querySelector('#plansListContainer .plan-overdue-badge svg'));
+        const checkSvg = Boolean(document.querySelector('#plansListContainer .m5-plan-btn .m5-meta-icon svg'));
+        const upperRows = document.querySelectorAll('#plansListContainer .m5-row-head').length;
+        const actionBars = document.querySelectorAll('#plansListContainer .m5-plan-actionbar').length;
+        const plansSnapshot = {
+          cards: planCards.length,
+          upperRows,
+          actionBars,
+          titleWidths: planTitleWidths,
+          actionNowrap: planActionNowrap,
+          overdueBadgeSvg: overdueSvg,
+          checkSvg,
+          emptyIllustration: false,
+        };
+        if (planCards.length !== 2) errors.push('plans: 排餐卡数量=' + planCards.length);
+        if (upperRows !== planCards.length) errors.push('plans: 上层行数=' + upperRows);
+        if (actionBars !== planCards.length) errors.push('plans: 下层行动条=' + actionBars);
+        for (const width of planTitleWidths) {
+          if (width < 140) errors.push('plans: 餐品标题宽度=' + width + '（疑似竖排挤压）');
+        }
+        for (const ws of planActionNowrap) {
+          if (ws !== 'nowrap') errors.push('plans: 行动条按钮 whiteSpace=' + ws);
+        }
+        if (!overdueSvg) errors.push('plans: 逾期徽标缺少 alert-triangle SVG');
+        if (!checkSvg) errors.push('plans: 已打卡按钮缺少 check-circle SVG');
+        const savedPlans = window.BentoService.plans.data;
+        window.BentoService.plans.data = [];
+        window.renderPlans();
+        await wait(140);
+        const plansEmpty = document.querySelector('#plansListContainer .m5-empty');
+        plansSnapshot.emptyIllustration = Boolean(
+          plansEmpty && plansEmpty.querySelector('[data-dafan-illustration="empty-plan"] svg'),
+        );
+        if (!plansSnapshot.emptyIllustration) errors.push('plans: 空态缺少 empty-plan 插画');
+        window.BentoService.plans.data = savedPlans;
+        window.renderPlans();
+        await wait(140);
+
+        // ---------- ⑤ 饮食记录 / 日记 ----------
+        window.switchPage('records');
+        window.renderRecords();
+        await wait(180);
+        const recordCards = Array.from(document.querySelectorAll('#recordsListContainer .m5-record-card'));
+        const noteCards = document.querySelectorAll('#recordsListContainer .m5-note-card');
+        const polaroids = Array.from(document.querySelectorAll('#recordsListContainer .m5-polaroid'));
+        const polaroidTilt = polaroids.map((p) => getComputedStyle(p).transform);
+        const ratingCells = document.querySelectorAll('#recordsListContainer .m5-rating-fill');
+        const recordTitleWidths = recordCards.map((card) =>
+          Math.round(rectOf(card.querySelector('.m5-row-title')).width),
+        );
+        const draftBars = document.querySelectorAll('#recordsListContainer .m5-record-draftbar').length;
+        let polaroidOverlap = false;
+        for (const polaroid of polaroids) {
+          const pRect = rectOf(polaroid);
+          const card = polaroid.closest('.m5-record-card');
+          const neighbours = Array.from(
+            card.querySelectorAll(
+              '.m5-row-title, .m5-row-actions button, .m5-record-meta, .m5-note-card, .m5-record-draftbar button',
+            ),
+          );
+          for (const neighbour of neighbours) {
+            if (intersects(pRect, rectOf(neighbour))) polaroidOverlap = true;
+          }
+        }
+        if (noteCards.length !== 1) {
+          errors.push('records: 非空心得便签数=' + noteCards.length + '（空备注不得渲染便签）');
+        }
+        if (polaroids.length !== 3) errors.push('records: 拍立得数量=' + polaroids.length);
+        if (draftBars !== 1) errors.push('records: 草稿行动条=' + draftBars);
+        if (ratingCells.length < 4) errors.push('records: 星级填充节点=' + ratingCells.length);
+        for (const width of recordTitleWidths) {
+          if (width < 140) errors.push('records: 记录标题宽度=' + width);
+        }
+        if (polaroidOverlap) errors.push('records: 拍立得贴纸与相邻文字/按钮 BoundingRect 重叠');
+        if (polaroids.some((p) => !p.querySelector('img'))) errors.push('records: 拍立得内缺失真实照片 img');
+        const savedRecords = window.BentoService.records.data;
+        window.BentoService.records.data = [];
+        window.renderRecords();
+        await wait(140);
+        const recordsEmpty = document.querySelector('#recordsListContainer .m5-empty');
+        const recordEmptyIllustration = Boolean(
+          recordsEmpty && recordsEmpty.querySelector('[data-dafan-illustration="empty-record"] svg'),
+        );
+        if (!recordEmptyIllustration) errors.push('records: 空态缺少 empty-record 插画');
+        window.BentoService.records.data = savedRecords;
+        window.renderRecords();
+        await wait(140);
+
+        const recordsSnapshot = {
+          cards: recordCards.length,
+          noteNodes: noteCards.length,
+          polaroids: polaroids.length,
+          polaroidOverlap,
+          polaroidTilt,
+          ratingFilled: ratingCells.length,
+          titleWidths: recordTitleWidths,
+          draftBars,
+          emptyIllustration: recordEmptyIllustration,
+        };
+`;
+  const M5AC4_PROBE_B = `
+        // ---------- ② 购物补货清单 ----------
+        window.switchPage('shopping');
+        window.renderShoppingList();
+        await wait(160);
+        const shopToolbar = document.getElementById('shoppingBulkToolbar');
+        const importBtn = document.getElementById('btnShoppingImport');
+        const clearBtn = document.getElementById('btnShoppingClear');
+        const checkWrap = document.querySelector('#shoppingListContainer .m5-check');
+        const checkInput = checkWrap ? checkWrap.querySelector('input[type="checkbox"]') : null;
+        let iconButtons = [];
+
+        let checkPopAnimation = 'missing';
+        let rollbackWorks = false;
+        if (checkInput) {
+          const boxEl = checkWrap.querySelector('.m5-check-box');
+          const observer = new MutationObserver(() => {
+            if (checkWrap.classList.contains('is-check-pop')) {
+              checkPopAnimation = boxEl ? getComputedStyle(boxEl).animationName : 'no-box';
+            }
+          });
+          observer.observe(checkWrap, { attributes: true, attributeFilter: ['class'] });
+          window.BentoService.shopping.__failToggle = true;
+          checkInput.click();
+          await wait(180);
+          rollbackWorks = checkInput.checked === false;
+          window.BentoService.shopping.__failToggle = false;
+          observer.disconnect();
+        } else {
+          errors.push('shopping: 未渲染原生 checkbox');
+        }
+
+        const bulkDisabledAtZero =
+          Boolean(importBtn && importBtn.disabled) &&
+          Boolean(clearBtn && clearBtn.disabled) &&
+          importBtn.getAttribute('aria-disabled') === 'true' &&
+          clearBtn.getAttribute('aria-disabled') === 'true';
+        const disabledAttrs = [importBtn, clearBtn].map((b) =>
+          b ? b.getAttribute('aria-disabled') : 'missing',
+        );
+
+        const savedShop = window.BentoService.shopping.data;
+        window.BentoService.shopping.data = [];
+        window.renderShoppingList();
+        await wait(140);
+        const toolbarHiddenWhenEmpty = shopToolbar.classList.contains('hidden');
+        const shopEmpty = document.querySelector('#shoppingListContainer .m5-empty');
+        const emptyHasIllustration = Boolean(
+          shopEmpty && shopEmpty.querySelector('[data-dafan-illustration="empty-basket"] svg'),
+        );
+        if (!toolbarHiddenWhenEmpty) errors.push('shopping: 空清单未隐藏批量工具栏');
+        if (!emptyHasIllustration) errors.push('shopping: 空态缺少 empty-basket 插画');
+        window.BentoService.shopping.data = savedShop;
+        window.renderShoppingList();
+        await wait(140);
+
+        if (!bulkDisabledAtZero) errors.push('shopping: 零勾选时批量按钮未禁用 ' + JSON.stringify(disabledAttrs));
+        // 重绘后旧引用会脱离文档：热区测量必须重新查询当前 DOM
+        const liveCheck = document.querySelector('#shoppingListContainer .m5-check');
+        iconButtons = Array.from(
+          document.querySelectorAll('#shoppingListContainer .m5-row-actions .lip-icon-btn'),
+        ).map((b) => {
+          const r = rectOf(b);
+          return { w: r.width, h: r.height };
+        });
+        const wrapRect = liveCheck ? rectOf(liveCheck) : { width: 0, height: 0 };
+        if (wrapRect.width < 36 || wrapRect.height < 36) {
+          errors.push('shopping: 勾选热区 <36 ' + JSON.stringify({ w: wrapRect.width, h: wrapRect.height }));
+        }
+        for (const box of iconButtons) {
+          if (box.w < 36 || box.h < 36) errors.push('shopping: 编辑/删除圆键 <36 ' + JSON.stringify(box));
+        }
+        if (checkPopAnimation !== 'm5-check-pop') errors.push('shopping: 勾选弹簧动画=' + checkPopAnimation);
+        if (!rollbackWorks) errors.push('shopping: 失败后 checkbox 未回滚');
+
+        const shopping = {
+          toolbarHiddenWhenEmpty,
+          bulkDisabledAtZero,
+          disabledAttrs,
+          checkBoxHot: { w: wrapRect.width, h: wrapRect.height },
+          iconBtnHot: iconButtons,
+          checkPopAnimation,
+          rollbackWorks,
+          emptyHasIllustration,
+        };
+
+        // ---------- ③ 厨房工具与设备库 ----------
+        window.switchPage('tools');
+        window.renderTools();
+        await wait(160);
+        const toolCard = document.querySelector('#toolsCardGrid .m5-tool-card');
+        let toolOverlap = false;
+        let toolTitleRect = { width: 0, height: 0 };
+        const toolIconHot = Array.from(
+          document.querySelectorAll('#toolsCardGrid .m5-row-actions .lip-icon-btn'),
+        ).map((b) => {
+          const r = rectOf(b);
+          return { w: r.width, h: r.height };
+        });
+        if (toolCard) {
+          const titleRect = rectOf(toolCard.querySelector('.m5-row-title'));
+          toolTitleRect = { width: titleRect.width, height: titleRect.height };
+          for (const btn of Array.from(toolCard.querySelectorAll('.m5-row-actions .lip-icon-btn'))) {
+            if (intersects(titleRect, rectOf(btn))) toolOverlap = true;
+          }
+          if (titleRect.width < 120) {
+            errors.push('tools: 长设备名标题宽度=' + titleRect.width + '（疑似被圆键挤压）');
+          }
+        } else {
+          errors.push('tools: 工具卡缺失');
+        }
+        for (const box of toolIconHot) {
+          if (box.w < 36 || box.h < 36) errors.push('tools: 圆键 <36 ' + JSON.stringify(box));
+        }
+        if (toolOverlap) errors.push('tools: 编辑删除圆键与长标题 BoundingRect 重叠');
+        const savedTools = localStorage.getItem('mochi_tools');
+        localStorage.removeItem('mochi_tools');
+        window.BentoService.tools.data = [];
+        window.renderTools();
+        await wait(140);
+        const toolEmpty = document.querySelector('#toolsCardGrid .m5-empty');
+        const toolEmptyIllustration = Boolean(
+          toolEmpty && toolEmpty.querySelector('[data-dafan-illustration="empty-tool"] svg'),
+        );
+        const emptyButton = toolEmpty
+          ? (toolEmpty.querySelector('.m5-empty-actions button')?.textContent || '').trim()
+          : '';
+        if (!toolEmptyIllustration) errors.push('tools: 空态缺少 empty-tool 插画');
+        if (emptyButton !== '录入设备') errors.push('tools: 空态按钮=' + emptyButton);
+        if (savedTools) localStorage.setItem('mochi_tools', savedTools);
+        window.BentoService.tools.data = JSON.parse(savedTools || '[]');
+        window.renderTools();
+        await wait(140);
+
+        const tools = {
+          iconBtnHot: toolIconHot,
+          titleRect: toolTitleRect,
+          overlap: toolOverlap,
+          emptyIllustration: toolEmptyIllustration,
+          emptyButton,
+        };
+`;
+
+  const M5AC4_PROBE_D = `
+        // ---------- ⑥ #modalRecordForm 五星（动效 #15）+ 3 槽拍立得 ----------
+        window.BentoModal.open('recordForm');
+        await wait(460);
+        const modal = document.getElementById('modalRecordForm');
+        const star4 = document.querySelector('#recordRatingStars [data-star="4"]');
+        const ratingSelect = document.getElementById('formRecordRating');
+        star4.click();
+        await wait(120);
+        const valueAfterStar4 = ratingSelect.value;
+        const stateAfterStar4 = ratingSelect.dataset.valueState || '';
+        const pressedCount = document.querySelectorAll('#recordRatingStars .m5-star-btn[aria-pressed="true"]').length;
+        const popAnimations = Array.from(document.querySelectorAll('#recordRatingStars .m5-star-btn')).map(
+          (btn) => getComputedStyle(btn).animationName,
+        );
+        if (valueAfterStar4 !== '4') errors.push('modal: 点击第 4 星后 select.value=' + valueAfterStar4);
+        if (stateAfterStar4 !== 'filled') errors.push('modal: 点击第 4 星后 valueState=' + stateAfterStar4);
+        if (pressedCount !== 4) errors.push('modal: 高亮星数=' + pressedCount);
+        if (!popAnimations.some((name) => name === 'm5-star-pop')) {
+          errors.push('modal: 未触发 m5-star-pop：' + JSON.stringify(popAnimations));
+        }
+        await wait(560);
+
+        const dialog = modal.querySelector('.modal-dialog');
+        const dialogRect = rectOf(dialog);
+        const buttons = Array.from(dialog.querySelectorAll('button'))
+          .filter((btn) => {
+            const style = getComputedStyle(btn);
+            if (style.display === 'none' || style.visibility === 'hidden') return false;
+            const r = rectOf(btn);
+            return r.width > 0 && r.height > 0;
+          })
+          .map((btn) => ({
+            sel: btn.id ? '#' + btn.id : String(btn.className || btn.tagName),
+            text: (btn.textContent || '').trim().slice(0, 24),
+            scrollWidth: btn.scrollWidth,
+            clientWidth: btn.clientWidth,
+            whiteSpace: getComputedStyle(btn).whiteSpace,
+          }));
+        const starHot = Array.from(document.querySelectorAll('#recordRatingStars .m5-star-btn')).map((btn) => {
+          const r = rectOf(btn);
+          return { w: r.width, h: r.height };
+        });
+        for (const box of starHot) {
+          if (box.w < 36 || box.h < 36) errors.push('modal: 星键热区 <36 ' + JSON.stringify(box));
+        }
+        for (const btn of buttons) {
+          if (btn.whiteSpace !== 'nowrap') errors.push('modal: 按钮 ' + btn.sel + ' whiteSpace=' + btn.whiteSpace);
+          if (btn.scrollWidth > btn.clientWidth + 1) {
+            errors.push('modal: 按钮 ' + btn.sel + ' 横向溢出 ' + btn.scrollWidth + '>' + btn.clientWidth);
+          }
+        }
+
+        // 清除评分：回到未评（select 空值 + 五星全空心）
+        document.getElementById('btnClearRecordRating').click();
+        await wait(120);
+        const valueAfterClear = ratingSelect.value;
+        const stateAfterClear = ratingSelect.dataset.valueState || '';
+        if (valueAfterClear !== '' || stateAfterClear !== 'empty') {
+          errors.push('modal: 清除后 value=' + valueAfterClear + ' state=' + stateAfterClear);
+        }
+        if (document.querySelectorAll('#recordRatingStars .m5-star-btn[aria-pressed="true"]').length !== 0) {
+          errors.push('modal: 清除后仍有高亮星');
+        }
+
+        // 不可表示评分 4.5：编辑真实记录，必须 selectedIndex=-1 / unrepresentable / 高亮 floor=4 星
+        window.BentoModal.close(true);
+        await wait(320);
+        window.BentoModal.open('recordForm', window.BentoService.records.getById('m5ac4-rec-note'));
+        await wait(460);
+        const fracSelect = document.getElementById('formRecordRating');
+        const fracState = fracSelect.dataset.valueState || '';
+        const fracSelectedIndex = fracSelect.selectedIndex;
+        const fracUnrepresentable = fracSelect.dataset.unrepresentableValue || '';
+        const fracStateText = (document.getElementById('recordRatingState')?.textContent || '').trim();
+        const fracPressed = document.querySelectorAll(
+          '#recordRatingStars .m5-star-btn[aria-pressed="true"]',
+        ).length;
+        const fracHighlight = fracPressed;
+        // 重新编辑已有照片的记录：三个槽位都必须保持 is-polaroid-filled（reset 不得一律置空）
+        const filledSlotsAfterEditOpen = document.querySelectorAll(
+          '#modalRecordForm .m4-photo-slot.is-polaroid-filled',
+        ).length;
+        const filledImgSlotsAfterEditOpen = ['photoSlotView-0', 'photoSlotView-1', 'photoSlotView-2'].filter(
+          (id) => document.getElementById(id)?.querySelector('img'),
+        ).length;
+        if (filledSlotsAfterEditOpen !== 3) {
+          errors.push('modal: 编辑开窗 filled 槽数=' + filledSlotsAfterEditOpen);
+        }
+        if (filledImgSlotsAfterEditOpen !== 3) {
+          errors.push('modal: 编辑开窗回显 img 槽数=' + filledImgSlotsAfterEditOpen);
+        }
+        if (fracState !== 'unrepresentable') errors.push('modal: 4.5 评分 valueState=' + fracState);
+        if (fracSelectedIndex !== -1) errors.push('modal: 4.5 评分 selectedIndex=' + fracSelectedIndex);
+        if (fracUnrepresentable !== '4.5') {
+          errors.push('modal: 4.5 原值未保留 =' + fracUnrepresentable);
+        }
+        if (fracHighlight !== 4) errors.push('modal: 4.5 高亮星数=' + fracHighlight + '（应为 floor=4）');
+        if (!fracStateText.includes('4.5')) {
+          errors.push('modal: 4.5 状态文案=' + fracStateText);
+        }
+        const fractionalRating = {
+          valueState: fracState,
+          selectedIndex: fracSelectedIndex,
+          unrepresentableValue: fracUnrepresentable,
+          highlighted: fracHighlight,
+          stateText: fracStateText,
+          filledSlotsAfterEditOpen,
+          filledImgSlotsAfterEditOpen,
+        };
+        window.BentoModal.close(true);
+        await wait(320);
+        window.BentoModal.open('recordForm');
+        await wait(420);
+
+        // 选图回显：真实压缩链路 → 相框进入拍立得有图态 + 弹性贴入
+        const slotBox = document.querySelector('#modalRecordForm .m4-photo-slot[data-polaroid-index="1"]');
+        const slotView = document.getElementById('photoSlotView-0');
+        let polaroidPopObserved = false;
+        const popObserver = new MutationObserver(() => {
+          if (slotBox.classList.contains('is-polaroid-pop')) polaroidPopObserved = true;
+        });
+        popObserver.observe(slotBox, { attributes: true, attributeFilter: ['class'] });
+        const canvas = document.createElement('canvas');
+        canvas.width = 24;
+        canvas.height = 24;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#1F4D40';
+        ctx.fillRect(0, 0, 24, 24);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+        const photoFile = new File([blob], 'm5ac4.jpg', { type: 'image/jpeg' });
+        const transfer = new DataTransfer();
+        transfer.items.add(photoFile);
+        const fileInput = document.getElementById('recordFileInput');
+        window.triggerRecordPhoto(0);
+        fileInput.files = transfer.files;
+        fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+        const deadline = Date.now() + 6000;
+        while (Date.now() < deadline && !slotView.querySelector('img')) {
+          await wait(80);
+        }
+        await wait(100);
+        popObserver.disconnect();
+        const photoImg = slotView.querySelector('img');
+        const polaroidFilled = slotBox.classList.contains('is-polaroid-filled');
+        const polaroidBackground = getComputedStyle(slotBox).backgroundColor;
+        const imageSrcPrefix = Boolean(
+          photoImg && (photoImg.getAttribute('src') || '').startsWith('data:image/jpeg'),
+        );
+        if (!photoImg) errors.push('modal: 选图后相框未回显 img');
+        if (!polaroidFilled) errors.push('modal: 选图后缺少 is-polaroid-filled');
+        if (!polaroidPopObserved) errors.push('modal: 选图后未观察到 is-polaroid-pop 贴入动画');
+        if (!imageSrcPrefix) errors.push('modal: 回显 img[src] 契约异常');
+        if (!/rgb\\(253, 252, 247\\)|rgb\\(232, 228, 216\\)/.test(polaroidBackground)) {
+          errors.push('modal: 拍立得纸底=' + polaroidBackground);
+        }
+
+        // ① 移除照片点「取消」：确认框取消后 img 与 is-polaroid-filled 必须原样保留
+        window.removeRecordPhoto(new Event('click'), 0);
+        await wait(160);
+        const cancelOverlay = document.getElementById('mobileDestructiveConfirmOverlay');
+        const cancelBtn = document.getElementById('mobileConfirmCancelBtn');
+        const cancelOverlayShown = Boolean(
+          cancelOverlay && !cancelOverlay.classList.contains('hidden') && cancelBtn,
+        );
+        if (cancelOverlayShown && cancelBtn) cancelBtn.click();
+        await wait(240);
+        const cancelKeptImg = Boolean(slotView.querySelector('img'));
+        const cancelKeptFilled = slotBox.classList.contains('is-polaroid-filled');
+        const removeCancel = {
+          overlayShown: cancelOverlayShown,
+          imgKept: cancelKeptImg,
+          filledKept: cancelKeptFilled,
+        };
+        if (!cancelOverlayShown) errors.push('modal: 移除照片未弹出破坏性确认框（取消路径）');
+        if (!cancelKeptImg) errors.push('modal: 点「取消」后照片 img 被清空');
+        if (!cancelKeptFilled) errors.push('modal: 点「取消」后拍立得 is-polaroid-filled 被剥离');
+
+        // 真实移除路径：走 removeRecordPhoto -> 破坏性确认 -> 清空 img / 圆键隐藏 / filled 撤除
+        const removeBefore = Boolean(slotView.querySelector('img'));
+        window.removeRecordPhoto(new Event('click'), 0);
+        await wait(160);
+        const confirmOk = document.getElementById('mobileConfirmOkBtn');
+        const removeOverlayShown = Boolean(
+          document.getElementById('mobileDestructiveConfirmOverlay') &&
+            !document
+              .getElementById('mobileDestructiveConfirmOverlay')
+              .classList.contains('hidden') &&
+            confirmOk,
+        );
+        if (removeOverlayShown && confirmOk) {
+          confirmOk.click();
+        }
+        await wait(320);
+        const removeAfterImg = slotView.querySelector('img');
+        const removeAfterFilled = slotBox.classList.contains('is-polaroid-filled');
+        const removeBtnHidden = Boolean(
+          slotBox.querySelector('button.m4-photo-remove')?.classList.contains('hidden'),
+        );
+        const polaroidRemove = {
+          removeBefore,
+          overlayShown: removeOverlayShown,
+          imgCleared: removeAfterImg == null,
+          filledCleared: !removeAfterFilled,
+          removeBtnHidden,
+          popClassCleared: !slotBox.classList.contains('is-polaroid-pop'),
+        };
+        if (!removeBefore) errors.push('modal: 移除前照片缺失');
+        if (!removeOverlayShown) errors.push('modal: 移除未走破坏性确认');
+        if (!polaroidRemove.imgCleared) errors.push('modal: 移除后仍残留 img');
+        if (!polaroidRemove.filledCleared) errors.push('modal: 移除后未撤 is-polaroid-filled');
+        if (!polaroidRemove.removeBtnHidden) errors.push('modal: 移除后移除圆键未隐藏');
+        if (!polaroidRemove.popClassCleared) errors.push('modal: 移除后弹跳类未清理');
+        window.BentoModal.close(true);
+        await wait(320);
+
+        // ---------- ⑦ 脏表单拦截：继续编辑必须保住照片与日记选中日期 ----------
+        // 真实链路：日记（2026-05-01）→ 补记一餐 → 传图 → BentoModal.close() 被 FormGuard
+        // 拦下 → 点「继续编辑」。修复前 adapter 会无条件清空三槽与日记日期。
+        const captured = [];
+        const realFetch = window.fetch.bind(window);
+        const jsonOk = (data) =>
+          new Response(JSON.stringify({ success: true, data }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        window.fetch = async (input, init) => {
+          const raw = typeof input === 'string' ? input : (input && input.url) || '';
+          let url = null;
+          try {
+            url = new URL(raw, location.origin);
+          } catch (e) {
+            url = null;
+          }
+          if (!url || url.origin !== location.origin || url.pathname.indexOf('/api/v1/') !== 0) {
+            return realFetch(input, init);
+          }
+          const method = String(
+            (init && init.method) || (input && input.method) || 'GET',
+          ).toUpperCase();
+          let body = null;
+          try {
+            body = init && typeof init.body === 'string' ? JSON.parse(init.body) : null;
+          } catch (e) {
+            body = null;
+          }
+          if (url.pathname === '/api/v1/uploads/images') {
+            return jsonOk({ url: '/uploads/m5ac4-guard.jpg' });
+          }
+          if (url.pathname === '/api/v1/records' && method === 'POST') {
+            captured.push({ method, path: url.pathname, body });
+            const photos = Array.isArray(body.photos) ? body.photos : [];
+            return jsonOk({
+              id: 'm5ac4-rec-guard',
+              recordDate: body.recordDate || null,
+              mealType: body.mealType || 'LUNCH',
+              sourceType: body.sourceType || 'HOMEMADE',
+              title: body.title || '',
+              rating: body.rating === undefined ? null : body.rating,
+              calories: body.calories == null ? 550 : body.calories,
+              cost: body.cost == null ? 0 : body.cost,
+              satiety: body.satiety == null ? 8 : body.satiety,
+              notes: body.notes || null,
+              photos,
+              imagePath: photos[0] || null,
+              version: 1,
+            });
+          }
+          const recordMatch = url.pathname.match(/^\\/api\\/v1\\/records\\/([^/]+)$/);
+          if (recordMatch) {
+            captured.push({ method, path: url.pathname, body });
+            const id = decodeURIComponent(recordMatch[1]);
+            const photos = Array.isArray(body.photos) ? body.photos : [];
+            // rating 被省略 = 后端保留原值（4.5），如实模拟后端语义
+            return jsonOk({
+              id,
+              recordDate: body.recordDate || '2026-12-13',
+              mealType: body.mealType || 'LUNCH',
+              sourceType: body.sourceType || 'HOMEMADE',
+              title: body.title || '',
+              rating: Object.prototype.hasOwnProperty.call(body, 'rating') ? body.rating : 4.5,
+              calories: body.calories == null ? 400 : body.calories,
+              cost: body.cost == null ? 20 : body.cost,
+              satiety: body.satiety == null ? 8 : body.satiety,
+              notes: body.notes || null,
+              photos,
+              imagePath: photos[0] || null,
+              version: 2,
+            });
+          }
+          return realFetch(input, init);
+        };
+
+        window.BentoModal.closeAll();
+        await wait(240);
+        await window.BentoModal.open('dailyDiary', { year: 2026, month: 5, day: 1 });
+        await wait(320);
+        const diaryVisible = !document
+          .getElementById('modalDailyDiary')
+          .classList.contains('hidden');
+        await window.BentoModal.open('recordForm', null, '__dailyDiaryEntry__');
+        await wait(360);
+        const dirtyModal = document.getElementById('modalRecordForm');
+        const dirtySlotBox = document.querySelector(
+          '#modalRecordForm .m4-photo-slot[data-polaroid-index="1"]',
+        );
+        const dirtySlotView = document.getElementById('photoSlotView-0');
+        // 必填标题先填好（否则浏览器约束校验会直接拦下 requestSubmit）
+        document.getElementById('formRecordTitle').value = '补记：五月的番茄牛腩';
+        // 先让表单真正变脏：标题输入 + 照片，二者都不依赖 adapter 的额外状态。
+        document.getElementById('formRecordCalories').value = '480';
+        const dirtyCanvas = document.createElement('canvas');
+        dirtyCanvas.width = 24;
+        dirtyCanvas.height = 24;
+        const dirtyCtx = dirtyCanvas.getContext('2d');
+        dirtyCtx.fillStyle = '#3D6B52';
+        dirtyCtx.fillRect(0, 0, 24, 24);
+        const dirtyBlob = await new Promise((resolve) =>
+          dirtyCanvas.toBlob(resolve, 'image/jpeg', 0.9),
+        );
+        const dirtyTransfer = new DataTransfer();
+        dirtyTransfer.items.add(new File([dirtyBlob], 'm5ac4-guard.jpg', { type: 'image/jpeg' }));
+        const dirtyInput = document.getElementById('recordFileInput');
+        window.triggerRecordPhoto(0);
+        dirtyInput.files = dirtyTransfer.files;
+        dirtyInput.dispatchEvent(new Event('change', { bubbles: true }));
+        const dirtyPhotoDeadline = Date.now() + 6000;
+        while (Date.now() < dirtyPhotoDeadline && !dirtySlotView.querySelector('img')) {
+          await wait(80);
+        }
+        await wait(120);
+        const photoBeforeGuard = Boolean(dirtySlotView.querySelector('img'));
+        const filledBeforeGuard = dirtySlotBox.classList.contains('is-polaroid-filled');
+        // 非 force 关闭：脏表单必须被 FormGuard 拦下，弹窗保持打开
+        window.BentoModal.close();
+        await wait(260);
+        const guardOverlay = document.getElementById('modalFormGuardConfirm');
+        const guardShown = Boolean(guardOverlay && !guardOverlay.classList.contains('hidden'));
+        document.getElementById('btnFormGuardStay')?.click();
+        await wait(220);
+        const stillOpenAfterStay = !dirtyModal.classList.contains('hidden');
+        const photoAfterStay = Boolean(dirtySlotView.querySelector('img'));
+        const filledAfterStay = dirtySlotBox.classList.contains('is-polaroid-filled');
+        const topAfterStay = window.BentoModal.getTop()?.name || '';
+        // 提交入口：test 侧先同步 preventDefault，再派发可取消的 submit 事件。
+        // 原因：inline onsubmit → adapter 的 handleRecordFormSubmit 在微任务里才 preventDefault，
+        // 浏览器会在事件派发结束时同步检查 defaultPrevented 并执行原生表单导航；
+        // 这里只验证请求载荷，不需要真实导航，因此测试侧显式阻止默认跳转。
+        const fireRecordSubmit = () => {
+          const form = document.querySelector('#modalRecordForm form');
+          const submitEvent = new Event('submit', { bubbles: true, cancelable: true });
+          submitEvent.preventDefault();
+          form.dispatchEvent(submitEvent);
+        };
+        // 继续编辑后真实提交：请求体日期必须仍是日记选中的 2026-05-01
+        fireRecordSubmit();
+        const dirtySubmitDeadline = Date.now() + 8000;
+        while (
+          Date.now() < dirtySubmitDeadline &&
+          !captured.some((entry) => entry.method === 'POST' && entry.path === '/api/v1/records')
+        ) {
+          await wait(80);
+        }
+        const dirtySubmit = captured.find(
+          (entry) => entry.method === 'POST' && entry.path === '/api/v1/records',
+        );
+        const dirtyRecordBody = dirtySubmit ? dirtySubmit.body : null;
+        await wait(360);
+        window.BentoModal.closeAll();
+        await wait(220);
+        const dirtyGuard = {
+          diaryVisible,
+          photoBeforeGuard,
+          filledBeforeGuard,
+          guardShown,
+          stillOpenAfterStay,
+          photoAfterStay,
+          filledAfterStay,
+          topAfterStay,
+          submitDate: dirtyRecordBody ? dirtyRecordBody.recordDate : null,
+          submitPhotos:
+            dirtyRecordBody && Array.isArray(dirtyRecordBody.photos)
+              ? dirtyRecordBody.photos
+              : [],
+        };
+        if (!diaryVisible) errors.push('dirty: 日记弹窗未打开');
+        if (!photoBeforeGuard) errors.push('dirty: 传图后相框未回显 img');
+        if (!filledBeforeGuard) errors.push('dirty: 传图后缺少 is-polaroid-filled');
+        if (!guardShown) errors.push('dirty: 脏表单关闭未弹出 FormGuard 确认框');
+        if (!stillOpenAfterStay) errors.push('dirty: 点「继续编辑」后记录表单被关闭');
+        if (!photoAfterStay) errors.push('dirty: 点「继续编辑」后照片 img 丢失');
+        if (!filledAfterStay) errors.push('dirty: 点「继续编辑」后 is-polaroid-filled 丢失');
+        if (topAfterStay !== 'recordForm') errors.push('dirty: 栈顶=' + topAfterStay);
+        if (!dirtyRecordBody) errors.push('dirty: 未捕获到真实 POST /records 请求体');
+        if (dirtyRecordBody && dirtyRecordBody.recordDate !== '2026-05-01') {
+          errors.push('dirty: 提交日期被重置为 ' + dirtyRecordBody.recordDate);
+        }
+        if (!dirtyGuard.submitPhotos.some((src) => String(src).indexOf('/uploads/') === 0)) {
+          errors.push('dirty: 继续编辑后提交体未携带已选照片');
+        }
+
+        // ---------- ⑧ 4.5 分不可表示星级：三条真实提交载荷 ----------
+        const pad2 = (n) => String(n).padStart(2, '0');
+        const todayKey = (() => {
+          const d = new Date();
+          return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+        })();
+        window.BentoService.records.data = [
+          {
+            id: 'm5ac4-rec-frac',
+            date: todayKey,
+            slot: '午餐',
+            title: '四点半分记录',
+            type: '自烹',
+            calories: 400,
+            cost: 20,
+            satiety: 8,
+            rating: 4.5,
+            notes: '',
+            photos: [],
+            status: 'CONFIRMED',
+            icon: '🍱',
+            version: 1,
+          },
+          ...window.BentoService.records.data.filter((item) => item.id !== 'm5ac4-rec-frac'),
+        ];
+        const openFractional = async () => {
+          await window.BentoModal.open('recordForm', 'm5ac4-rec-frac');
+          await wait(380);
+        };
+        const submitFractional = async (marker) => {
+          fireRecordSubmit();
+          const deadline = Date.now() + 8000;
+          while (Date.now() < deadline) {
+            const found = captured.find(
+              (entry, index) =>
+                index >= marker &&
+                entry.method === 'PUT' &&
+                entry.path.indexOf('/api/v1/records/m5ac4-rec-frac') === 0,
+            );
+            if (found) return found;
+            await wait(80);
+          }
+          return null;
+        };
+
+        // [MINOR-3] 4.5 编辑态仅点「清除」：valueState unrepresentable → empty 也必须算脏
+        await openFractional();
+        document.getElementById('btnClearRecordRating').click();
+        await wait(180);
+        window.BentoModal.close();
+        await wait(260);
+        const fracGuardOverlay = document.getElementById('modalFormGuardConfirm');
+        const fracGuardShown = Boolean(
+          fracGuardOverlay && !fracGuardOverlay.classList.contains('hidden'),
+        );
+        document.getElementById('btnFormGuardStay')?.click();
+        await wait(180);
+        const fracStillOpen = !document
+          .getElementById('modalRecordForm')
+          .classList.contains('hidden');
+        window.BentoModal.close(true);
+        await wait(320);
+
+        // a) 不触碰星级直接提交 → rating 字段必须被省略（后端保留 4.5）
+        await openFractional();
+        const untouchedState = document.getElementById('formRecordRating').dataset.valueState || '';
+        const markerA = captured.length;
+        const entryA = await submitFractional(markerA);
+        const payloadUntouched = entryA
+          ? {
+              hasRating: Object.prototype.hasOwnProperty.call(entryA.body, 'rating'),
+              rating: entryA.body.rating === undefined ? 'undefined' : entryA.body.rating,
+              valueState: untouchedState,
+            }
+          : null;
+        await wait(360);
+
+        // b) 点击第 5 颗星提交 → rating === 5
+        await openFractional();
+        document.querySelector('#recordRatingStars [data-star="5"]').click();
+        await wait(180);
+        const star5State = document.getElementById('formRecordRating').dataset.valueState || '';
+        const star5Value = document.getElementById('formRecordRating').value;
+        const markerB = captured.length;
+        const entryB = await submitFractional(markerB);
+        const payloadStar5 = entryB
+          ? {
+              hasRating: Object.prototype.hasOwnProperty.call(entryB.body, 'rating'),
+              rating: entryB.body.rating === undefined ? 'undefined' : entryB.body.rating,
+              valueState: star5State,
+              selectValue: star5Value,
+            }
+          : null;
+        await wait(360);
+
+        // c) 点清除后提交 → rating === null（真实清空）
+        await openFractional();
+        document.getElementById('btnClearRecordRating').click();
+        await wait(180);
+        const clearedState = document.getElementById('formRecordRating').dataset.valueState || '';
+        const markerC = captured.length;
+        const entryC = await submitFractional(markerC);
+        const payloadCleared = entryC
+          ? {
+              hasRating: Object.prototype.hasOwnProperty.call(entryC.body, 'rating'),
+              rating: entryC.body.rating === undefined ? 'undefined' : entryC.body.rating,
+              valueState: clearedState,
+            }
+          : null;
+        await wait(360);
+        window.BentoModal.closeAll();
+        window.fetch = realFetch;
+
+        const fractionalPayloads = {
+          guard: { shown: fracGuardShown, stillOpen: fracStillOpen },
+          untouched: payloadUntouched,
+          star5: payloadStar5,
+          cleared: payloadCleared,
+        };
+        if (!fracGuardShown) {
+          errors.push('rating: 仅点清除后关闭未触发脏检查（valueState 未纳入快照）');
+        }
+        if (!fracStillOpen) errors.push('rating: 清除后继续编辑，记录表单被关闭');
+        if (!payloadUntouched) errors.push('rating: 未捕获「不触碰星级」提交载荷');
+        if (payloadUntouched && payloadUntouched.hasRating) {
+          errors.push('rating: 不触碰星级提交却带上了 rating=' + payloadUntouched.rating);
+        }
+        if (payloadUntouched && payloadUntouched.valueState !== 'unrepresentable') {
+          errors.push('rating: 4.5 回显 valueState=' + payloadUntouched.valueState);
+        }
+        if (!payloadStar5) errors.push('rating: 未捕获「点击第 5 星」提交载荷');
+        if (payloadStar5 && (payloadStar5.rating !== 5 || !payloadStar5.hasRating)) {
+          errors.push('rating: 点击第 5 星提交 rating=' + payloadStar5.rating);
+        }
+        if (!payloadCleared) errors.push('rating: 未捕获「清除后」提交载荷');
+        if (payloadCleared && (!payloadCleared.hasRating || payloadCleared.rating !== null)) {
+          errors.push('rating: 清除后提交 rating=' + payloadCleared.rating);
+        }
+
+        return {
+          inventory,
+          shopping,
+          tools,
+          plans: plansSnapshot,
+          records: recordsSnapshot,
+          modal: {
+            valueAfterStar4,
+            stateAfterStar4,
+            pressedCount,
+            popAnimations,
+            valueAfterClear,
+            stateAfterClear,
+            starHot,
+            buttons,
+            dialog: {
+              left: dialogRect.left,
+              right: dialogRect.right,
+              width: dialogRect.width,
+              viewportWidth: window.innerWidth,
+            },
+            polaroidFilled,
+            polaroidPopObserved,
+            polaroidBackground,
+            imageSrcPrefix,
+            polaroidRemove,
+            removeCancel,
+            fractionalRating,
+            dirtyGuard,
+            fractionalPayloads,
+          },
+          errors,
+        };
+      })()`;
+
+  interface M5Ac4Snapshot {
+    inventory: {
+      chips: number;
+      sameRow: boolean;
+      trackOverflowX: string;
+      trackFlexWrap: string;
+      trackScrollable: boolean;
+      freshTone: string;
+      todayTone: string;
+      expiredTone: string;
+      meterTransition: string;
+      meterProperty: string;
+      meterScale: string;
+      cardIsLipCard: boolean;
+      morphHit: boolean;
+      emptySpan: { width: number; gridWidth: number; illustration: number };
+      entryAnimation: string;
+    };
+    shopping: {
+      toolbarHiddenWhenEmpty: boolean;
+      bulkDisabledAtZero: boolean;
+      disabledAttrs: string[];
+      checkBoxHot: { w: number; h: number };
+      iconBtnHot: Array<{ w: number; h: number }>;
+      checkPopAnimation: string;
+      rollbackWorks: boolean;
+      emptyHasIllustration: boolean;
+    };
+    tools: {
+      iconBtnHot: Array<{ w: number; h: number }>;
+      titleRect: { width: number; height: number };
+      overlap: boolean;
+      emptyIllustration: boolean;
+      emptyButton: string;
+    };
+    plans: {
+      cards: number;
+      upperRows: number;
+      actionBars: number;
+      titleWidths: number[];
+      actionNowrap: string[];
+      overdueBadgeSvg: boolean;
+      checkSvg: boolean;
+      emptyIllustration: boolean;
+    };
+    records: {
+      cards: number;
+      noteNodes: number;
+      polaroids: number;
+      polaroidOverlap: boolean;
+      polaroidTilt: string[];
+      ratingFilled: number;
+      titleWidths: number[];
+      draftBars: number;
+      emptyIllustration: boolean;
+    };
+    modal: {
+      valueAfterStar4: string;
+      stateAfterStar4: string;
+      pressedCount: number;
+      popAnimations: string[];
+      valueAfterClear: string;
+      stateAfterClear: string;
+      starHot: Array<{ w: number; h: number }>;
+      buttons: Array<{
+        sel: string;
+        text: string;
+        scrollWidth: number;
+        clientWidth: number;
+        whiteSpace: string;
+      }>;
+      dialog: { left: number; right: number; width: number; viewportWidth: number };
+      polaroidFilled: boolean;
+      polaroidPopObserved: boolean;
+      polaroidBackground: string;
+      imageSrcPrefix: boolean;
+      polaroidRemove: {
+        removeBefore: boolean;
+        overlayShown: boolean;
+        imgCleared: boolean;
+        filledCleared: boolean;
+        removeBtnHidden: boolean;
+        popClassCleared: boolean;
+      };
+      removeCancel: {
+        overlayShown: boolean;
+        imgKept: boolean;
+        filledKept: boolean;
+      };
+      dirtyGuard: {
+        diaryVisible: boolean;
+        photoBeforeGuard: boolean;
+        filledBeforeGuard: boolean;
+        guardShown: boolean;
+        stillOpenAfterStay: boolean;
+        photoAfterStay: boolean;
+        filledAfterStay: boolean;
+        topAfterStay: string;
+        submitDate: string | null;
+        submitPhotos: string[];
+      };
+      fractionalPayloads: {
+        guard: { shown: boolean; stillOpen: boolean };
+        untouched: {
+          hasRating: boolean;
+          rating: number | string | null;
+          valueState: string;
+        } | null;
+        star5: {
+          hasRating: boolean;
+          rating: number | string | null;
+          valueState: string;
+          selectValue: string;
+        } | null;
+        cleared: { hasRating: boolean; rating: number | string | null; valueState: string } | null;
+      };
+      fractionalRating: {
+        valueState: string;
+        selectedIndex: number;
+        unrepresentableValue: string;
+        highlighted: number;
+        stateText: string;
+        filledSlotsAfterEditOpen: number;
+        filledImgSlotsAfterEditOpen: number;
+      };
+    };
+    errors: string[];
+  }
+
+  it('M5-AC4 五业务列表页 360×800 专项几何 + 动效 #13/#15 + 记录表单五星拍立得', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
+    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 460))`);
+    await chrome!.ws.evaluate<void>(M5AC4_SEED_SCRIPT);
+
+    const result = await chrome!.ws.evaluate<M5Ac4Snapshot>(
+      M5AC4_PROBE_A + M5AC4_PROBE_B + M5AC4_PROBE_C + M5AC4_PROBE_D,
+    );
+    console.info(`[chromium-safe-area] M5-AC4 实测 ${JSON.stringify(result)}`);
+
+    expect(result.inventory.chips, '分类胶囊数量').toBe(8);
+    expect(result.inventory.sameRow, '8 颗胶囊必须单行横滑').toBe(true);
+    expect(result.inventory.trackOverflowX).toBe('auto');
+    expect(result.inventory.trackFlexWrap).toBe('nowrap');
+    expect(result.inventory.trackScrollable, '胶囊轨道应可横向滑动').toBe(true);
+    expect(result.inventory.meterScale, '水位比例必须写入 --m5-meter-scale').not.toBe('');
+    expect(result.inventory.emptySpan.width).toBeGreaterThan(0);
+    expect(
+      Math.abs(result.inventory.emptySpan.width - result.inventory.emptySpan.gridWidth),
+      `空态宽度 ${result.inventory.emptySpan.width} vs 容器 ${result.inventory.emptySpan.gridWidth}`,
+    ).toBeLessThanOrEqual(2);
+    expect(result.inventory.morphHit, '食材卡点击必须命中 morphOrigin').toBe(true);
+    expect(result.shopping.rollbackWorks, '勾选失败必须回滚').toBe(true);
+    expect(result.shopping.checkPopAnimation).toBe('m5-check-pop');
+    expect(result.shopping.iconBtnHot.length).toBeGreaterThan(0);
+    for (const box of result.shopping.iconBtnHot) {
+      expect(box.w).toBeGreaterThanOrEqual(36);
+      expect(box.h).toBeGreaterThanOrEqual(36);
+    }
+    expect(result.tools.overlap, '工具卡圆键不得与长标题重叠').toBe(false);
+    expect(result.tools.titleRect.width).toBeGreaterThanOrEqual(120);
+    for (const box of result.tools.iconBtnHot) {
+      expect(box.w, '工具卡圆键宽').toBeGreaterThanOrEqual(36);
+      expect(box.h, '工具卡圆键高').toBeGreaterThanOrEqual(36);
+    }
+    expect(result.plans.cards).toBe(2);
+    expect(result.plans.actionBars).toBe(2);
+    expect(result.plans.overdueBadgeSvg).toBe(true);
+    expect(result.plans.checkSvg).toBe(true);
+    for (const width of result.plans.titleWidths) expect(width).toBeGreaterThanOrEqual(140);
+    expect(result.records.noteNodes, '空备注不得渲染便签').toBe(1);
+    expect(result.records.polaroids).toBe(3);
+    expect(result.records.polaroidOverlap, '拍立得不得遮挡相邻文字/按钮').toBe(false);
+    expect(result.records.draftBars).toBe(1);
+    for (const width of result.records.titleWidths) expect(width).toBeGreaterThanOrEqual(140);
+    expect(result.modal.valueAfterStar4).toBe('4');
+    expect(result.modal.stateAfterStar4).toBe('filled');
+    expect(result.modal.pressedCount).toBe(4);
+    expect(result.modal.valueAfterClear).toBe('');
+    expect(result.modal.stateAfterClear).toBe('empty');
+    expect(result.modal.dialog.left).toBeGreaterThanOrEqual(-0.5);
+    expect(result.modal.dialog.right).toBeLessThanOrEqual(result.modal.dialog.viewportWidth + 0.5);
+    expect(result.modal.polaroidFilled).toBe(true);
+    expect(result.modal.polaroidPopObserved, '选图必须触发拍立得贴入动画').toBe(true);
+    expect(result.modal.imageSrcPrefix, 'img[src] data URL 契约').toBe(true);
+    expect(result.modal.polaroidRemove.removeBefore, '移除前应有照片').toBe(true);
+    expect(result.modal.polaroidRemove.overlayShown, '移除必须走破坏性确认').toBe(true);
+    expect(result.modal.polaroidRemove.imgCleared, '移除后不得残留 img').toBe(true);
+    expect(result.modal.polaroidRemove.filledCleared, '移除后应撤 is-polaroid-filled').toBe(true);
+    expect(result.modal.polaroidRemove.removeBtnHidden, '移除后移除圆键应隐藏').toBe(true);
+    expect(result.modal.polaroidRemove.popClassCleared, '移除后弹跳类应清理').toBe(true);
+    expect(result.modal.fractionalRating.valueState, '4.5 应标记 unrepresentable').toBe(
+      'unrepresentable',
+    );
+    expect(result.modal.fractionalRating.selectedIndex, '4.5 不得落到某个选项').toBe(-1);
+    expect(result.modal.fractionalRating.unrepresentableValue).toBe('4.5');
+    expect(result.modal.fractionalRating.highlighted, '4.5 应高亮 floor=4 星').toBe(4);
+    expect(result.modal.fractionalRating.stateText, '4.5 状态文案应保留原值').toContain('4.5');
+    expect(
+      result.modal.fractionalRating.filledSlotsAfterEditOpen,
+      '编辑已有照片记录时三槽均应保持 filled',
+    ).toBe(3);
+    expect(
+      result.modal.fractionalRating.filledImgSlotsAfterEditOpen,
+      '编辑已有照片记录时三槽均应回显 img',
+    ).toBe(3);
+    expect(result.modal.removeCancel.overlayShown, '点取消前应弹出确认框').toBe(true);
+    expect(result.modal.removeCancel.imgKept, '点「取消」后照片 img 必须保留').toBe(true);
+    expect(result.modal.removeCancel.filledKept, '点「取消」后 is-polaroid-filled 必须保留').toBe(
+      true,
+    );
+    expect(result.modal.dirtyGuard.diaryVisible, '日记弹窗应已打开').toBe(true);
+    expect(result.modal.dirtyGuard.photoBeforeGuard, '传图后相框应回显 img（前置条件）').toBe(true);
+    expect(result.modal.dirtyGuard.guardShown, '脏表单关闭必须被 FormGuard 拦下').toBe(true);
+    expect(result.modal.dirtyGuard.stillOpenAfterStay, '点「继续编辑」后记录表单必须保持打开').toBe(
+      true,
+    );
+    expect(result.modal.dirtyGuard.photoAfterStay, '点「继续编辑」后照片 img 必须保留').toBe(true);
+    expect(
+      result.modal.dirtyGuard.filledAfterStay,
+      '点「继续编辑」后 is-polaroid-filled 必须保留',
+    ).toBe(true);
+    expect(result.modal.dirtyGuard.topAfterStay).toBe('recordForm');
+    expect(result.modal.dirtyGuard.submitDate, '继续编辑后提交日期必须仍是日记选中的历史日期').toBe(
+      '2026-05-01',
+    );
+    expect(
+      result.modal.dirtyGuard.submitPhotos.some((src) => src.startsWith('/uploads/')),
+      '继续编辑后提交体必须携带已上传照片',
+    ).toBe(true);
+    expect(
+      result.modal.fractionalPayloads.guard.shown,
+      '4.5 记录仅点清除后关闭也必须触发脏检查',
+    ).toBe(true);
+    expect(result.modal.fractionalPayloads.guard.stillOpen, '脏检查后表单应保持打开').toBe(true);
+    expect(result.modal.fractionalPayloads.untouched, '未捕获不触碰星级的提交载荷').not.toBeNull();
+    expect(
+      result.modal.fractionalPayloads.untouched!.hasRating,
+      '不触碰星级提交必须省略 rating 字段',
+    ).toBe(false);
+    expect(result.modal.fractionalPayloads.untouched!.valueState).toBe('unrepresentable');
+    expect(result.modal.fractionalPayloads.star5, '未捕获第 5 星提交载荷').not.toBeNull();
+    expect(result.modal.fractionalPayloads.star5!.hasRating).toBe(true);
+    expect(result.modal.fractionalPayloads.star5!.rating).toBe(5);
+    expect(result.modal.fractionalPayloads.cleared, '未捕获清除后提交载荷').not.toBeNull();
+    expect(result.modal.fractionalPayloads.cleared!.hasRating).toBe(true);
+    expect(result.modal.fractionalPayloads.cleared!.rating).toBeNull();
+    expect(result.errors, `M5-AC4 页面内错误：${result.errors.join('; ')}`).toEqual([]);
+  }, 240000);
+
+  it('M5-AC5 M5 全 9 页 360×800 明暗双态 + reduce 巡检：零溢出 / 按钮单行 / 零 fixed', async () => {
+    if (!requireRuntime()) return;
+
+    const NINE_PAGES = [
+      'home',
+      'recipes',
+      'discovery',
+      'favorites',
+      'inventory',
+      'shopping',
+      'tools',
+      'plans',
+      'records',
+    ];
+
+    interface M5Ac5PageMetrics {
+      missing?: boolean;
+      documentOverflowX: number;
+      pageOverflowX: number;
+      viewportOverflowX: number;
+      pageLeft: number;
+      pageRight: number;
+      fixedDescendantCount: number;
+      buttonViolations: Array<{ sel: string; text: string; whiteSpace: string; overflow: number }>;
+      font900: number;
+      skeletonEmoji: string;
+    }
+
+    const probeNine = (theme: 'light' | 'dark') => `(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        window.setAppTheme('${theme}');
+        await wait(320);
+        const pages = ${JSON.stringify(NINE_PAGES)};
+        const out = {};
+        const stage = document.getElementById('appStageShell');
+        for (const key of pages) {
+          window.switchPage(key);
+          if (key === 'recipes') window.renderRecipes();
+          if (key === 'discovery') window.renderStores();
+          if (key === 'favorites') window.renderFavorites();
+          if (key === 'inventory') window.renderInventory();
+          if (key === 'shopping') window.renderShoppingList();
+          if (key === 'tools') window.renderTools();
+          if (key === 'plans') window.renderPlans();
+          if (key === 'records') window.renderRecords();
+          await wait(180);
+          const page = document.getElementById('page-' + key);
+          if (!page) { out[key] = { missing: true }; continue; }
+          page.scrollIntoView({ block: 'start' });
+          await wait(80);
+          // 逐页重算：fixed 后代可能在 render 后动态插入，不能沿用进循环前的一次性快照
+          const fixedDescendantCount = stage
+            ? Array.from(stage.querySelectorAll('*')).filter(
+                (el) => getComputedStyle(el).position === 'fixed',
+              ).length
+            : -1;
+          const pageRect = page.getBoundingClientRect();
+          const viewportOverflowX = Math.max(
+            0,
+            Math.ceil(pageRect.left * -1),
+            Math.ceil(pageRect.right - window.innerWidth),
+          );
+          const buttonViolations = Array.from(page.querySelectorAll('button'))
+            .filter((btn) => {
+              const style = getComputedStyle(btn);
+              if (style.display === 'none' || style.visibility === 'hidden') return false;
+              const rect = btn.getBoundingClientRect();
+              return rect.width > 0 && rect.height > 0;
+            })
+            .map((btn) => ({
+              sel: btn.id ? '#' + btn.id : String(btn.className || btn.tagName),
+              text: (btn.textContent || '').trim().slice(0, 12),
+              whiteSpace: getComputedStyle(btn).whiteSpace,
+              overflow: btn.scrollWidth - btn.clientWidth,
+            }))
+            .filter((b) => b.whiteSpace !== 'nowrap' || b.overflow > 1);
+          // 骨架 Emoji：剔除数据层受控槽位（首页推荐/五页图标槽）与记录卡拍立得（真实照片）
+          const clone = page.cloneNode(true);
+          clone.querySelectorAll(
+            '.m5-row-icon > span, .m5-cover-fallback, .m5-store-icon > span, .m5-fav-icon-tile > span, .m5-polaroid, .home-recommend-fallback-icon',
+          ).forEach((el) => el.remove());
+          const skeletonEmoji = ((clone.textContent || '').match(/\\p{Extended_Pictographic}/gu) || []).join('');
+          out[key] = {
+            documentOverflowX: document.body.scrollWidth - document.documentElement.clientWidth,
+            pageOverflowX: page.scrollWidth - page.clientWidth,
+            // 页面级真实几何：page 自身的左右边界相对视口，避免全局/隐藏节点污染归因
+            viewportOverflowX,
+            pageLeft: Math.round(pageRect.left * 10) / 10,
+            pageRight: Math.round(pageRect.right * 10) / 10,
+            fixedDescendantCount,
+            buttonViolations,
+            font900: Array.from(page.querySelectorAll('*')).filter(
+              (el) => getComputedStyle(el).fontWeight === '900',
+            ).length,
+            skeletonEmoji,
+          };
+        }
+        return out;
+      })()`;
+
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+    await chrome!.ws.evaluate<void>(M5AC4_SEED_SCRIPT);
+
+    for (const theme of ['light', 'dark'] as const) {
+      const metrics = await chrome!.ws.evaluate<Record<string, M5Ac5PageMetrics>>(probeNine(theme));
+      console.info(`[chromium-safe-area] M5-AC5 ${theme} ${JSON.stringify(metrics)}`);
+      for (const key of NINE_PAGES) {
+        const page = metrics[key];
+        expect(page, `${theme}/#page-${key} 未返回巡检结果`).toBeDefined();
+        expect(page!.missing, `${theme}/#page-${key} 页面缺失`).toBeUndefined();
+        expect(page!.documentOverflowX, `${theme}/#page-${key} 文档横向溢出`).toBeLessThanOrEqual(
+          1,
+        );
+        expect(page!.pageOverflowX, `${theme}/#page-${key} 页面横向溢出`).toBeLessThanOrEqual(1);
+        expect(
+          page!.viewportOverflowX,
+          `${theme}/#page-${key} 页面盒越出视口 left=${page!.pageLeft} right=${page!.pageRight}`,
+        ).toBeLessThanOrEqual(1);
+        expect(page!.pageLeft, `${theme}/#page-${key} 页面左边界`).toBeGreaterThanOrEqual(-1);
+        expect(page!.pageRight, `${theme}/#page-${key} 页面右边界`).toBeLessThanOrEqual(361);
+        expect(page!.skeletonEmoji, `${theme}/#page-${key} 骨架 Emoji`).toBe('');
+        expect(
+          page!.buttonViolations,
+          `${theme}/#page-${key} 折行/溢出按钮 ${JSON.stringify(page!.buttonViolations)}`,
+        ).toEqual([]);
+        expect(page!.font900, `${theme}/#page-${key} font-weight 900`).toBe(0);
+        expect(page!.fixedDescendantCount, `${theme}/#page-${key} 舞台内 position: fixed`).toBe(0);
+      }
+    }
+
+    // ---------- reduce 降级：动效 #13/#15 关闭，业务交互仍可用 ----------
+    await chrome!.ws.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+    });
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
+    await chrome!.ws.evaluate<void>(M5AC4_SEED_SCRIPT);
+
+    interface M5Ac5Reduced {
+      meterTransition: string;
+      meterScale: string;
+      enterAnimationName: string;
+      starPopAnimation: string;
+      starValue: string;
+      starState: string;
+      checkPopAnimation: string;
+      polaroidPopAnimation: string;
+      polaroidFilled: boolean;
+      filterWorks: boolean;
+      errors: string[];
+    }
+
+    const reduced = await chrome!.ws.evaluate<M5Ac5Reduced>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const errors = [];
+
+        window.switchPage('inventory');
+        window.setInventoryFilter('all');
+        await wait(160);
+        const fill = document.querySelector('#inventoryCardGrid .m5-meter-fill');
+        const meterTransition = fill ? getComputedStyle(fill).transitionDuration : 'missing';
+        const meterDurationSeconds = (() => {
+          const raw = String(meterTransition).split(',')[0].trim();
+          if (raw.endsWith('ms')) return Number.parseFloat(raw) / 1000;
+          if (raw.endsWith('s')) return Number.parseFloat(raw);
+          return Number.parseFloat(raw);
+        })();
+        const meterScale = fill ? fill.style.getPropertyValue('--m5-meter-scale') : '';
+        const enterNode = document.querySelector('#inventoryCardGrid .m5-enter');
+        const enterAnimationName = enterNode ? getComputedStyle(enterNode).animationName : 'missing';
+        if (!Number.isFinite(meterDurationSeconds) || meterDurationSeconds > 0.001) {
+          errors.push('reduce: 水位过渡=' + meterTransition);
+        }
+        if (!meterScale) errors.push('reduce: 水位比例缺失（应直出最终态）');
+        if (enterAnimationName !== 'none') errors.push('reduce: 列表入场动画=' + enterAnimationName);
+
+        window.setInventoryFilter('肉禽');
+        await wait(160);
+        const meatCards = Array.from(document.querySelectorAll('#inventoryCardGrid .m5-inventory-card'));
+        const filterWorks =
+          meatCards.length === 1 &&
+          meatCards[0].getAttribute('data-pantry-id') === 'm5ac4-pantry-expired';
+        if (!filterWorks) errors.push('reduce: 分类筛选失效 cards=' + meatCards.length);
+        window.setInventoryFilter('all');
+        await wait(140);
+
+        // 勾选弹簧关闭，但勾选仍可切换
+        window.switchPage('shopping');
+        window.renderShoppingList();
+        await wait(160);
+        const check = document.querySelector('#shoppingListContainer .m5-check input');
+        let checkPopAnimation = 'none';
+        if (check) {
+          let popClassSeen = false;
+          const checkObserver = new MutationObserver(() => {
+            if (document.querySelector('#shoppingListContainer .m5-check.is-check-pop')) {
+              popClassSeen = true;
+            }
+          });
+          checkObserver.observe(document.getElementById('shoppingListContainer'), {
+            attributes: true,
+            subtree: true,
+            attributeFilter: ['class'],
+          });
+          window.BentoService.shopping.toggle = function (id) {
+            const item = this.data.find((x) => x.id === id);
+            if (item) item.isChecked = !item.isChecked;
+            window.BentoBus.emit('shopping:changed');
+            return Promise.resolve(item);
+          };
+          check.click();
+          await wait(180);
+          checkObserver.disconnect();
+          // reduce 下不得添加弹簧弹跳类；即便存在也必须解析为 animation none
+          const liveBox = document.querySelector('#shoppingListContainer .m5-check-box');
+          const liveAnimation = liveBox ? getComputedStyle(liveBox).animationName : 'none';
+          if (popClassSeen || (liveAnimation !== 'none' && liveAnimation !== '')) {
+            checkPopAnimation = 'm5-check-pop';
+          }
+          if (checkPopAnimation !== 'none') errors.push('reduce: 勾选动画=' + checkPopAnimation);
+        } else {
+          errors.push('reduce: checkbox 缺失');
+        }
+
+        // 五星：点击后数值同步，弹跳动画关闭
+        window.switchPage('records');
+        window.BentoModal.open('recordForm');
+        await wait(420);
+        const star4 = document.querySelector('#recordRatingStars [data-star="4"]');
+        star4.click();
+        await wait(180);
+        const select = document.getElementById('formRecordRating');
+        const starValue = select.value;
+        const starState = select.dataset.valueState || '';
+        const starPopAnimation = getComputedStyle(star4).animationName;
+        if (starValue !== '4' || starState !== 'filled') {
+          errors.push('reduce: 星级同步 ' + starValue + '/' + starState);
+        }
+        if (starPopAnimation !== 'none') errors.push('reduce: 星级弹跳=' + starPopAnimation);
+
+        // 拍立得：走真实选图链路（triggerRecordPhoto -> file change -> adapter 压缩 -> 同步 API）
+        const slotBox = document.querySelector('#modalRecordForm .m4-photo-slot[data-polaroid-index="1"]');
+        const slotView = document.getElementById('photoSlotView-0');
+        const canvas = document.createElement('canvas');
+        canvas.width = 24;
+        canvas.height = 24;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#2E5B4B';
+        ctx.fillRect(0, 0, 24, 24);
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([blob], 'm5ac5-reduce.jpg', { type: 'image/jpeg' }));
+        const fileInput = document.getElementById('recordFileInput');
+        window.triggerRecordPhoto(0);
+        fileInput.files = transfer.files;
+        fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+        const photoDeadline = Date.now() + 6000;
+        while (Date.now() < photoDeadline && !slotView.querySelector('img')) {
+          await wait(80);
+        }
+        await wait(140);
+        const polaroidImg = Boolean(
+          slotView.querySelector('img[src^="data:image/jpeg"]'),
+        );
+        const liveSlotBox = document.querySelector('#modalRecordForm .m4-photo-slot[data-polaroid-index="1"]');
+        const polaroidPopAnimation = liveSlotBox
+          ? getComputedStyle(liveSlotBox).animationName
+          : 'missing';
+        const polaroidFilled = Boolean(liveSlotBox && liveSlotBox.classList.contains('is-polaroid-filled'));
+        if (!polaroidImg) errors.push('reduce: 选图后未回显真实 img');
+        if (polaroidPopAnimation !== 'none') errors.push('reduce: 拍立得贴入动画=' + polaroidPopAnimation);
+        if (!polaroidFilled) errors.push('reduce: 拍立得有图态丢失');
+        window.BentoModal.close(true);
+        await wait(280);
+
+        return {
+          meterTransition,
+          meterScale,
+          enterAnimationName,
+          starPopAnimation,
+          starValue,
+          starState,
+          checkPopAnimation,
+          polaroidPopAnimation,
+          polaroidFilled,
+          filterWorks,
+          errors,
+        };
+      })()`);
+    console.info(`[chromium-safe-area] M5-AC5 reduced ${JSON.stringify(reduced)}`);
+    expect(reduced.meterTransition, `reduce 水位过渡=${reduced.meterTransition}`).toMatch(
+      /^(0s|0ms|1e-05s)$/,
+    );
+    expect(reduced.enterAnimationName, `reduce 列表入场=${reduced.enterAnimationName}`).toBe(
+      'none',
+    );
+    expect(reduced.starValue, 'reduce 星级数值仍须同步').toBe('4');
+    expect(reduced.starState).toBe('filled');
+    expect(reduced.starPopAnimation, 'reduce 星级弹跳').toBe('none');
+    expect(reduced.checkPopAnimation, 'reduce 勾选弹跳').toBe('none');
+    expect(reduced.polaroidPopAnimation, 'reduce 拍立得贴入').toBe('none');
+    expect(reduced.polaroidFilled, 'reduce 仍保留静态微倾有图态').toBe(true);
+    expect(reduced.filterWorks, 'reduce 下分类筛选仍可用').toBe(true);
+    expect(reduced.errors, `M5-AC5 reduce 错误：${reduced.errors.join('; ')}`).toEqual([]);
+
+    await chrome!.ws.send('Emulation.setEmulatedMedia', { features: [] });
     await navigate(baseUrl);
   }, 240000);
 });
