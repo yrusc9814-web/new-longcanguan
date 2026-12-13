@@ -7311,6 +7311,1878 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     await chrome!.ws.send('Emulation.setEmulatedMedia', { features: [] });
     await navigate(baseUrl);
   }, 240000);
+
+  // ==========================================================================
+  // T-M6-1（VAN-275）：M6 转盘真实 Chromium 用例
+  // AC1 一屏完整性 / AC2 Pointer 拖拽吸附 / AC3 真实推荐链路 + 3D 翻牌 + reduce 降级
+  // ==========================================================================
+
+  /**
+   * M6 转盘 fetch 夹具：
+   * - GET /diners 先行成功（allowsDinerCandidate 需 dinersReady=true，否则候选全被过滤）；
+   * - POST /recommendations/random 记录 {url, body} 并返回固定 recipe（真实 fetch 链路驱动）；
+   * - 种子直接写入 BentoService 缓存（adapter getByIdRemote 读这里），reload 收敛为内存直读。
+   */
+  const M6_WHEEL_FETCH_STUB = `(() => {
+        const realFetch = window.fetch.bind(window);
+        const state = { recommends: [] };
+        window.__m6FetchState = state;
+        window.fetch = async (input, init) => {
+          const url = String(typeof input === 'string' ? input : (input && input.url) || '');
+          const method = String((init && init.method) || 'GET').toUpperCase();
+          const json = (data, status) =>
+            new Response(JSON.stringify({ success: true, data, error: null }), {
+              status: status || 200,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          if (url.indexOf('/diners') >= 0 && method === 'GET') {
+            return json({ items: [], total: 0, page: 1, pageSize: 100 });
+          }
+          if (url.indexOf('/recommendations/random') >= 0 && method === 'POST') {
+            let body = {};
+            try { body = JSON.parse(String((init && init.body) || '{}')); } catch (e) {}
+            state.recommends.push({ url, body });
+            return json({
+              results: [{ resultType: 'RECIPE', resultId: 'm6-recipe-b', title: 'M6 番茄牛腩煲' }],
+            });
+          }
+          if (url.indexOf('/dashboard') >= 0) return json({});
+          return realFetch(input, init);
+        };
+        window.BentoService.recipes.data = [
+          { id: 'm6-recipe-a', name: 'M6 香煎三文鱼', category: '特色正餐', icon: '🐟', cookTimeMinutes: 25, cuisine: '家常', version: 1, favorite: false },
+          { id: 'm6-recipe-b', name: 'M6 番茄牛腩煲', category: '特色正餐', icon: '🥘', cookTimeMinutes: 45, cuisine: '家常', version: 1, favorite: false },
+          { id: 'm6-recipe-c', name: 'M6 蒜香西兰花', category: '素菜', icon: '🥦', cookTimeMinutes: 12, cuisine: '清爽', version: 1, favorite: false },
+        ];
+        window.BentoService.stores.data = [
+          { id: 'm6-store-a', name: 'M6 巷口小馆', category: '家常菜', icon: '🍚', price: 32, supportsDineIn: true, supportsTakeout: true, version: 1 },
+        ];
+        ['recipes', 'stores'].forEach((name) => {
+          const service = window.BentoService[name];
+          if (!service) return;
+          service.reload = async () => service.data;
+          service.getByIdRemote = async (id) => service.getById(id) || { id, version: 1 };
+        });
+        return state;
+      })()`;
+
+  /**
+   * M5 种子含「已过期排餐」：页面获得焦点时 PlanReminderScheduler 会弹出
+   * #modalExpiredPlanAlert（z-160 全屏 fixed），把所有 Pointer 事件吃掉。
+   * 轮盘用例只关心滚轮交互，切页后必须显式收掉该提醒，否则拖拽/点击全被拦截。
+   */
+  const M6_DISMISS_EXPIRED = `(() => {
+        if (typeof PlanReminderScheduler !== 'undefined' && PlanReminderScheduler.handleModalDismiss) {
+          PlanReminderScheduler.handleModalDismiss();
+        }
+        const expired = document.getElementById('modalExpiredPlanAlert');
+        if (expired) expired.classList.add('hidden');
+        return null;
+      })()`;
+
+  /** M6 公共前置：设视口 → 导航 → M4 详情桩 → fetch 夹具 → 重建 dinersReady → 种子 → 切页等待。 */
+  const M6_WHEEL_SETUP = async (): Promise<void> => {
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+    await chrome!.ws.evaluate<void>(M6_WHEEL_FETCH_STUB);
+    await chrome!.ws.evaluate<void>(
+      `window.DafanDinerAdapter && window.DafanDinerAdapter.loadActiveDiners ? window.DafanDinerAdapter.loadActiveDiners().catch(() => undefined) : null`,
+    );
+    await chrome!.ws.evaluate<void>(M5AC4_SEED_SCRIPT);
+    await chrome!.ws.evaluate<void>(`window.switchPage('wheel'); null`);
+    // headless Chrome 的页面若不置前台会失焦：CDP Input 鼠标/指针事件全部被丢弃
+    // （实测 pointerdown 计数恒为 0）。真实 Pointer 拖拽用例必须先置前台。
+    await chrome!.ws.send('Page.bringToFront');
+    await chrome!.ws.evaluate<void>(`window.focus(); null`);
+    // 顺序关键：window.focus() 会让 PlanReminderScheduler 重新弹出已过期的
+    // #modalExpiredPlanAlert（z-160 全屏 fixed），必须在置前台之后再关闭一次。
+    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 120))`);
+    await chrome!.ws.evaluate<void>(M6_DISMISS_EXPIRED);
+    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 220))`);
+    const expiredVisible = await chrome!.ws.evaluate<boolean>(
+      `Boolean(document.getElementById('modalExpiredPlanAlert') && !document.getElementById('modalExpiredPlanAlert').classList.contains('hidden'))`,
+    );
+    expect(
+      expiredVisible,
+      'M6 前置：#modalExpiredPlanAlert 必须已关闭，否则指针事件会被全屏层拦截',
+    ).toBe(false);
+  };
+
+  interface M6Ac1Tab {
+    label: string;
+    active: boolean;
+    minHeight: number;
+    scrollWidth: number;
+    clientWidth: number;
+    whiteSpace: string;
+    top: number;
+    lineVisibility: string;
+    lineRectH: number;
+    hasSvg: boolean;
+  }
+
+  interface M6Ac1Snapshot {
+    missing?: string;
+    tabs: M6Ac1Tab[];
+    activeCount: number;
+    activeHasSquiggleSvg: boolean;
+    stageVisible: boolean;
+    stageRect: { left: number; right: number; top: number; bottom: number; height: number };
+    cardCount: number;
+    focusCount: number;
+    focusLeft: number;
+    focusRight: number;
+    goRect: {
+      left: number;
+      right: number;
+      top: number;
+      bottom: number;
+      width: number;
+      height: number;
+    } | null;
+    goZ: number;
+    cardMaxZ: number;
+    spin: {
+      visible: boolean;
+      height: number;
+      whiteSpace: string;
+      scrollWidth: number;
+      clientWidth: number;
+      text: string;
+    } | null;
+    spinBottom: number;
+    dockTop: number;
+    viewportOverflowX: number;
+    font900: number;
+    skeletonEmoji: string;
+    fixedDescendantCount: number;
+    candidateCountText: string;
+    candidateCountClass: string;
+    candidateCountFamily: string;
+  }
+
+  const M6_AC1_PROBE = (theme: 'light' | 'dark'): string => `(() => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        return (async () => {
+          window.setAppTheme('${theme}');
+          await wait(260);
+          const rectOf = (el) => el.getBoundingClientRect();
+          const stage = document.getElementById('wheelStage');
+          const stageRect = rectOf(stage);
+          const tabs = Array.from(
+            document.querySelectorAll('#wheelModeGroup .m5-squiggle-tab'),
+          ).map((tab) => {
+            const cs = getComputedStyle(tab);
+            const line = tab.querySelector('.m5-squiggle-line');
+            const lineRect = line ? rectOf(line) : null;
+            return {
+              label: (tab.querySelector('.m5-squiggle-label') || tab).textContent.trim(),
+              active: tab.classList.contains('is-active'),
+              minHeight: Number.parseFloat(cs.minHeight) || 0,
+              scrollWidth: tab.scrollWidth,
+              clientWidth: tab.clientWidth,
+              whiteSpace: cs.whiteSpace,
+              top: rectOf(tab).top,
+              lineVisibility: line ? getComputedStyle(line).visibility : 'missing',
+              lineRectH: lineRect ? lineRect.height : 0,
+              hasSvg: Boolean(line && line.querySelector('svg')),
+            };
+          });
+          const focusCards = Array.from(
+            document.querySelectorAll('#wheelRotor .wl-card.is-focus'),
+          );
+          const focusRect = focusCards[0] ? rectOf(focusCards[0]) : null;
+          const goBtn = document.getElementById('wheelGoBtn');
+          const goRect = goBtn ? rectOf(goBtn) : null;
+          const spinBtn = document.getElementById('btnSpinBottom');
+          const spinRect = spinBtn ? rectOf(spinBtn) : null;
+          const dock = document.querySelector('.mobile-floating-dock');
+          const dockRect = dock ? rectOf(dock) : null;
+          const page = document.getElementById('page-wheel');
+          const pageRect = rectOf(page);
+          const clone = page.cloneNode(true);
+          clone.querySelectorAll('.wl-card-tile').forEach((el) => el.remove());
+          const fixedDescendantCount = Array.from(page.querySelectorAll('*')).filter((el) => {
+            try {
+              return getComputedStyle(el).position === 'fixed';
+            } catch (e) {
+              return false;
+            }
+          }).length;
+          const countEl = document.getElementById('wheelCandidateCount');
+          return {
+            tabs,
+            activeCount: tabs.filter((t) => t.active).length,
+            activeHasSquiggleSvg: tabs.some((t) => t.active && t.hasSvg),
+            stageVisible: !!(stage.offsetParent !== null || getComputedStyle(stage).position === 'fixed'),
+            stageRect: {
+              left: Math.round(stageRect.left * 10) / 10,
+              right: Math.round(stageRect.right * 10) / 10,
+              top: Math.round(stageRect.top * 10) / 10,
+              bottom: Math.round(stageRect.bottom * 10) / 10,
+              height: Math.round(stageRect.height * 10) / 10,
+            },
+            cardCount: document.querySelectorAll('#wheelRotor .wl-card').length,
+            focusCount: focusCards.length,
+            focusLeft: focusRect ? focusRect.left : -999,
+            focusRight: focusRect ? focusRect.right : -999,
+            goRect: goRect
+              ? {
+                  left: goRect.left,
+                  right: goRect.right,
+                  top: goRect.top,
+                  bottom: goRect.bottom,
+                  width: goRect.width,
+                  height: goRect.height,
+                }
+              : null,
+            goZ: goBtn ? Number(getComputedStyle(goBtn).zIndex) || 0 : 0,
+            cardMaxZ: Math.max(
+              0,
+              ...Array.from(document.querySelectorAll('#wheelRotor .wl-card')).map(
+                (card) => Number(getComputedStyle(card).zIndex) || 0,
+              ),
+            ),
+            spin: spinBtn && spinRect
+              ? {
+                  visible: spinBtn.offsetParent !== null && !spinBtn.classList.contains('hidden'),
+                  height: spinRect.height,
+                  whiteSpace: getComputedStyle(spinBtn).whiteSpace,
+                  scrollWidth: spinBtn.scrollWidth,
+                  clientWidth: spinBtn.clientWidth,
+                  text: (spinBtn.textContent || '').trim(),
+                }
+              : null,
+            spinBottom: spinRect ? spinRect.bottom : -999,
+            dockTop: dockRect ? dockRect.top : -999,
+            viewportOverflowX: Math.max(
+              0,
+              Math.ceil(-pageRect.left),
+              Math.ceil(pageRect.right - window.innerWidth),
+            ),
+            font900: Array.from(page.querySelectorAll('*')).filter(
+              (el) => getComputedStyle(el).fontWeight === '900',
+            ).length,
+            skeletonEmoji: ((clone.textContent || '').match(/\\p{Extended_Pictographic}/gu) || []).join(''),
+            fixedDescendantCount,
+            candidateCountText: countEl ? (countEl.textContent || '').trim() : 'missing',
+            candidateCountClass: countEl ? countEl.className : 'missing',
+            candidateCountFamily: countEl ? getComputedStyle(countEl).fontFamily : 'missing',
+          };
+        })();
+      })()`;
+
+  it('M6-AC1 转盘 360×740/800 明暗双态一屏完整性：Tab/舞台/GO/底键/底栏间距/零越界', async () => {
+    if (!requireRuntime()) return;
+
+    const sizes: Array<[number, number]> = [
+      [360, 740],
+      [360, 800],
+    ];
+    for (const [w, h] of sizes) {
+      await setDeviceMetrics(w, h, true, 2);
+      await navigate(baseUrl);
+      await installM4RemoteStubs();
+      await chrome!.ws.evaluate<void>(M6_WHEEL_FETCH_STUB);
+      await chrome!.ws.evaluate<void>(
+        `window.DafanDinerAdapter && window.DafanDinerAdapter.loadActiveDiners ? window.DafanDinerAdapter.loadActiveDiners().catch(() => undefined) : null`,
+      );
+      await chrome!.ws.evaluate<void>(M5AC4_SEED_SCRIPT);
+      await chrome!.ws.evaluate<void>(`window.switchPage('wheel'); null`);
+      await chrome!.ws.evaluate<void>(M6_DISMISS_EXPIRED);
+      await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 220))`);
+
+      for (const theme of ['light', 'dark'] as const) {
+        const snap = await chrome!.ws.evaluate<M6Ac1Snapshot>(M6_AC1_PROBE(theme));
+        console.info(`[chromium-safe-area] M6-AC1 ${w}x${h} ${theme} ${JSON.stringify(snap)}`);
+        const label = `${w}x${h}/${theme}`;
+        expect(snap, `${label} 未返回巡检结果`).toBeDefined();
+
+        // Tab 组：4 个 / min-height>=44 / 单行 nowrap / 顶部对齐不折行
+        expect(snap.tabs, `${label} Tab 数量应为 4`).toHaveLength(4);
+        const tops = snap.tabs.map((t) => t.top);
+        for (const tab of snap.tabs) {
+          expect(
+            tab.minHeight,
+            `${label} Tab「${tab.label}」min-height=${tab.minHeight}`,
+          ).toBeGreaterThanOrEqual(44);
+          expect(
+            tab.scrollWidth,
+            `${label} Tab「${tab.label}」横向溢出 scrollWidth=${tab.scrollWidth} > clientWidth=${tab.clientWidth}`,
+          ).toBeLessThanOrEqual(tab.clientWidth + 1);
+          expect(tab.whiteSpace, `${label} Tab「${tab.label}」whiteSpace`).toBe('nowrap');
+        }
+        expect(
+          Math.max(...tops) - Math.min(...tops),
+          `${label} Tab 顶部极差 ${JSON.stringify(tops)}`,
+        ).toBeLessThanOrEqual(1);
+
+        // Squiggle：仅激活 Tab 的 line 可见（其余 hidden），激活 Tab 内 SVG 已 mount
+        expect(snap.activeCount, `${label} 激活 Tab 数`).toBe(1);
+        expect(snap.activeHasSquiggleSvg, `${label} 激活 Tab squiggle SVG 已 mount`).toBe(true);
+        for (const tab of snap.tabs) {
+          if (tab.active) {
+            expect(tab.lineVisibility, `${label} 激活 Tab squiggle-line 可见`).toBe('visible');
+            expect(tab.lineRectH, `${label} 激活 Tab squiggle-line 有几何高度`).toBeGreaterThan(0);
+          } else {
+            expect(tab.lineVisibility, `${label} 非激活 Tab squiggle-line 应 hidden`).toBe(
+              'hidden',
+            );
+          }
+        }
+
+        // 舞台与卡片
+        expect(snap.stageVisible, `${label} #wheelStage 可见`).toBe(true);
+        expect(
+          snap.stageRect.height,
+          `${label} #wheelStage 高度 ${snap.stageRect.height}`,
+        ).toBeGreaterThanOrEqual(230);
+        expect(snap.cardCount, `${label} 卡片数 ${snap.cardCount}`).toBeGreaterThanOrEqual(2);
+        expect(snap.focusCount, `${label} 焦点卡数量 ${snap.focusCount}`).toBe(1);
+        expect(snap.focusLeft, `${label} 焦点卡 left=${snap.focusLeft}`).toBeGreaterThanOrEqual(0);
+        expect(
+          snap.focusRight,
+          `${label} 焦点卡 right=${snap.focusRight} 不得越出视口`,
+        ).toBeLessThanOrEqual(360.5);
+
+        // GO 键：完全落在舞台矩形内 + 边长>=44
+        expect(snap.goRect, `${label} #wheelGoBtn 缺失`).not.toBeNull();
+        const go = snap.goRect!;
+        expect(go.width, `${label} GO 键宽 ${go.width}`).toBeGreaterThanOrEqual(44);
+        expect(go.height, `${label} GO 键高 ${go.height}`).toBeGreaterThanOrEqual(44);
+        expect(go.left, `${label} GO left=${go.left}`).toBeGreaterThanOrEqual(
+          snap.stageRect.left - 0.5,
+        );
+        expect(go.right, `${label} GO right=${go.right}`).toBeLessThanOrEqual(
+          snap.stageRect.right + 0.5,
+        );
+        expect(go.top, `${label} GO top=${go.top}`).toBeGreaterThanOrEqual(
+          snap.stageRect.top - 0.5,
+        );
+        expect(go.bottom, `${label} GO bottom=${go.bottom}`).toBeLessThanOrEqual(
+          snap.stageRect.bottom + 0.5,
+        );
+        // GO 必须压在卡片之上：圆弧卡片（z 档位最高 40）下沿会扫过舞台右下角，
+        // GO 若层叠在卡片之下会被整块盖住而无法点击。
+        expect(
+          snap.goZ,
+          `${label} #wheelGoBtn z-index=${snap.goZ} 必须高于卡片最大 z=${snap.cardMaxZ}`,
+        ).toBeGreaterThan(snap.cardMaxZ);
+
+        // 底部主键：可见 / 高度>=55 / 单行 / 文案
+        expect(snap.spin, `${label} #btnSpinBottom 缺失`).not.toBeNull();
+        const spin = snap.spin!;
+        expect(spin.visible, `${label} 底键可见`).toBe(true);
+        expect(spin.height, `${label} 底键高度 ${spin.height}`).toBeGreaterThanOrEqual(55);
+        expect(spin.whiteSpace, `${label} 底键 whiteSpace`).toBe('nowrap');
+        expect(
+          spin.scrollWidth,
+          `${label} 底键横向溢出 scrollWidth=${spin.scrollWidth} > clientWidth=${spin.clientWidth}`,
+        ).toBeLessThanOrEqual(spin.clientWidth + 1);
+        expect(spin.text, `${label} 底键文案`).toBe('开始推荐');
+
+        // 底键不得被浮动底栏遮挡（半遮挡也算失败）
+        expect(snap.spinBottom, `${label} 底键 bottom=${snap.spinBottom}`).toBeLessThanOrEqual(
+          snap.dockTop + 0.5,
+        );
+
+        // 页面级：零越界 / 零 900 字重 / 零骨架 Emoji / 零 fixed 后代
+        expect(
+          snap.viewportOverflowX,
+          `${label} #page-wheel viewportOverflowX=${snap.viewportOverflowX}`,
+        ).toBe(0);
+        expect(snap.font900, `${label} font-weight 900 元素数`).toBe(0);
+        expect(snap.skeletonEmoji, `${label} 骨架 Emoji 残留「${snap.skeletonEmoji}」`).toBe('');
+        expect(snap.fixedDescendantCount, `${label} #page-wheel 内 position: fixed 后代数`).toBe(0);
+
+        // 页头候选数：纯数字且 > 0，衬线展示字体
+        expect(snap.candidateCountText, `${label} #wheelCandidateCount 文本`).toMatch(/^\d+$/);
+        expect(Number(snap.candidateCountText), `${label} 候选数`).toBeGreaterThan(0);
+        expect(
+          snap.candidateCountClass.includes('font-serif-display') ||
+            /serif/i.test(snap.candidateCountFamily),
+          `${label} 候选数字体 class=${snap.candidateCountClass} family=${snap.candidateCountFamily}`,
+        ).toBe(true);
+      }
+    }
+
+    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
+    await navigate(baseUrl);
+  }, 240000);
+
+  it('M6-AC2 空闲态 Pointer 拖拽跟手 + 松手吸附归位 + 轻点不动格', async () => {
+    if (!requireRuntime()) return;
+
+    await M6_WHEEL_SETUP();
+    const debugProbe = await chrome!.ws.evaluate<string>(
+      `String(typeof window.DafanWheelDebug) + ',' + String(typeof window.DafanWheelDebug?.getPosition)`,
+    );
+    expect(
+      debugProbe,
+      `window.DafanWheelDebug.getPosition 不可用（实测 ${debugProbe}），无法执行拖拽断言`,
+    ).toBe('object,function');
+
+    // 舞台中心（CSS 像素）+ 焦点卡基线
+    const center = await chrome!.ws.evaluate<{ x: number; y: number }>(`(() => {
+        const stage = document.getElementById('wheelStage');
+        const rect = stage.getBoundingClientRect();
+        return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) };
+      })()`);
+    const dragCard = await chrome!.ws.evaluate<{ transform: string; p0: number }>(`(() => {
+        const card = document.querySelector('#wheelRotor .wl-card.is-focus') || document.querySelector('#wheelRotor .wl-card');
+        return {
+          transform: card ? getComputedStyle(card).transform : 'missing',
+          p0: window.DafanWheelDebug.getPosition(),
+        };
+      })()`);
+    expect(dragCard.transform, '拖拽基线焦点卡 transform').not.toBe('missing');
+
+    // CDP 真实指针拖拽：mousePressed → 7 步 mouseMoved（总位移约 -154px，> 6px 阈值）→ mouseReleased
+    await chrome!.ws.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: center.x,
+      y: center.y,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+    });
+    const positions: number[] = [];
+    const inlineStyles: string[] = [];
+    let cy = center.y;
+    for (let step = 0; step < 7; step += 1) {
+      cy -= 22;
+      await chrome!.ws.send('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: center.x,
+        y: cy,
+        button: 'left',
+        buttons: 1,
+      });
+      // 采样必须在页面内完成：跨 CDP evaluate 的 rAF 帧间隙会让 pointermove 在
+      // pointerdown 所在帧被合并，drag.vy/位置推进要在同一 JS turn 内连续读取。
+      const sample = await chrome!.ws.evaluate<{ p: number; style: string }>(`(() => {
+        const card = document.querySelector('#wheelRotor .wl-card.is-focus') || document.querySelector('#wheelRotor .wl-card');
+        return {
+          p: window.DafanWheelDebug.getPosition(),
+          style: card ? card.getAttribute('style') || '' : '',
+        };
+      })()`);
+      positions.push(sample.p);
+      inlineStyles.push(sample.style);
+    }
+    // 逐步采样：相邻位置差 >= 0.05（跟手）
+    for (let i = 1; i < positions.length; i += 1) {
+      expect(
+        Math.abs(positions[i] - positions[i - 1]),
+        `拖拽步 ${i}: p ${positions[i - 1]} -> ${positions[i]}`,
+      ).toBeGreaterThanOrEqual(0.05);
+    }
+    expect(
+      Math.abs(positions[positions.length - 1] - dragCard.p0),
+      `拖拽后位置 ${positions[positions.length - 1]} 应偏离基线 ${dragCard.p0}`,
+    ).toBeGreaterThanOrEqual(0.05);
+    // 逐帧内联 transform 必须变化（逐帧只写 transform/opacity/z-index）
+    expect(
+      inlineStyles[inlineStyles.length - 1],
+      `拖动中卡片内联 transform 应变化：before=${inlineStyles[0]} after=${inlineStyles[inlineStyles.length - 1]}`,
+    ).not.toBe(inlineStyles[0]);
+    // 被拖动卡片必须有旋转倾角（矩阵 b 分量 !== 0）
+    const midMatrix = await chrome!.ws.evaluate<{ b: number }>(`(() => {
+        const card = document.querySelector('#wheelRotor .wl-card.is-focus') || document.querySelector('#wheelRotor .wl-card');
+        return { b: new DOMMatrix(getComputedStyle(card).transform).b };
+      })()`);
+    expect(Math.abs(midMatrix.b), `拖动中卡片矩阵旋转分量 b=${midMatrix.b}`).toBeGreaterThan(0);
+
+    // 松手 → 弹簧吸附整数卡位（<= 1200ms 收敛）
+    await chrome!.ws.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: center.x,
+      y: cy,
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+    });
+    const settle = await chrome!.ws.waitFor<number>(
+      `window.DafanWheelDebug.getPosition()`,
+      (p) => Math.abs(p - Math.round(p)) < 0.01,
+      1200,
+    );
+    expect(Math.abs(settle - Math.round(settle)), `松手后位置未吸附整数：${settle}`).toBeLessThan(
+      0.01,
+    );
+    const focusAfter = await chrome!.ws.evaluate<number>(
+      `document.querySelectorAll('#wheelRotor .wl-card.is-focus').length`,
+    );
+    expect(focusAfter, `吸附后焦点卡数量 ${focusAfter}`).toBe(1);
+    const spinText = await chrome!.ws.evaluate<string>(
+      `(document.getElementById('btnSpinBottom').textContent || '').trim()`,
+    );
+    expect(spinText, `吸附后底键文案`).toBe('开始推荐');
+
+    // 反向：轻点（位移 0 < 6px 阈值）焦点卡中心不得改变 position（容差 0.02）
+    const beforeTap = await chrome!.ws.evaluate<number>(`window.DafanWheelDebug.getPosition()`);
+    const focusCenter = await chrome!.ws.evaluate<{ x: number; y: number } | null>(`(() => {
+        const card = document.querySelector('#wheelRotor .wl-card.is-focus');
+        if (!card) return null;
+        const r = card.getBoundingClientRect();
+        return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+      })()`);
+    expect(focusCenter, '轻点目标焦点卡缺失').not.toBeNull();
+    const fc = focusCenter!;
+    await chrome!.ws.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: fc.x,
+      y: fc.y,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+    });
+    await chrome!.ws.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: fc.x,
+      y: fc.y,
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+    });
+    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 450))`);
+    const afterTap = await chrome!.ws.evaluate<number>(`window.DafanWheelDebug.getPosition()`);
+    expect(
+      Math.abs(afterTap - beforeTap),
+      `轻点焦点卡不得改变位置：before=${beforeTap} after=${afterTap}`,
+    ).toBeLessThanOrEqual(0.02);
+
+    await navigate(baseUrl);
+  }, 240000);
+
+  it('M6-AC3 真实推荐链路定格 + 3D 翻牌 + 彩屑层级 + reduce 降级', async () => {
+    if (!requireRuntime()) return;
+
+    await M6_WHEEL_SETUP();
+
+    // ---------- ① 点击 GO：真实 /recommendations/random 请求 → 定格 → 命中弹窗翻牌 ----------
+    const clicked = await chrome!.ws.evaluate<boolean>(
+      `(() => { const b = document.getElementById('wheelGoBtn'); if (!b) return false; b.click(); return true; })()`,
+    );
+    expect(clicked, '#wheelGoBtn 缺失或点击失败').toBe(true);
+    await chrome!.ws.waitFor<boolean>(
+      `(() => { const m = document.getElementById('modalWheelWinner'); return Boolean(m && !m.classList.contains('hidden')); })()`,
+      (visible) => visible === true,
+      5000,
+    );
+
+    interface M6Ac3Flip {
+      requests: Array<{ url: string; body: Record<string, unknown> }>;
+      transformStyle: string;
+      backfaceBack: string;
+      backfaceFront: string;
+      cardTransform: string;
+      matrixM11: number | null;
+      isRevealed: boolean;
+      confettiZ: string;
+      confettiPosition: string;
+      canvasW: number;
+      canvasH: number;
+      innerW: number;
+      innerH: number;
+      modalZ: string;
+      particles: number;
+      dialogLeft: number;
+      dialogRight: number;
+      viewportWidth: number;
+      buttons: Array<{
+        sel: string;
+        text: string;
+        whiteSpace: string;
+        scrollWidth: number;
+        clientWidth: number;
+      }>;
+      texts: Record<string, boolean>;
+    }
+    const flip = await chrome!.ws.evaluate<M6Ac3Flip>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        await wait(760);
+        const card = document.getElementById('winnerFlipCard');
+        const back = document.getElementById('winnerFlipBack');
+        const front = document.getElementById('winnerFlipFront');
+        const canvas = document.getElementById('confettiCanvas');
+        const modal = document.getElementById('modalWheelWinner');
+        const cs = getComputedStyle(card);
+        const matrix = new DOMMatrix(cs.transform);
+        const dialog = modal.querySelector('.modal-dialog');
+        const dialogRect = dialog ? dialog.getBoundingClientRect() : null;
+        const state = window.__m6FetchState || { recommends: [] };
+        const expected = ['查看详情', '排入计划', '换一个', '排除再抽'];
+        const bodyText = modal.textContent || '';
+        return {
+          requests: state.recommends,
+          transformStyle: cs.transformStyle,
+          backfaceBack: back ? getComputedStyle(back).backfaceVisibility : 'missing',
+          backfaceFront: front ? getComputedStyle(front).backfaceVisibility : 'missing',
+          cardTransform: cs.transform,
+          matrixM11: Number.isNaN(matrix.m11) ? null : matrix.m11,
+          isRevealed: card.classList.contains('is-revealed'),
+          confettiZ: canvas ? getComputedStyle(canvas).zIndex : 'missing',
+          confettiPosition: canvas ? getComputedStyle(canvas).position : 'missing',
+          canvasW: canvas ? canvas.width : 0,
+          canvasH: canvas ? canvas.height : 0,
+          innerW: window.innerWidth,
+          innerH: window.innerHeight,
+          modalZ: getComputedStyle(modal).zIndex,
+          particles: window.DafanWheelDebug.getParticles().length,
+          dialogLeft: dialogRect ? dialogRect.left : -999,
+          dialogRight: dialogRect ? dialogRect.right : -999,
+          viewportWidth: window.innerWidth,
+          buttons: Array.from(modal.querySelectorAll('button'))
+            .filter((b) => b.offsetParent !== null)
+            .map((b) => ({
+              sel: b.className || b.tagName,
+              text: (b.textContent || '').trim(),
+              whiteSpace: getComputedStyle(b).whiteSpace,
+              scrollWidth: b.scrollWidth,
+              clientWidth: b.clientWidth,
+            })),
+          texts: expected.reduce((acc, t) => ((acc[t] = bodyText.indexOf(t) >= 0), acc), {}),
+        };
+      })()`);
+    console.info(
+      `[chromium-safe-area] M6-AC3 flip ${JSON.stringify({
+        requests: flip.requests,
+        m11: flip.matrixM11,
+        isRevealed: flip.isRevealed,
+        canvas: [flip.canvasW, flip.canvasH],
+        modalZ: flip.modalZ,
+        confettiZ: flip.confettiZ,
+      })}`,
+    );
+
+    // 推荐请求确实走了真实 fetch 链路
+    const recRequests = flip.requests.filter((r) => r.url.indexOf('/recommendations/random') >= 0);
+    expect(
+      recRequests.length,
+      `recommend 请求记录 ${JSON.stringify(flip.requests)}`,
+    ).toBeGreaterThanOrEqual(1);
+    for (const req of recRequests) {
+      expect(
+        Array.isArray(req.body.dinerIds),
+        `recommend body.dinerIds 应为数组: ${JSON.stringify(req.body)}`,
+      ).toBe(true);
+    }
+
+    // 3D 翻牌契约：preserve-3d + 双面 backface hidden + 终态 rotateY 180°（m11 ≈ -1）
+    expect(flip.transformStyle, `#winnerFlipCard transformStyle`).toBe('preserve-3d');
+    expect(flip.backfaceBack, `#winnerFlipBack backfaceVisibility`).toBe('hidden');
+    expect(flip.backfaceFront, `#winnerFlipFront backfaceVisibility`).toBe('hidden');
+    expect(
+      flip.matrixM11,
+      `翻牌终态 m11=${flip.matrixM11}（transform=${flip.cardTransform}）应接近 -1`,
+    ).toBeLessThan(-0.85);
+    expect(flip.isRevealed, `is-revealed 类`).toBe(true);
+
+    // 彩屑：z-index 165 / fixed / 高于弹窗层级 / 画布全屏
+    expect(flip.confettiZ, `#confettiCanvas z-index`).toBe('165');
+    expect(flip.confettiPosition, `#confettiCanvas position`).toBe('fixed');
+    const modalZNumber = Number(flip.modalZ) || 150;
+    expect(modalZNumber, `弹窗 z-index ${flip.modalZ} 应低于 165`).toBeLessThan(165);
+    expect(
+      Math.abs(flip.canvasW - flip.innerW),
+      `canvas.width ${flip.canvasW} vs innerWidth ${flip.innerW}`,
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(flip.canvasH - flip.innerH),
+      `canvas.height ${flip.canvasH} vs innerHeight ${flip.innerH}`,
+    ).toBeLessThanOrEqual(1);
+
+    // 弹窗按钮零折行（复用 M4 断言）+ 四个动作文案齐全
+    assertM4ButtonsFit('M6 命中弹窗', {
+      dialogLeft: flip.dialogLeft,
+      dialogRight: flip.dialogRight,
+      viewportWidth: flip.viewportWidth,
+      buttons: flip.buttons,
+    });
+    expect(flip.texts['查看详情'], '文案 查看详情').toBe(true);
+    expect(flip.texts['排入计划'], '文案 排入计划').toBe(true);
+    expect(flip.texts['换一个'], '文案 换一个').toBe(true);
+    expect(flip.texts['排除再抽'], '文案 排除再抽').toBe(true);
+
+    // ---------- ② 关闭弹窗：翻牌复位 rotateY(0) ----------
+    await chrome!.ws.evaluate<void>(`window.BentoModal.close(true); null`);
+    await chrome!.ws.waitFor<boolean>(
+      `(() => { const m = document.getElementById('modalWheelWinner'); return Boolean(m && m.classList.contains('hidden')); })()`,
+      (hidden) => hidden === true,
+      3000,
+    );
+    const reset = await chrome!.ws.evaluate<{ m11: number; isRevealed: boolean }>(`(() => {
+        const card = document.getElementById('winnerFlipCard');
+        return {
+          m11: new DOMMatrix(getComputedStyle(card).transform).m11,
+          isRevealed: card.classList.contains('is-revealed'),
+        };
+      })()`);
+    expect(reset.m11, `复位后 m11=${reset.m11} 应接近 1`).toBeGreaterThan(0.85);
+    expect(reset.isRevealed, `复位后 is-revealed 应移除`).toBe(false);
+
+    // ---------- ③ reduce 降级：跳过飞驰 + 零彩屑 + 过渡关闭 ----------
+    await chrome!.ws.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+    });
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+    await chrome!.ws.evaluate<void>(M6_WHEEL_FETCH_STUB);
+    await chrome!.ws.evaluate<void>(
+      `window.DafanDinerAdapter && window.DafanDinerAdapter.loadActiveDiners ? window.DafanDinerAdapter.loadActiveDiners().catch(() => undefined) : null`,
+    );
+    await chrome!.ws.evaluate<void>(M5AC4_SEED_SCRIPT);
+    await chrome!.ws.evaluate<void>(`window.switchPage('wheel'); null`);
+    await chrome!.ws.evaluate<void>(M6_DISMISS_EXPIRED);
+    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 220))`);
+
+    const reducedNoConfetti = await chrome!.ws.evaluate<boolean>(
+      `window.launchConfetti() === 0 && window.DafanWheelDebug.getParticles().length === 0`,
+    );
+    expect(reducedNoConfetti, `reduce 下 launchConfetti 应返回 0 且无粒子残留`).toBe(true);
+
+    const reduceStart = Date.now();
+    await chrome!.ws.evaluate<void>(
+      `(() => { const b = document.getElementById('wheelGoBtn'); if (b) b.click(); })()`,
+    );
+    await chrome!.ws.waitFor<boolean>(
+      `(() => { const m = document.getElementById('modalWheelWinner'); return Boolean(m && !m.classList.contains('hidden')); })()`,
+      (visible) => visible === true,
+      5000,
+    );
+    const reduceOpenMs = Date.now() - reduceStart;
+    expect(
+      reduceOpenMs,
+      `reduce 下弹窗打开耗时 ${reduceOpenMs}ms 应 <= 300ms（跳过飞驰）`,
+    ).toBeLessThanOrEqual(300);
+
+    const reducedFlip = await chrome!.ws.evaluate<{
+      transitionDuration: string;
+      isRevealed: boolean;
+    }>(`(() => {
+        const card = document.getElementById('winnerFlipCard');
+        return {
+          transitionDuration: getComputedStyle(card).transitionDuration,
+          isRevealed: card.classList.contains('is-revealed'),
+        };
+      })()`);
+    // DESIGN 全局降级契约把 transition-duration 压到 0.01ms（计算值 '1e-05s'），
+    // 与 M5-AC5 的判定口径一致：逐项换算后必须 <= 0.001s，绝不能是可见的 600ms。
+    const flipDurations = reducedFlip.transitionDuration
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part) =>
+        part.endsWith('ms') ? Number.parseFloat(part) / 1000 : Number.parseFloat(part),
+      );
+    expect(flipDurations.length, 'reduce 下必须仍有 transition 声明').toBeGreaterThan(0);
+    for (const duration of flipDurations) {
+      expect(
+        duration,
+        `reduce 下 #winnerFlipCard transitionDuration=${reducedFlip.transitionDuration} 每一项都必须归零级`,
+      ).toBeLessThanOrEqual(0.001);
+    }
+    expect(reducedFlip.isRevealed, `reduce 下 is-revealed 已加上`).toBe(true);
+
+    // ---------- ④ 复位：清除媒体模拟，避免污染后续 ----------
+    await chrome!.ws.send('Emulation.setEmulatedMedia', { features: [] });
+    await navigate(baseUrl);
+  }, 240000);
+
+  // ==========================================================================
+  // T-M6-2（VAN-276）：M6 真实月历 + 统计页 Chromium 用例
+  // AC4 日历 morph 直开日记 + 翻月滑入 / AC5 360px 统计几何 / AC6 热量柱契约 + reduce 降级
+  // ==========================================================================
+
+  /**
+   * M6 日历/统计 fetch 夹具：headless Chrome（非 Android）下 src/local-api/bootstrap.ts
+   * 装的是 Capacitor SQLite 本地 API（数据库不可用），必须按 URL 段落拦截 /api/v1/* 返回
+   * 确定性数据（真实 fetch 链路驱动 adapter），其余路径透传真实 fetch。
+   * 种子：今天（680 kcal 自烹）+ 3 天前（2350 kcal 外卖，超 2000 基准）+ 5 天前（520 堂食），
+   * statistics 的 calorieTrend 按 ?start=&end= 逐日生成（adapter week=今天及前 6 天 / month=自然月）。
+   * 注意：3/5 天前的记录按自然日回退，若运行日在月初 1-5 号会跨月（报告已注明该运行日约束）。
+   */
+  const M6_STATS_FETCH_STUB = `(() => {
+        const realFetch = window.fetch.bind(window);
+        const state = { requests: [] };
+        window.__m6StatsFetchState = state;
+        const json = (data) =>
+          new Response(JSON.stringify({ success: true, data, error: null }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        const paged = (items) => ({ items: items, total: items.length, page: 1, pageSize: 100, totalPages: 1 });
+        const pad = (n) => String(n).padStart(2, '0');
+        const dateKey = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+        const now = new Date();
+        const today = dateKey(now);
+        const dayShift = (offset) => {
+          const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+          d.setDate(d.getDate() + offset);
+          return dateKey(d);
+        };
+        const d3 = dayShift(-3);
+        const d5 = dayShift(-5);
+        const records = [
+          { id: 'm6-rec-today', recordDate: today, mealType: 'LUNCH', sourceType: 'HOMEMADE', title: 'M6 今日便当', calories: 680, cost: 18, satiety: 7, status: 'CONFIRMED', version: 1 },
+          { id: 'm6-rec-3ago', recordDate: d3, mealType: 'DINNER', sourceType: 'TAKEOUT', title: 'M6 外卖夜宵', calories: 2350, cost: 96, satiety: 10, status: 'CONFIRMED', version: 1 },
+          { id: 'm6-rec-5ago', recordDate: d5, mealType: 'BREAKFAST', sourceType: 'DINE_IN', title: 'M6 堂食早餐', calories: 520, cost: 88, satiety: 3, status: 'CONFIRMED', version: 1 },
+        ];
+        window.__m6StatsFixture = { today: today, d3: d3, d5: d5, records: records };
+        const queryOf = (apiPath) => {
+          const qIndex = apiPath.indexOf('?');
+          return new URLSearchParams(qIndex >= 0 ? apiPath.slice(qIndex + 1) : '');
+        };
+        const calorieTrendFor = (start, end) => {
+          const first = new Date(start + 'T00:00:00');
+          const last = new Date(end + 'T00:00:00');
+          const days = Math.round((last - first) / 86400000) + 1;
+          const byDate = {};
+          records.forEach((r) => { byDate[r.recordDate] = (byDate[r.recordDate] || 0) + r.calories; });
+          const trend = [];
+          for (let i = 0; i < days; i++) {
+            const d = new Date(first.getFullYear(), first.getMonth(), first.getDate());
+            d.setDate(d.getDate() + i);
+            const key = dateKey(d);
+            const value = byDate[key];
+            trend.push({ date: key, calories: value == null ? null : value, recordedCaloriesCount: value == null ? 0 : 1 });
+          }
+          return trend;
+        };
+        window.fetch = async (input, init) => {
+          const url = String(typeof input === 'string' ? input : (input && input.url) || '');
+          const method = String((init && init.method) || 'GET').toUpperCase();
+          const marker = url.indexOf('/api/v1/');
+          if (marker < 0) return realFetch(input, init);
+          const apiPath = url.slice(marker + '/api/v1'.length);
+          state.requests.push({ url: url, method: method });
+          if (apiPath.indexOf('/records') === 0 && method === 'GET') {
+            const params = queryOf(apiPath);
+            const from = params.get('from') || '';
+            const to = params.get('to') || '';
+            if (from && to) {
+              return json(paged(records.filter((r) => r.recordDate >= from && r.recordDate <= to)));
+            }
+            return json(paged([]));
+          }
+          if (apiPath.indexOf('/statistics') === 0 && method === 'GET') {
+            const params = queryOf(apiPath);
+            const start = params.get('start') || dayShift(-6);
+            const end = params.get('end') || today;
+            return json({
+              period: { start: start, end: end },
+              totalRecords: records.length,
+              totalMeals: records.length,
+              recordedDays: 3,
+              sourceBreakdown: { HOMEMADE: 6, TAKEOUT: 3, DINE_IN: 1, CUSTOM: 0 },
+              mealTypeDistribution: {},
+              newTryCount: 0,
+              favoriteCount: 0,
+              averageRating: null,
+              topRecipes: [],
+              topStores: [],
+              trend: [],
+              ingredientConsumption: [],
+              shoppingCompletionRate: null,
+              calorieTrend: calorieTrendFor(start, end),
+              costSummary: {
+                totalCost: 268,
+                pricedRecordCount: 4,
+                recordCount: 10,
+                takeoutCost: 96,
+                takeoutRecordCount: 3,
+                takeoutPricedCount: 3,
+                takeoutPricedRecordCount: 3,
+                dineInCost: 88,
+                dineInRecordCount: 1,
+                dineInPricedCount: 1,
+                dineInPricedRecordCount: 1,
+                homemadeCost: 84,
+                homemadeRecordCount: 6,
+                homemadePricedRecordCount: 3,
+                customRecordCount: 0,
+              },
+              satietySummary: {
+                distribution: [
+                  { satiety: 3, category: 'LOW', count: 1 },
+                  { satiety: 5, category: 'LOW', count: 1 },
+                  { satiety: 7, category: 'COMFORTABLE', count: 2 },
+                  { satiety: 8, category: 'COMFORTABLE', count: 4 },
+                  { satiety: 10, category: 'OVER', count: 2 },
+                ],
+                recordedCount: 10,
+                lowCount: 2,
+                comfortableCount: 6,
+                overCount: 2,
+                lowPercent: 20,
+                comfortablePercent: 60,
+                overPercent: 20,
+              },
+            });
+          }
+          if (apiPath.indexOf('/settings/pin/session') === 0) return json({ valid: true });
+          if (apiPath.indexOf('/settings') === 0) {
+            return json({
+              id: 1,
+              appName: '搭饭小馆',
+              subtitle: '让每一餐都更美好',
+              defaultPort: 8787,
+              autoBackupEnabled: false,
+              autoDeductInventory: true,
+              defaultRepeatDays: 1,
+              version: 1,
+              pinEnabled: false,
+              userNickname: null,
+              userAvatarPath: null,
+              onboardingCompleted: true,
+            });
+          }
+          if (apiPath.indexOf('/dashboard') === 0) return json({});
+          if (
+            apiPath.indexOf('/stores') === 0 ||
+            apiPath.indexOf('/recipes') === 0 ||
+            apiPath.indexOf('/shopping') === 0 ||
+            apiPath.indexOf('/pantry') === 0 ||
+            apiPath.indexOf('/plans') === 0 ||
+            apiPath.indexOf('/tools') === 0 ||
+            apiPath.indexOf('/diners') === 0
+          ) {
+            return json(paged([]));
+          }
+          return realFetch(input, init);
+        };
+        return state;
+      })()`;
+
+  /** M6 日历/统计公共前置：360×800 → 导航 → fetch 夹具 → 等 boot 期请求链收敛 → 收掉提醒弹窗。 */
+  const M6_STATS_SETUP = async (): Promise<void> => {
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+    await chrome!.ws.evaluate<void>(M6_STATS_FETCH_STUB);
+    // 等待 boot 期（装桩前已发出的）列表 reload 链收敛，避免竞态写脏 service 缓存
+    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 260))`);
+    await chrome!.ws.evaluate<void>(M6_DISMISS_EXPIRED);
+  };
+
+  interface M6Ac4Probe {
+    titleText: string;
+    titleWeight: string;
+    legendCount: number;
+    legendTexts: string[];
+    legendSwatches: number;
+    nav: Array<{ label: string; w: number; h: number; hasSvg: boolean }>;
+    labelText: string;
+    weekdayCount: number;
+    spacerCount: number;
+    spacerHidden: boolean;
+    cellCount: number;
+    todayCount: number;
+    recordedCount: number;
+    expectedRecorded: number;
+    sealOnRecorded: number;
+    sealW: number;
+    minHeight: number;
+    maxOverflowX: number;
+    maxOverflowY: number;
+    gridHasBadgeText: boolean;
+    badChildren: number;
+    numSampleClass: string;
+    numSampleFontSize: string;
+    font900: number;
+    skeletonEmoji: string;
+    fixedDescendantCount: number;
+    pageOverflowX: number;
+    docScrollWidth: number;
+  }
+
+  const M6_AC4_PROBE = (theme: 'light' | 'dark'): string => `(() => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        return (async () => {
+          window.setAppTheme('${theme}');
+          await wait(260);
+          const rectOf = (el) => el.getBoundingClientRect();
+          const page = document.getElementById('page-calendar');
+          const title = page.querySelector('.m6-cal-title');
+          const legendItems = Array.from(page.querySelectorAll('.m6-cal-legend-item'));
+          const swatches = page.querySelectorAll('.m6-cal-legend-swatch-today, .m6-cal-legend-swatch-recorded');
+          const navBtns = Array.from(page.querySelectorAll('.m6-cal-nav .lip-icon-btn'));
+          const label = document.getElementById('calendarCurrentMonthLabel');
+          const weekdays = page.querySelectorAll('.m6-cal-weekdays > span');
+          const grid = document.getElementById('calendarDaysGrid');
+          const spacers = grid.querySelectorAll('.m6-cal-spacer');
+          const cells = Array.from(grid.querySelectorAll('.m6-cal-day'));
+          const todayCells = cells.filter((c) => c.dataset.calToday === 'true');
+          const recordedCells = cells.filter((c) => c.dataset.calRecorded === 'true');
+          const fixture = window.__m6StatsFixture || { records: [], today: '' };
+          const monthPrefix = (label.textContent || '').match(/^(\\d{4})年 (\\d{1,2})月$/);
+          const monthPrefixKey = monthPrefix ? monthPrefix[1] + '-' + String(Number(monthPrefix[2])).padStart(2, '0') + '-' : '';
+          const expectedRecorded = fixture.records.filter((r) => monthPrefixKey && r.recordDate.indexOf(monthPrefixKey) === 0).length;
+          let minHeight = 999;
+          let maxOverflowX = 0;
+          let maxOverflowY = 0;
+          let sealOnRecorded = 0;
+          let sealW = 0;
+          let badChildren = 0;
+          let numSampleFontSize = '';
+          cells.forEach((c) => {
+            const rect = rectOf(c);
+            minHeight = Math.min(minHeight, rect.height);
+            maxOverflowX = Math.max(maxOverflowX, c.scrollWidth - c.clientWidth);
+            maxOverflowY = Math.max(maxOverflowY, c.scrollHeight - c.clientHeight);
+            const seal = c.querySelector('.m6-cal-seal');
+            if (c.dataset.calRecorded === 'true') {
+              if (seal) {
+                sealOnRecorded += 1;
+                sealW = Math.max(sealW, rectOf(seal).width);
+              }
+            }
+            const bad = Array.from(c.children).some(
+              (ch) => !(ch.tagName === 'SPAN' && /^m6-cal-(day-num|seal)/.test(ch.className || '')),
+            );
+            if (bad) badChildren += 1;
+          });
+          if (!cells.length) minHeight = 0;
+          const firstNum = grid.querySelector('.m6-cal-day-num');
+          if (firstNum && !numSampleFontSize) {
+            numSampleFontSize = getComputedStyle(firstNum).fontSize;
+          }
+          const pageRect = rectOf(page);
+          const clone = page.cloneNode(true);
+          const shell = document.getElementById('appStageShell');
+          return {
+            titleText: title ? (title.textContent || '').trim() : 'missing',
+            titleWeight: title ? getComputedStyle(title).fontWeight : 'missing',
+            legendCount: legendItems.length,
+            legendTexts: legendItems.map((item) => (item.textContent || '').trim()),
+            legendSwatches: swatches.length,
+            nav: navBtns.map((btn) => {
+              const rect = rectOf(btn);
+              return {
+                label: btn.getAttribute('aria-label') || '',
+                w: rect.width,
+                h: rect.height,
+                hasSvg: Boolean(btn.querySelector('svg')),
+              };
+            }),
+            labelText: label ? (label.textContent || '') : 'missing',
+            weekdayCount: weekdays.length,
+            spacerCount: spacers.length,
+            spacerHidden: spacers.length ? Array.from(spacers).every((s) => s.getAttribute('aria-hidden') === 'true') : true,
+            cellCount: cells.length,
+            todayCount: todayCells.length,
+            recordedCount: recordedCells.length,
+            expectedRecorded: expectedRecorded,
+            sealOnRecorded: sealOnRecorded,
+            sealW: sealW,
+            minHeight: minHeight,
+            maxOverflowX: maxOverflowX,
+            maxOverflowY: maxOverflowY,
+            gridHasBadgeText: (grid.textContent || '').indexOf('已打卡') >= 0,
+            badChildren: badChildren,
+            numSampleClass: firstNum ? firstNum.className || '' : 'missing',
+            numSampleFontSize: numSampleFontSize || 'missing',
+            font900: Array.from(page.querySelectorAll('*')).filter(
+              (el) => getComputedStyle(el).fontWeight === '900',
+            ).length,
+            skeletonEmoji: ((clone.textContent || '').match(/\\p{Extended_Pictographic}/gu) || []).join(''),
+            fixedDescendantCount: Array.from(shell.querySelectorAll('*')).filter((el) => {
+              try {
+                return getComputedStyle(el).position === 'fixed';
+              } catch (e) {
+                return false;
+              }
+            }).length,
+            pageOverflowX: Math.max(0, Math.ceil(-pageRect.left), Math.ceil(pageRect.right - window.innerWidth)),
+            docScrollWidth: document.documentElement.scrollWidth,
+          };
+        })();
+      })()`;
+
+  it('M6-AC4 真实月历：morph 直开日记 + 下月滑入 + 360px 明暗双态零溢出零900零Emoji', async () => {
+    if (!requireRuntime()) return;
+
+    await M6_STATS_SETUP();
+    await chrome!.ws.evaluate<void>(`window.switchPage('calendar'); null`);
+    await chrome!.ws.waitFor<number>(
+      `document.querySelectorAll('#calendarDaysGrid > .m6-cal-day').length`,
+      (count) => count >= 20,
+      8000,
+    );
+
+    // ---------- ① 明暗双态静态巡检（页头结构 / 44px 格高 / 零文字徽标 / 壳内零 fixed） ----------
+    for (const theme of ['light', 'dark'] as const) {
+      const snap = await chrome!.ws.evaluate<M6Ac4Probe>(M6_AC4_PROBE(theme));
+      console.info(
+        `[chromium-safe-area] M6-AC4 ${theme} ${JSON.stringify({
+          cells: snap.cellCount,
+          today: snap.todayCount,
+          recorded: snap.recordedCount,
+          minHeight: snap.minHeight,
+          font900: snap.font900,
+          fixed: snap.fixedDescendantCount,
+          emoji: snap.skeletonEmoji,
+        })}`,
+      );
+      const label = `M6-AC4/${theme}`;
+      // 页头：标题 700、双图例 + 微型色块、两颗 38×38 SVG 导航键、月标签格式
+      expect(snap.titleText, `${label} 标题文案`).toBe('饮食日历');
+      expect(snap.titleWeight, `${label} 标题字重 ${snap.titleWeight}`).toBe('700');
+      expect(snap.legendCount, `${label} 图例项数`).toBe(2);
+      expect(snap.legendTexts, `${label} 图例文案`).toEqual(['今日', '已打卡']);
+      expect(snap.legendSwatches, `${label} 图例微型色块`).toBe(2);
+      expect(snap.nav, `${label} 导航键数量`).toHaveLength(2);
+      expect(snap.nav[0]!.label, `${label} 上月键 aria-label`).toBe('上个月');
+      expect(snap.nav[1]!.label, `${label} 下月键 aria-label`).toBe('下个月');
+      for (const btn of snap.nav) {
+        expect(btn.w, `${label} 导航键「${btn.label}」宽 ${btn.w}`).toBeGreaterThanOrEqual(37.5);
+        expect(btn.h, `${label} 导航键「${btn.label}」高 ${btn.h}`).toBeGreaterThanOrEqual(37.5);
+        expect(btn.hasSvg, `${label} 导航键「${btn.label}」chevron SVG`).toBe(true);
+      }
+      expect(snap.labelText, `${label} 月标签格式 ${snap.labelText}`).toMatch(
+        /^\d{4}年 \d{1,2}月$/,
+      );
+      expect(snap.weekdayCount, `${label} 星期表头`).toBe(7);
+      // 网格：spacer aria-hidden、真实日期格、今日/已打卡/印章、44px、零文字徽标、格内只有数字+印章
+      if (snap.spacerCount > 0) {
+        expect(snap.spacerHidden, `${label} spacer aria-hidden`).toBe(true);
+      }
+      expect(snap.cellCount, `${label} 真实日期格数`).toBeGreaterThanOrEqual(28);
+      expect(snap.todayCount, `${label} 今日格数`).toBe(1);
+      expect(
+        snap.recordedCount,
+        `${label} 已打卡格数 ${snap.recordedCount} 应等于夹具本月记录 ${snap.expectedRecorded}`,
+      ).toBe(snap.expectedRecorded);
+      expect(snap.expectedRecorded, `${label} 夹具本月至少 1 条已打卡`).toBeGreaterThanOrEqual(1);
+      expect(snap.sealOnRecorded, `${label} 已打卡格 5px 圆点印章`).toBe(snap.recordedCount);
+      expect(snap.sealW, `${label} 印章直径 ${snap.sealW}`).toBeGreaterThanOrEqual(4);
+      expect(snap.sealW, `${label} 印章直径 ${snap.sealW}`).toBeLessThanOrEqual(6);
+      expect(snap.minHeight, `${label} 日期格最小高度 ${snap.minHeight}`).toBeGreaterThanOrEqual(
+        44,
+      );
+      expect(snap.maxOverflowX, `${label} 日期格横向溢出 ${snap.maxOverflowX}`).toBeLessThanOrEqual(
+        1,
+      );
+      expect(snap.maxOverflowY, `${label} 日期格纵向溢出 ${snap.maxOverflowY}`).toBeLessThanOrEqual(
+        1,
+      );
+      expect(snap.gridHasBadgeText, `${label} 网格内出现「已打卡」文字徽标`).toBe(false);
+      expect(snap.badChildren, `${label} 日期格内非法子节点`).toBe(0);
+      expect(snap.numSampleClass, `${label} 日期数字类名`).toContain('m6-cal-day-num');
+      expect(snap.numSampleFontSize, `${label} 日期数字 15px`).toBe('15px');
+      // 页面级：零 900 字重 / 零骨架 Emoji / 零横向溢出 / #appStageShell 壳内零 fixed 后代
+      expect(snap.font900, `${label} font-weight 900 元素数`).toBe(0);
+      expect(snap.skeletonEmoji, `${label} 骨架 Emoji「${snap.skeletonEmoji}」`).toBe('');
+      expect(snap.pageOverflowX, `${label} #page-calendar 越界`).toBe(0);
+      expect(snap.docScrollWidth, `${label} document 横向滚动宽`).toBeLessThanOrEqual(361);
+      expect(snap.fixedDescendantCount, `${label} #appStageShell 内 position: fixed 后代数`).toBe(
+        0,
+      );
+    }
+
+    // ---------- ② morph 源直开日记：点击已打卡格 → morphOrigin 指向该格 ----------
+    interface M6Ac4Morph {
+      missingRecordedCell: boolean;
+      morphingAtOpen: boolean;
+      transformAtOpen: string;
+      topName: string | null;
+      modalVisible: boolean;
+      originElementHit: boolean;
+      originRect: { left: number; top: number; width: number; height: number } | null;
+      cellRect: { left: number; top: number; width: number; height: number };
+      hiddenAfterClose: boolean;
+    }
+    const morph = await chrome!.ws.evaluate<M6Ac4Morph>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const grid = document.getElementById('calendarDaysGrid');
+        const cell = grid.querySelector('.m6-cal-day[data-cal-recorded="true"]');
+        if (!cell) return { missingRecordedCell: true };
+        const modal = document.getElementById('modalDailyDiary');
+        const dialog = modal.querySelector('.modal-dialog');
+        const cellRect = cell.getBoundingClientRect();
+        // el.click() 会先触发 document 捕获阶段 trackMorphInteraction（500ms 窗口），
+        // adapter open 包装在同步段捕获 morph 源并写入 pending 槽位 → originalOpen 消费。
+        cell.click();
+        const morphingAtOpen = dialog.classList.contains('is-morphing');
+        const transformAtOpen = dialog.style.transform || '';
+        await wait(90);
+        const top = window.BentoModal.getTop();
+        const origin = top ? top.morphOrigin : null;
+        const originElementHit = Boolean(origin && origin.element === cell);
+        const originRect = origin && origin.rect ? origin.rect : null;
+        const modalVisible = !modal.classList.contains('hidden');
+        const topName = top ? top.name : null;
+        window.BentoModal.close(true);
+        await wait(320);
+        return {
+          missingRecordedCell: false,
+          morphingAtOpen: morphingAtOpen,
+          transformAtOpen: transformAtOpen,
+          topName: topName,
+          modalVisible: modalVisible,
+          originElementHit: originElementHit,
+          originRect: originRect,
+          cellRect: { left: cellRect.left, top: cellRect.top, width: cellRect.width, height: cellRect.height },
+          hiddenAfterClose: modal.classList.contains('hidden'),
+        };
+      })()`);
+    console.info(
+      `[chromium-safe-area] M6-AC4 morph ${JSON.stringify({
+        morphing: morph.morphingAtOpen,
+        originHit: morph.originElementHit,
+        topName: morph.topName,
+      })}`,
+    );
+    expect(morph.missingRecordedCell, 'M6-AC4 已打卡格缺失').toBe(false);
+    expect(
+      morph.morphingAtOpen || morph.transformAtOpen !== '',
+      `打开瞬间 .modal-dialog 必须带 is-morphing 或内联 transform（morphing=${morph.morphingAtOpen} transform=${morph.transformAtOpen}）`,
+    ).toBe(true);
+    expect(morph.topName, 'BentoModal 栈顶').toBe('dailyDiary');
+    expect(morph.modalVisible, '#modalDailyDiary 可见').toBe(true);
+    expect(morph.originElementHit, 'morphOrigin.element 必须指向被点击的日期格').toBe(true);
+    expect(morph.originRect, 'morphOrigin.rect 缺失').not.toBeNull();
+    const originRect = morph.originRect!;
+    expect(
+      Math.abs(originRect.left - morph.cellRect.left),
+      `morph rect.left ${originRect.left} vs cell ${morph.cellRect.left}`,
+    ).toBeLessThanOrEqual(1.5);
+    expect(
+      Math.abs(originRect.top - morph.cellRect.top),
+      `morph rect.top ${originRect.top} vs cell ${morph.cellRect.top}`,
+    ).toBeLessThanOrEqual(1.5);
+    expect(
+      Math.abs(originRect.width - morph.cellRect.width),
+      `morph rect.width ${originRect.width} vs cell ${morph.cellRect.width}`,
+    ).toBeLessThanOrEqual(1.5);
+    expect(
+      Math.abs(originRect.height - morph.cellRect.height),
+      `morph rect.height ${originRect.height} vs cell ${morph.cellRect.height}`,
+    ).toBeLessThanOrEqual(1.5);
+    expect(morph.hiddenAfterClose, '关闭后 #modalDailyDiary 已 hidden').toBe(true);
+
+    // ---------- ③ 翻月：下月按钮 → 右滑入动画 + 月标签推进 + 日期集合推进 ----------
+    interface M6Ac4Month {
+      beforeLabel: string;
+      midLabel: string;
+      afterLabel: string;
+      sawEnterNext: boolean;
+      expectedPrefix: string;
+      afterDates: string[];
+      recordedAfter: number;
+    }
+    const month = await chrome!.ws.evaluate<M6Ac4Month>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const grid = document.getElementById('calendarDaysGrid');
+        const label = document.getElementById('calendarCurrentMonthLabel');
+        const pad = (n) => String(n).padStart(2, '0');
+        const parseLabel = (text) => {
+          const m = /^(\\d{4})年 (\\d{1,2})月$/.exec(text || '');
+          return m ? { y: Number(m[1]), mo: Number(m[2]) } : null;
+        };
+        const beforeLabel = label.textContent || '';
+        const before = parseLabel(beforeLabel);
+        if (!before) return { beforeLabel: beforeLabel, midLabel: '', afterLabel: '', sawEnterNext: false, expectedPrefix: '', afterDates: [], recordedAfter: -1 };
+        const next = before.mo === 12 ? { y: before.y + 1, mo: 1 } : { y: before.y, mo: before.mo + 1 };
+        const expectedPrefix = next.y + '-' + pad(next.mo) + '-';
+        const classes = new Set();
+        const obs = new MutationObserver(() => {
+          if (grid.classList.contains('m6-cal-enter-next')) classes.add('m6-cal-enter-next');
+          if (grid.classList.contains('m6-cal-enter-prev')) classes.add('m6-cal-enter-prev');
+        });
+        obs.observe(grid, { attributes: true, attributeFilter: ['class'] });
+        const btn = document.querySelector('.m6-cal-nav button[aria-label="下个月"]');
+        btn.click();
+        // 400ms 滑入动画未结束前采样；MutationObserver 历史保证类被清除后仍可断言
+        await wait(160);
+        const sawEnterNext = classes.has('m6-cal-enter-next');
+        const midLabel = label.textContent || '';
+        obs.disconnect();
+        await wait(560);
+        const afterDates = Array.from(grid.querySelectorAll('.m6-cal-day')).map((c) => c.dataset.date || '');
+        const recordedAfter = grid.querySelectorAll('.m6-cal-day[data-cal-recorded="true"]').length;
+        return {
+          beforeLabel: beforeLabel,
+          midLabel: midLabel,
+          afterLabel: label.textContent || '',
+          sawEnterNext: sawEnterNext,
+          expectedPrefix: expectedPrefix,
+          afterDates: afterDates,
+          recordedAfter: recordedAfter,
+        };
+      })()`);
+    console.info(
+      `[chromium-safe-area] M6-AC4 month ${JSON.stringify({
+        before: month.beforeLabel,
+        mid: month.midLabel,
+        after: month.afterLabel,
+        enterNext: month.sawEnterNext,
+        cells: month.afterDates.length,
+        recorded: month.recordedAfter,
+      })}`,
+    );
+    expect(month.beforeLabel, '翻月前月标签格式').toMatch(/^\d{4}年 \d{1,2}月$/);
+    expect(
+      month.sawEnterNext,
+      '点击下月后必须观察到 #calendarDaysGrid.m6-cal-enter-next 滑入类',
+    ).toBe(true);
+    expect(month.afterLabel, '翻月后月标签格式').toMatch(/^\d{4}年 \d{1,2}月$/);
+    expect(month.afterLabel, '翻月后月标签必须推进').not.toBe(month.beforeLabel);
+    expect(month.afterDates.length, '下月日期格数量').toBeGreaterThanOrEqual(28);
+    for (const date of month.afterDates) {
+      expect(
+        date.indexOf(month.expectedPrefix),
+        `下月日期 ${date} 应以 ${month.expectedPrefix} 开头`,
+      ).toBe(0);
+    }
+    expect(month.recordedAfter, '下月（夹具无记录）不得出现已打卡格').toBe(0);
+
+    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
+    await navigate(baseUrl);
+  }, 240000);
+
+  interface M6Ac5Probe {
+    titleRowRect: { top: number; bottom: number; left: number; right: number };
+    hintRect: { top: number; bottom: number; left: number; right: number };
+    hintOverlap: boolean;
+    hintOverflow: number;
+    channelLegendExists: boolean;
+    channelItems: number;
+    channelMinH: number;
+    channelBadWs: number;
+    channelMaxOverflow: number;
+    channelContainerRight: number;
+    channelContainerOverflow: number;
+    satietyLegendExists: boolean;
+    satietyItems: number;
+    satietyMinH: number;
+    satietyBadWs: number;
+    satietyMaxOverflow: number;
+    satietyContainerRight: number;
+    satietyHeadOverlap: boolean;
+    scoreOverflow: number;
+    chipMonth: { h: number; ws: string; overflow: number };
+    chipWeek: { h: number; ws: string; overflow: number };
+    chipTopSpread: number;
+    kpiMaxOverflow: number;
+    kpiColWidthSpread: number;
+    kpiMinPadding: number;
+    kpiSubEllipsis: boolean;
+    font900: number;
+    skeletonEmoji: string;
+    pageOverflowX: number;
+    docScrollWidth: number;
+  }
+
+  const M6_AC5_PROBE = (theme: 'light' | 'dark'): string => `(() => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        return (async () => {
+          window.setAppTheme('${theme}');
+          await wait(260);
+          const rectOf = (el) => el.getBoundingClientRect();
+          const pack = (el) => {
+            const rect = rectOf(el);
+            return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, width: rect.width, height: rect.height };
+          };
+          const overlaps = (a, b) =>
+            a.width > 0 && b.width > 0 &&
+            a.right > b.left + 0.5 && a.left < b.right - 0.5 &&
+            a.bottom > b.top + 0.5 && a.top < b.bottom - 0.5;
+          const page = document.getElementById('page-statistics');
+          const titleRow = page.querySelector('.m6-chart-title-row');
+          const hint = document.getElementById('calorieReferenceHint');
+          const titleRowRect = titleRow ? pack(titleRow) : { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
+          const hintRectRaw = hint ? pack(hint) : { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
+          const legendMetric = (listId) => {
+            const list = document.getElementById(listId);
+            if (!list) return null;
+            const items = Array.from(list.querySelectorAll('.m6-legend-item'));
+            let minH = 999;
+            let badWs = 0;
+            let maxOverflow = 0;
+            items.forEach((item) => {
+              minH = Math.min(minH, rectOf(item).height);
+              if (getComputedStyle(item).whiteSpace !== 'nowrap') badWs += 1;
+              maxOverflow = Math.max(maxOverflow, item.scrollWidth - item.clientWidth);
+            });
+            if (!items.length) minH = 0;
+            const rect = rectOf(list);
+            return {
+              exists: true,
+              items: items.length,
+              minH: minH,
+              badWs: badWs,
+              maxOverflow: maxOverflow,
+              containerRight: rect.right,
+              containerOverflow: list.scrollWidth - list.clientWidth,
+            };
+          };
+          const channel = legendMetric('channelLegendList') || { exists: false, items: 0, minH: 0, badWs: 0, maxOverflow: 999, containerRight: 9999, containerOverflow: 999 };
+          const satiety = legendMetric('satietyLegendList') || { exists: false, items: 0, minH: 0, badWs: 0, maxOverflow: 999, containerRight: 9999, containerOverflow: 999 };
+          const satietyTitle = page.querySelector('.m6-satiety-title');
+          const score = document.getElementById('statSatietyScore');
+          const satietyTitleRect = satietyTitle ? pack(satietyTitle) : { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
+          const scoreRect = score ? pack(score) : { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
+          const chipMetric = (id) => {
+            const chip = document.getElementById(id);
+            if (!chip) return { h: 0, ws: 'missing', overflow: 999 };
+            const rect = rectOf(chip);
+            return { h: rect.height, ws: getComputedStyle(chip).whiteSpace, overflow: chip.scrollWidth - chip.clientWidth };
+          };
+          const chipMonthRaw = chipMetric('btnStatsRangeMonth');
+          const chipWeekRaw = chipMetric('btnStatsRangeWeek');
+          const monthChip = document.getElementById('btnStatsRangeMonth');
+          const weekChip = document.getElementById('btnStatsRangeWeek');
+          const chipTopSpread = monthChip && weekChip ? Math.abs(rectOf(monthChip).top - rectOf(weekChip).top) : 999;
+          const kpiIds = ['statTotalExpense', 'statTakeoutExpense', 'statDineInExpense', 'statSavedExpense'];
+          let kpiMaxOverflow = 0;
+          kpiIds.forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) kpiMaxOverflow = Math.max(kpiMaxOverflow, el.scrollWidth - el.clientWidth);
+          });
+          const kpiCards = Array.from(document.querySelectorAll('.m6-kpi-grid > .m6-kpi-card'));
+          let kpiMinPadding = 999;
+          kpiCards.forEach((card) => {
+            kpiMinPadding = Math.min(kpiMinPadding, parseFloat(getComputedStyle(card).paddingLeft) || 0);
+          });
+          if (!kpiCards.length) kpiMinPadding = 0;
+          const firstRow = kpiCards.slice(0, 2);
+          const kpiColWidthSpread = firstRow.length === 2 ? Math.abs(rectOf(firstRow[0]).width - rectOf(firstRow[1]).width) : 999;
+          const sub = document.getElementById('statExpenseSub');
+          const pageRect = rectOf(page);
+          const clone = page.cloneNode(true);
+          return {
+            titleRowRect: { top: titleRowRect.top, bottom: titleRowRect.bottom, left: titleRowRect.left, right: titleRowRect.right },
+            hintRect: { top: hintRectRaw.top, bottom: hintRectRaw.bottom, left: hintRectRaw.left, right: hintRectRaw.right },
+            hintOverlap: overlaps(titleRowRect, hintRectRaw),
+            hintOverflow: hint ? hint.scrollWidth - hint.clientWidth : 999,
+            channelLegendExists: channel.exists,
+            channelItems: channel.items,
+            channelMinH: channel.minH,
+            channelBadWs: channel.badWs,
+            channelMaxOverflow: channel.maxOverflow,
+            channelContainerRight: channel.containerRight,
+            channelContainerOverflow: channel.containerOverflow,
+            satietyLegendExists: satiety.exists,
+            satietyItems: satiety.items,
+            satietyMinH: satiety.minH,
+            satietyBadWs: satiety.badWs,
+            satietyMaxOverflow: satiety.maxOverflow,
+            satietyContainerRight: satiety.containerRight,
+            satietyHeadOverlap: overlaps(satietyTitleRect, scoreRect),
+            scoreOverflow: score ? score.scrollWidth - score.clientWidth : 999,
+            chipMonth: chipMonthRaw,
+            chipWeek: chipWeekRaw,
+            chipTopSpread: chipTopSpread,
+            kpiMaxOverflow: kpiMaxOverflow,
+            kpiColWidthSpread: kpiColWidthSpread,
+            kpiMinPadding: kpiMinPadding,
+            kpiSubEllipsis: sub ? getComputedStyle(sub).textOverflow === 'ellipsis' : false,
+            font900: Array.from(page.querySelectorAll('*')).filter(
+              (el) => getComputedStyle(el).fontWeight === '900',
+            ).length,
+            skeletonEmoji: ((clone.textContent || '').match(/\\p{Extended_Pictographic}/gu) || []).join(''),
+            pageOverflowX: Math.max(0, Math.ceil(-pageRect.left), Math.ceil(pageRect.right - window.innerWidth)),
+            docScrollWidth: document.documentElement.scrollWidth,
+          };
+        })();
+      })()`;
+
+  it('M6-AC5 统计 360px 明暗双态几何：副标独立行 / 图例零折字 / 周期 chip 对齐 / KPI 等宽', async () => {
+    if (!requireRuntime()) return;
+
+    await M6_STATS_SETUP();
+    await chrome!.ws.evaluate<void>(`window.switchPage('statistics'); null`);
+    await chrome!.ws.waitFor<boolean>(
+      `document.querySelectorAll('#channelLegendList .m6-legend-item').length >= 3 && Boolean(document.querySelector('#chartCalorieTrendWrap svg'))`,
+      (ready) => ready === true,
+      8000,
+    );
+
+    for (const theme of ['light', 'dark'] as const) {
+      const snap = await chrome!.ws.evaluate<M6Ac5Probe>(M6_AC5_PROBE(theme));
+      console.info(
+        `[chromium-safe-area] M6-AC5 ${theme} ${JSON.stringify({
+          hintOverlap: snap.hintOverlap,
+          channel: [snap.channelItems, snap.channelMinH],
+          satiety: [snap.satietyItems, snap.satietyMinH],
+          chips: [snap.chipMonth.h, snap.chipWeek.h, snap.chipTopSpread],
+          kpi: [snap.kpiMaxOverflow, snap.kpiColWidthSpread, snap.kpiMinPadding],
+        })}`,
+      );
+      const label = `M6-AC5/${theme}`;
+      // 卡路里头部：标题行与参考基准副标独立两行，矩形不相交且副标零横向溢出
+      expect(snap.hintOverlap, `${label} 标题行与副标行重叠`).toBe(false);
+      expect(
+        snap.hintRect.top,
+        `${label} 副标必须位于标题行下方（titleRow.bottom=${snap.titleRowRect.bottom} hint.top=${snap.hintRect.top}）`,
+      ).toBeGreaterThanOrEqual(snap.titleRowRect.bottom - 0.5);
+      expect(snap.hintOverflow, `${label} 副标横向溢出 ${snap.hintOverflow}`).toBeLessThanOrEqual(
+        1,
+      );
+      // 渠道图例：3 项（CUSTOM=0 被滤）、每颗 ≥36px nowrap 零折字、容器不越 360
+      expect(snap.channelLegendExists, `${label} #channelLegendList 存在`).toBe(true);
+      expect(snap.channelItems, `${label} 渠道图例项数`).toBe(3);
+      expect(
+        snap.channelMinH,
+        `${label} 渠道图例最小高 ${snap.channelMinH}`,
+      ).toBeGreaterThanOrEqual(36);
+      expect(snap.channelBadWs, `${label} 渠道图例非 nowrap 项`).toBe(0);
+      expect(
+        snap.channelMaxOverflow,
+        `${label} 渠道图例折字 ${snap.channelMaxOverflow}`,
+      ).toBeLessThanOrEqual(1);
+      expect(
+        snap.channelContainerRight,
+        `${label} 渠道图例容器右缘 ${snap.channelContainerRight}`,
+      ).toBeLessThanOrEqual(360.5);
+      expect(snap.channelContainerOverflow, `${label} 渠道图例容器溢出`).toBeLessThanOrEqual(1);
+      // 饱腹图例：恒 3 项短标签，同样的几何契约
+      expect(snap.satietyLegendExists, `${label} #satietyLegendList 存在`).toBe(true);
+      expect(snap.satietyItems, `${label} 饱腹图例项数`).toBe(3);
+      expect(
+        snap.satietyMinH,
+        `${label} 饱腹图例最小高 ${snap.satietyMinH}`,
+      ).toBeGreaterThanOrEqual(36);
+      expect(snap.satietyBadWs, `${label} 饱腹图例非 nowrap 项`).toBe(0);
+      expect(
+        snap.satietyMaxOverflow,
+        `${label} 饱腹图例折字 ${snap.satietyMaxOverflow}`,
+      ).toBeLessThanOrEqual(1);
+      expect(
+        snap.satietyContainerRight,
+        `${label} 饱腹图例容器右缘 ${snap.satietyContainerRight}`,
+      ).toBeLessThanOrEqual(360.5);
+      // 饱腹头：标题与分数胶囊 360px 下允许换行但绝不重叠，分数自身零溢出
+      expect(snap.satietyHeadOverlap, `${label} 饱腹标题与分数重叠`).toBe(false);
+      expect(snap.scoreOverflow, `${label} 分数胶囊溢出 ${snap.scoreOverflow}`).toBeLessThanOrEqual(
+        1,
+      );
+      // 周期 chip：≥36px nowrap 零溢出、两颗顶部对齐
+      expect(snap.chipMonth.h, `${label} 本月 chip 高 ${snap.chipMonth.h}`).toBeGreaterThanOrEqual(
+        36,
+      );
+      expect(snap.chipWeek.h, `${label} 近7天 chip 高 ${snap.chipWeek.h}`).toBeGreaterThanOrEqual(
+        36,
+      );
+      expect(snap.chipMonth.ws, `${label} 本月 chip nowrap`).toBe('nowrap');
+      expect(snap.chipWeek.ws, `${label} 近7天 chip nowrap`).toBe('nowrap');
+      expect(snap.chipMonth.overflow, `${label} 本月 chip 溢出`).toBeLessThanOrEqual(1);
+      expect(snap.chipWeek.overflow, `${label} 近7天 chip 溢出`).toBeLessThanOrEqual(1);
+      expect(
+        snap.chipTopSpread,
+        `${label} chip 顶部极差 ${snap.chipTopSpread}`,
+      ).toBeLessThanOrEqual(1);
+      // KPI：4 张卡金额零溢出、两列等宽（差 ≤1px）、内边距 ≥12px、副标 ellipsis
+      expect(
+        snap.kpiMaxOverflow,
+        `${label} KPI 金额溢出 ${snap.kpiMaxOverflow}`,
+      ).toBeLessThanOrEqual(1);
+      expect(
+        snap.kpiColWidthSpread,
+        `${label} KPI 两列宽度差 ${snap.kpiColWidthSpread}`,
+      ).toBeLessThanOrEqual(1);
+      expect(
+        snap.kpiMinPadding,
+        `${label} KPI 最小内边距 ${snap.kpiMinPadding}`,
+      ).toBeGreaterThanOrEqual(12);
+      expect(snap.kpiSubEllipsis, `${label} KPI 副标 text-overflow ellipsis`).toBe(true);
+      // 页面级：零 900 / 零 Emoji / 零越界
+      expect(snap.font900, `${label} font-weight 900 元素数`).toBe(0);
+      expect(snap.skeletonEmoji, `${label} 骨架 Emoji「${snap.skeletonEmoji}」`).toBe('');
+      expect(snap.pageOverflowX, `${label} #page-statistics 越界`).toBe(0);
+      expect(snap.docScrollWidth, `${label} document 横向滚动宽`).toBeLessThanOrEqual(361);
+    }
+
+    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
+    await navigate(baseUrl);
+  }, 240000);
+
+  interface M6Ac6Probe {
+    groupCount: number;
+    stubCount: number;
+    growCount: number;
+    todayExists: boolean;
+    todayFill: string;
+    lipFill: string;
+    lipHeightAttr: string;
+    overExists: boolean;
+    overStroke: string;
+    overStrokeWidth: number;
+    normalFill: string;
+    stubExists: boolean;
+    stubHasCalories: boolean;
+    readoutBefore: string;
+    readoutAfter: string;
+    selectedAfter: boolean;
+    weekPressed: string;
+    monthPressed: string;
+    enterStatsSeen: boolean;
+    enterSatietySeen: boolean;
+    font900: number;
+    skeletonEmoji: string;
+    pageOverflowX: number;
+  }
+
+  const M6_AC6_PROBE = (theme: 'light' | 'dark'): string => `(() => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        return (async () => {
+          window.setAppTheme('${theme}');
+          await wait(260);
+          // 恢复自然月口径，保证双态循环都从同一数据态出发
+          window.switchStatsRange('month');
+          await wait(560);
+          const rectOf = (el) => el.getBoundingClientRect();
+          const wrap = document.getElementById('chartCalorieTrendWrap');
+          const fixture = window.__m6StatsFixture;
+          const readout = document.getElementById('calorieActiveReadout');
+          // ① 点击非今日已记录柱：readoutBefore/After 必须在后续重绘前读取
+          const groupsBefore = Array.from(wrap.querySelectorAll('g.m6-cal-bar-group'));
+          const target = groupsBefore.find((g) => g.dataset.date === fixture.d3);
+          const readoutBefore = readout ? (readout.textContent || '') : '';
+          if (target) {
+            target.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+            await wait(40);
+          }
+          const readoutAfter = readout ? (readout.textContent || '') : '';
+          const selectedAfter = target ? target.classList.contains('is-selected') : false;
+          // ② week 切换：MutationObserver 历史记录入场类（fetch 完成后才加类，直接轮询易错过）
+          const channelWrap = document.getElementById('chartChannelDonutWrap');
+          const satietyBar = document.getElementById('satietyBarContainer');
+          const enterSeen = { stats: false, satiety: false };
+          const obs = new MutationObserver(() => {
+            if (wrap.classList.contains('is-stats-enter') || (channelWrap && channelWrap.classList.contains('is-stats-enter'))) enterSeen.stats = true;
+            if (satietyBar && satietyBar.classList.contains('m6-satiety-enter')) enterSeen.satiety = true;
+          });
+          [wrap, channelWrap, satietyBar].forEach((node) => {
+            if (node) obs.observe(node, { attributes: true, attributeFilter: ['class'] });
+          });
+          const weekBtn = document.getElementById('btnStatsRangeWeek');
+          weekBtn.click();
+          await wait(620);
+          obs.disconnect();
+          const weekPressed = weekBtn.getAttribute('aria-pressed');
+          const monthBtn = document.getElementById('btnStatsRangeMonth');
+          const monthPressed = monthBtn.getAttribute('aria-pressed');
+          // ③ 恢复自然月并等 settle：所有元素读取必须在最终重绘之后重新查询，
+          //    重绘 replaceChildren 会让旧引用脱离文档（getComputedStyle 返回空串）。
+          window.switchStatsRange('month');
+          await wait(560);
+          const groups = Array.from(wrap.querySelectorAll('g.m6-cal-bar-group'));
+          const stubs = Array.from(wrap.querySelectorAll('rect[data-empty-stub="true"]'));
+          const todayGroup = wrap.querySelector('g.m6-cal-bar-group[data-is-today="true"]');
+          const todayRect = todayGroup ? todayGroup.querySelector('rect[data-calories]') : null;
+          const lipRect = todayGroup ? todayGroup.querySelectorAll('rect')[1] : null;
+          const overGroup = groups.find((g) => g.dataset.date === fixture.d3);
+          const overRect = overGroup ? overGroup.querySelector('rect[data-calories]') : null;
+          const normalGroup = groups.find((g) => g.dataset.date === fixture.d5);
+          const normalRect = normalGroup ? normalGroup.querySelector('rect[data-calories]') : null;
+          const page = document.getElementById('page-statistics');
+          const clone = page.cloneNode(true);
+          return {
+            groupCount: groups.length,
+            stubCount: stubs.length,
+            growCount: wrap.querySelectorAll('.m6-cal-bar-group.m6-bar-grow').length,
+            todayExists: Boolean(todayRect),
+            todayFill: todayRect ? getComputedStyle(todayRect).fill : 'missing',
+            lipFill: lipRect ? getComputedStyle(lipRect).fill : 'missing',
+            lipHeightAttr: lipRect ? lipRect.getAttribute('height') || '' : 'missing',
+            overExists: Boolean(overRect),
+            overStroke: overRect ? getComputedStyle(overRect).stroke : 'missing',
+            overStrokeWidth: overRect ? parseFloat(getComputedStyle(overRect).strokeWidth) || 0 : 0,
+            normalFill: normalRect ? getComputedStyle(normalRect).fill : 'missing',
+            stubExists: stubs.length > 0,
+            stubHasCalories: stubs.some((s) => s.hasAttribute('data-calories')),
+            readoutBefore: readoutBefore,
+            readoutAfter: readoutAfter,
+            selectedAfter: selectedAfter,
+            weekPressed: weekPressed || 'missing',
+            monthPressed: monthPressed || 'missing',
+            enterStatsSeen: enterSeen.stats,
+            enterSatietySeen: enterSeen.satiety,
+            font900: Array.from(page.querySelectorAll('*')).filter(
+              (el) => getComputedStyle(el).fontWeight === '900',
+            ).length,
+            skeletonEmoji: ((clone.textContent || '').match(/\\p{Extended_Pictographic}/gu) || []).join(''),
+            pageOverflowX: Math.max(0, Math.ceil(-rectOf(page).left), Math.ceil(rectOf(page).right - window.innerWidth)),
+          };
+        })();
+      })()`;
+
+  it('M6-AC6 真实统计柱：今日杏橘+暗杏橘下唇 / 超基准描边 / 选中 readout / week 切换 / reduce 降级', async () => {
+    if (!requireRuntime()) return;
+
+    await M6_STATS_SETUP();
+    await chrome!.ws.evaluate<void>(`window.switchPage('statistics'); null`);
+    await chrome!.ws.waitFor<boolean>(
+      `Boolean(document.querySelector('#chartCalorieTrendWrap svg'))`,
+      (ready) => ready === true,
+      8000,
+    );
+
+    // ---------- ① 明暗双态：柱色语义 + 交互 + 入场类历史 ----------
+    // 语义色 token（index.html L1796/L1809 light、L1836/L1849 dark）
+    const forestRgb = (theme: 'light' | 'dark'): string =>
+      theme === 'light' ? 'rgb(31, 77, 64)' : 'rgb(143, 205, 182)';
+    const dangerRgb = (theme: 'light' | 'dark'): string =>
+      theme === 'light' ? 'rgb(180, 83, 60)' : 'rgb(224, 133, 106)';
+    for (const theme of ['light', 'dark'] as const) {
+      const snap = await chrome!.ws.evaluate<M6Ac6Probe>(M6_AC6_PROBE(theme));
+      console.info(
+        `[chromium-safe-area] M6-AC6 ${theme} ${JSON.stringify({
+          groups: snap.groupCount,
+          stubs: snap.stubCount,
+          grow: snap.growCount,
+          todayFill: snap.todayFill,
+          lipFill: snap.lipFill,
+          overStroke: snap.overStroke,
+          readout: [snap.readoutBefore, snap.readoutAfter],
+          enter: [snap.enterStatsSeen, snap.enterSatietySeen],
+        })}`,
+      );
+      const label = `M6-AC6/${theme}`;
+      // 结构：month 视图 3 个已记录组 + 若干空桩；
+      // adapter renderCalorieChart 给每根已记录柱挂 m6-bar-grow（错峰 ≤20ms，google2-adapter.js:6101）
+      expect(snap.groupCount, `${label} 已记录柱组数`).toBe(3);
+      expect(snap.stubCount, `${label} 未记录空桩数`).toBeGreaterThanOrEqual(1);
+      expect(snap.todayExists, `${label} 今日柱存在`).toBe(true);
+      expect(snap.growCount, `${label} 蓄力生长柱数 ${snap.growCount}`).toBe(snap.groupCount);
+      // 今日柱：杏橘 #F2A65A 主柱 + #C97F2E 3px 实体下唇
+      expect(snap.todayFill, `${label} 今日柱 fill ${snap.todayFill}`).toBe('rgb(242, 166, 90)');
+      expect(snap.lipFill, `${label} 今日下唇 fill ${snap.lipFill}`).toBe('rgb(201, 127, 46)');
+      expect(snap.lipHeightAttr, `${label} 下唇高度属性`).toBe('3');
+      // 超基准（2350 > 2000）：danger 语义色描边 1.5px，随明暗切换
+      expect(snap.overExists, `${label} 超基准柱存在`).toBe(true);
+      expect(snap.overStroke, `${label} 超基准描边色 ${snap.overStroke}`).toBe(dangerRgb(theme));
+      expect(snap.overStrokeWidth, `${label} 超基准描边宽`).toBe(1.5);
+      // 普通已记录日：森林绿主柱，随明暗切换
+      expect(snap.normalFill, `${label} 普通柱 fill ${snap.normalFill}`).toBe(forestRgb(theme));
+      // 未记录日：只有空桩，绝不伪造热量
+      expect(snap.stubExists, `${label} 空桩存在`).toBe(true);
+      expect(snap.stubHasCalories, `${label} 空桩携带 data-calories`).toBe(false);
+      // 点击非今日已记录柱：readout 更新为「MM-DD · N,NNN kcal」且柱组选中
+      expect(snap.readoutBefore, `${label} 初始 readout`).toMatch(/^\d{2}-\d{2} · [\d,]+ kcal$/);
+      expect(snap.readoutAfter, `${label} 点击后 readout`).toMatch(/^\d{2}-\d{2} · [\d,]+ kcal$/);
+      expect(
+        snap.readoutAfter,
+        `${label} 点击柱组后 readout 必须变化：${snap.readoutBefore} -> ${snap.readoutAfter}`,
+      ).not.toBe(snap.readoutBefore);
+      expect(snap.selectedAfter, `${label} 柱组 is-selected`).toBe(true);
+      // week 切换：aria-pressed 翻转 + 图表入场类被观察到
+      expect(snap.weekPressed, `${label} week chip aria-pressed`).toBe('true');
+      expect(snap.monthPressed, `${label} month chip aria-pressed`).toBe('false');
+      expect(snap.enterStatsSeen, `${label} 图表 is-stats-enter 入场类`).toBe(true);
+      expect(snap.enterSatietySeen, `${label} 饱腹条 m6-satiety-enter 入场类`).toBe(true);
+      // 页面级
+      expect(snap.font900, `${label} font-weight 900 元素数`).toBe(0);
+      expect(snap.skeletonEmoji, `${label} 骨架 Emoji「${snap.skeletonEmoji}」`).toBe('');
+      expect(snap.pageOverflowX, `${label} #page-statistics 越界`).toBe(0);
+    }
+
+    // ---------- ② reduce 降级：零蓄力柱 / 动画归零 / readout 与日记交互保留 ----------
+    await chrome!.ws.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+    });
+    await navigate(baseUrl);
+    await chrome!.ws.evaluate<void>(M6_STATS_FETCH_STUB);
+    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 260))`);
+    await chrome!.ws.evaluate<void>(M6_DISMISS_EXPIRED);
+    await chrome!.ws.evaluate<void>(`window.switchPage('statistics'); null`);
+    await chrome!.ws.waitFor<boolean>(
+      `Boolean(document.querySelector('#chartCalorieTrendWrap svg'))`,
+      (ready) => ready === true,
+      8000,
+    );
+    interface M6Ac6Reduced {
+      missingTarget: boolean;
+      growCount: number;
+      animDuration: string;
+      readoutBefore: string;
+      readoutAfter: string;
+      selectedAfter: boolean;
+    }
+    const reduced = await chrome!.ws.evaluate<M6Ac6Reduced>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const wrap = document.getElementById('chartCalorieTrendWrap');
+        const group = wrap.querySelector('.m6-cal-bar-group');
+        const growCount = wrap.querySelectorAll('.m6-bar-grow').length;
+        const animDuration = group ? getComputedStyle(group).animationDuration : 'missing';
+        const readout = document.getElementById('calorieActiveReadout');
+        const readoutBefore = readout ? (readout.textContent || '') : '';
+        const target = Array.from(wrap.querySelectorAll('g.m6-cal-bar-group')).find(
+          (g) => g.dataset.date === window.__m6StatsFixture.d3,
+        );
+        if (!target) return { missingTarget: true, growCount: growCount, animDuration: animDuration, readoutBefore: readoutBefore, readoutAfter: '', selectedAfter: false };
+        target.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        await wait(40);
+        return {
+          missingTarget: false,
+          growCount: growCount,
+          animDuration: animDuration,
+          readoutBefore: readoutBefore,
+          readoutAfter: readout ? (readout.textContent || '') : '',
+          selectedAfter: target.classList.contains('is-selected'),
+        };
+      })()`);
+    console.info(
+      `[chromium-safe-area] M6-AC6 reduce ${JSON.stringify({
+        grow: reduced.growCount,
+        anim: reduced.animDuration,
+        readout: [reduced.readoutBefore, reduced.readoutAfter],
+      })}`,
+    );
+    expect(reduced.missingTarget, 'reduce 段超基准柱缺失').toBe(false);
+    expect(reduced.growCount, `reduce 下 .m6-bar-grow 数量 ${reduced.growCount}`).toBe(0);
+    const durations = reduced.animDuration
+      .split(',')
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .map((part) =>
+        part.endsWith('ms') ? Number.parseFloat(part) / 1000 : Number.parseFloat(part),
+      );
+    expect(durations.length, 'reduce 下必须能读到柱组 animationDuration').toBeGreaterThan(0);
+    for (const duration of durations) {
+      expect(
+        duration,
+        `reduce 下柱组 animationDuration=${reduced.animDuration} 每一项必须归零级`,
+      ).toBeLessThanOrEqual(0.001);
+    }
+    expect(reduced.readoutAfter, 'reduce 下点击柱组仍更新 readout').toMatch(
+      /^\d{2}-\d{2} · [\d,]+ kcal$/,
+    );
+    expect(reduced.readoutAfter).not.toBe(reduced.readoutBefore);
+    expect(reduced.selectedAfter, 'reduce 下柱组 is-selected').toBe(true);
+
+    // reduce 下日历点击日期格仍能打开日记弹窗
+    await chrome!.ws.evaluate<void>(`window.switchPage('calendar'); null`);
+    await chrome!.ws.waitFor<number>(
+      `document.querySelectorAll('#calendarDaysGrid > .m6-cal-day').length`,
+      (count) => count >= 20,
+      8000,
+    );
+    const reducedDiary = await chrome!.ws.evaluate<{ visible: boolean; topName: string | null }>(
+      `(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const cell = document.querySelector('#calendarDaysGrid .m6-cal-day[data-cal-recorded="true"]');
+        if (!cell) return { visible: false, topName: null };
+        const modal = document.getElementById('modalDailyDiary');
+        cell.click();
+        await wait(120);
+        const top = window.BentoModal.getTop();
+        const visible = !modal.classList.contains('hidden');
+        window.BentoModal.close(true);
+        await wait(320);
+        return { visible: visible, topName: top ? top.name : null };
+      })()`,
+    );
+    expect(reducedDiary.visible, 'reduce 下点击日期格仍打开日记弹窗').toBe(true);
+    expect(reducedDiary.topName, 'reduce 下日记弹窗栈顶').toBe('dailyDiary');
+
+    // ---------- ③ 复位：清除媒体模拟，避免污染后续 ----------
+    await chrome!.ws.send('Emulation.setEmulatedMedia', { features: [] });
+    await navigate(baseUrl);
+  }, 240000);
 });
 
 describe.skipIf(!enableChromiumSuite)('Chromium 环境门禁', () => {

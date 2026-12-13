@@ -64,10 +64,6 @@
 
     /* 【高定暖调夜茶色 (Warm Mocha) 4级深色模式规范】 */
 
-    .mobile-mode #page-statistics .grid.grid-cols-1.lg\:grid-cols-3 {
-      grid-template-columns: 1fr !important;
-      gap: 12px !important;
-    }
     .mobile-mode #page-tools .grid.grid-cols-1.sm\:grid-cols-2.lg\:grid-cols-4,
     .mobile-mode #page-tools #toolsCardGrid,
     .mobile-mode #toolsCardGrid {
@@ -77,11 +73,6 @@
     }
     .mobile-mode .quick-actions-grid {
       grid-template-columns: repeat(2, 1fr) !important;
-      gap: 8px !important;
-    }
-    .mobile-mode #page-statistics .flex.items-center.justify-between.mb-4 {
-      flex-direction: column !important;
-      align-items: flex-start !important;
       gap: 8px !important;
     }
       @keyframes float-soft {
@@ -773,109 +764,467 @@
       transform: scale(0.96);
     }
 
-    /* -------------------------------------------------------------
-       【菜谱推荐转盘】同心抗抖分层架构 + 软糯饭团 GO 按钮
-       ------------------------------------------------------------- */
-    .wheel-stage {
+    /* =========================================================================
+       M6（VAN-275）圆弧实体料理卡滚轮（arc-rainbow-wheel-list，动效 #10）
+       主骨架 Mossy Spoon，仅 4 模式筛选 Tab 使用 Butter Hatch Squiggle 点缀。
+       逐帧只写 transform / opacity / z-index 档位；零 layout 属性；零 position: fixed。
+       ========================================================================= */
+    #page-wheel .wl-page {
       display: flex;
       flex-direction: column;
-      align-items: center;
-      justify-content: space-between;
-      flex: 1;
+      gap: 8px;
+      min-width: 0;
+    }
+    #page-wheel .wl-head { margin-bottom: 0; }
+    #page-wheel .wl-head .m5-page-sub {
+      display: flex;
+      align-items: baseline;
+      gap: 3px;
+      white-space: nowrap;
+    }
+    #page-wheel .wl-head .m5-page-sub .font-serif-display {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--color-ink);
+    }
+
+    /* 4 模式 Squiggle 短文字 Tab：仅激活项显示一条 1.5px 波浪线 */
+    #page-wheel .wl-mode-tabs { margin: 0; }
+    #page-wheel .wl-mode-tabs .m5-squiggle-tab {
+      flex: 0 1 auto;
+      min-width: 62px;
+      min-height: 44px;
+      padding: 5px 8px 3px;
+      font-size: 14px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    #page-wheel .wl-mode-tabs .m5-squiggle-tab:active { transform: none; }
+    #page-wheel .wl-mode-tabs .m5-squiggle-tab:focus-visible {
+      outline: 2px solid var(--color-forest);
+      outline-offset: 2px;
+      border-radius: 6px;
+    }
+
+    /* 舞台：圆心在左外侧；卡片绝对定位，由 JS 逐帧写 transform */
+    #page-wheel .wl-stage {
+      position: relative;
       width: 100%;
-      position: relative;
-      padding-top: 10px;
-    }
-
-    /* 1. 静态便当圆底盘: 纯粹柔和环境阴影，固定在下方，绝对不随转盘旋转 */
-    .wheel-chassis {
-      position: relative;
-      width: 345px;
-      height: 345px;
-      max-width: calc(100vw - 32px);
-      margin: auto auto;
-      border-radius: 50%;
+      height: clamp(236px, calc(100dvh - 470px), 352px);
+      min-height: 236px;
+      overflow: hidden;
+      border-radius: var(--radius-card);
       background: var(--color-canvas);
-      border: 3px solid var(--color-border-lip);
-      padding: 4px;
-      box-sizing: border-box;
+      border: 1.5px solid var(--color-border-lip);
+      box-shadow: 0 3px 0 var(--color-border-lip);
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      contain: layout paint;
     }
-
-    /* 顶部指示指针 (蜜桃色小巧三角，温润投影) */
-    .wheel-pin {
+    #page-wheel .wl-rotor {
       position: absolute;
-      top: -14px;
-      left: 50%;
-      transform: translateX(-50%);
-      z-index: 30;
-      transition: transform 0.08s ease;
+      inset: 0;
+    }
+    #page-wheel .wl-card {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: var(--wl-card-w, 248px);
+      height: var(--wl-card-h, 84px);
+      margin: 0;
+      padding: 0 12px;
+      box-sizing: border-box;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      border-radius: var(--radius-card);
+      background: var(--color-card);
+      border: 1.5px solid var(--color-border-lip);
+      box-shadow: 0 3px 0 var(--color-border-lip);
+      pointer-events: none;
+      will-change: transform, opacity;
+      transform: translate3d(-9999px, 0, 0);
+      opacity: 0;
+    }
+    #page-wheel .wl-card.is-focus {
+      background: var(--color-sage);
+      border-color: var(--color-forest);
+      box-shadow: 0 3px 0 var(--color-forest-deep);
+    }
+    #page-wheel .wl-card-num {
+      flex: 0 0 26px;
+      width: 26px;
+      font-family: var(--font-serif-display);
+      font-variant-numeric: tabular-nums lining-nums;
+      font-feature-settings: "tnum" 1, "lnum" 1;
+      font-size: 17px;
+      font-weight: 700;
+      line-height: 1;
+      text-align: center;
+      color: var(--color-ink-tertiary);
+    }
+    #page-wheel .wl-card.is-focus .wl-card-num { color: var(--color-forest); }
+    #page-wheel .wl-card-tile {
+      flex: 0 0 42px;
+      width: 42px;
+      height: 42px;
+      border-radius: 13px;
+      background: var(--color-canvas);
+      border: 1.5px solid var(--color-border-lip);
+      display: grid;
+      place-items: center;
+      font-size: 22px;
+      line-height: 1;
+      overflow: hidden;
+    }
+    #page-wheel .wl-card-copy {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    #page-wheel .wl-card-title {
+      margin: 0;
+      font-family: var(--font-sans-ui);
+      font-size: 16px;
+      font-weight: 600;
+      line-height: 1.2;
+      color: var(--color-ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #page-wheel .wl-card-meta {
+      margin: 0;
+      font-family: var(--font-sans-ui);
+      font-size: 12px;
+      font-weight: 400;
+      line-height: 1.2;
+      color: var(--color-ink-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #page-wheel .wl-card-meta .font-serif-display {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--color-ink);
+    }
+    /* 类别角标：贴纸形态绝对定位在卡片内部右下角——不占流内宽度（把整段横向
+       空间留给菜名），也不越出卡片外沿（旋转时不会压到相邻卡） */
+    #page-wheel .wl-card-badge {
+      position: absolute;
+      right: 10px;
+      bottom: 5px;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      height: 16px;
+      padding: 0 6px;
+      border-radius: var(--radius-chip);
+      border: 1.5px solid var(--color-border-lip);
+      background: var(--color-card);
+      color: var(--color-ink-secondary);
+      font-family: var(--font-sans-ui);
+      font-size: 9px;
+      font-weight: 600;
+      line-height: 1;
+      white-space: nowrap;
       pointer-events: none;
     }
-
-    .wheel-pin.ticking {
-      animation: pin-wiggle 0.12s infinite alternate ease-in-out;
+    #page-wheel .wl-card.is-focus .wl-card-badge {
+      border-color: var(--color-forest);
+      color: var(--color-forest);
+      background: var(--color-card);
     }
 
-    @keyframes pin-wiggle {
-      0% { transform: translateX(-50%) rotate(-6deg); }
-      100% { transform: translateX(-50%) rotate(6deg); }
-    }
-
-    /* 2. 动态转子盘面: 严格同心旋转，扇区用奶白边线隔开，零黑边 */
-    .wheel-rotor {
-      width: 100%;
-      height: 100%;
-      border-radius: 50%;
-      overflow: hidden;
-      box-shadow: none;
-      transition: transform 3.2s cubic-bezier(0.18, 0.89, 0.32, 1);
-    }
-
-    /* 3. 中心固定 GO 按钮 (白胖软糯梅子小饭团造型，固定在中央，不随转盘旋转) */
-    .wheel-go-btn {
+    /* 左侧弧轨动态刻度：底层轨道 + 上层仅改 opacity 点亮 */
+    #page-wheel .wl-ticks {
       position: absolute;
+      left: 10px;
       top: 50%;
-      left: 50%;
-      transform: translate(-50%, -50%);
-      width: 64px;
-      height: 64px;
+      z-index: 2;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      transform: translateY(-50%);
+      pointer-events: none;
+    }
+    #page-wheel .wl-tick {
+      position: relative;
+      display: block;
+      width: 14px;
+      height: 2px;
+    }
+    #page-wheel .wl-tick-base,
+    #page-wheel .wl-tick-hot {
+      position: absolute;
+      inset: 0;
+      border-radius: 1px;
+    }
+    #page-wheel .wl-tick-base { background: var(--color-border-lip); }
+    #page-wheel .wl-tick-hot {
+      background: var(--color-forest);
+      opacity: 0;
+    }
+
+    /* 右侧焦点锚点 + 圆形立体 GO 键（热区 56px）
+       z-index 必须高于卡片（applyWheelFrame 动态档位 1~40）：圆弧卡片下沿会扫过
+       舞台右下角，若 GO 在卡片下方会被整块盖住。 */
+    #page-wheel .wheel-go-btn {
+      position: absolute;
+      right: 12px;
+      bottom: 12px;
+      z-index: 45;
+      width: 56px;
+      height: 56px;
+      padding: 0;
       border-radius: 50%;
       background: var(--color-forest);
-      border: 1.5px solid var(--color-forest-deep);
-      box-shadow: 0 var(--lip-button) 0 var(--color-forest-deep);
       color: var(--color-canvas);
+      border: 1.5px solid var(--color-forest-deep);
+      box-shadow: 0 3px 0 var(--color-forest-deep);
+      font-family: var(--font-serif-display);
+      font-size: 16px;
       font-weight: 700;
-      font-size: 18px;
+      letter-spacing: 0.5px;
       display: grid;
       place-items: center;
       cursor: pointer;
-      z-index: 25;
-      transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.2s ease;
+      transition: transform 120ms var(--lip-press-ease);
     }
-
-    .wheel-go-btn:hover {
-      transform: translate(-50%, -50%) scale(1.08);
+    #page-wheel .wheel-go-btn:active {
+      transform: translateY(3px);
+      box-shadow: 0 0 0 var(--color-forest-deep);
     }
-
-    .wheel-go-btn:active {
-      transform: translate(-50%, -50%) scale(0.94);
+    #page-wheel .wheel-go-btn:disabled,
+    #page-wheel .wheel-go-btn[aria-busy="true"] {
+      opacity: 0.55;
+      cursor: not-allowed;
+      transform: none;
     }
-
-    /* 撒花 Canvas 画布 */
-    #confettiCanvas {
+    #page-wheel .wl-go-anchor {
       position: absolute;
-      top: 0;
-      left: 0;
+      right: 22px;
+      bottom: 78px;
+      z-index: 45;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--color-forest);
+      box-shadow: 0 0 0 3px var(--color-sage-soft);
+      pointer-events: none;
+    }
+    #page-wheel .wl-go-anchor::before {
+      content: "";
+      position: absolute;
+      right: 6px;
+      top: 3px;
+      width: 12px;
+      height: 1.5px;
+      background: var(--color-forest);
+      border-radius: 1px;
+    }
+
+    /* 空态：定制线稿插画 + 精准提示 + 单行次按钮 */
+    #page-wheel .wl-empty {
+      position: absolute;
+      inset: 0;
+      z-index: 4;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 16px 20px;
+      text-align: center;
+      background: var(--color-canvas);
+    }
+    #page-wheel .wl-empty-art {
+      display: grid;
+      place-items: center;
+      color: var(--color-ink-tertiary);
+    }
+    #page-wheel .wl-empty-title {
+      margin: 0;
+      font-family: var(--font-sans-ui);
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--color-ink);
+    }
+    #page-wheel .wl-empty-desc {
+      margin: 0;
+      max-width: 260px;
+      font-family: var(--font-sans-ui);
+      font-size: 12px;
+      font-weight: 400;
+      line-height: 1.5;
+      color: var(--color-ink-secondary);
+    }
+    #page-wheel .wl-empty-btn {
+      min-height: 40px;
+      height: 40px;
+      padding: 0 16px;
+      margin-top: 4px;
+      font-size: 13px;
+      border-radius: var(--radius-chip);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    /* 底部主操作大按钮：56px Bottom Lip，单行 2~5 字 */
+    #page-wheel .wl-foot { display: flex; flex-direction: column; }
+    #page-wheel .wl-spin-btn {
+      width: 100%;
+      min-height: 56px;
+      height: 56px;
+      font-size: 17px;
+      border-radius: var(--radius-card);
+    }
+
+    /* 撒花 Canvas：全屏手绘星芒彩屑庆典（动效 #11），高于 wheelWinner z-150、低于安全/确认层 z>=200 */
+    #confettiCanvas {
+      position: fixed;
+      inset: 0;
       width: 100%;
       height: 100%;
       pointer-events: none;
-      z-index: 35;
+      z-index: 165;
     }
 
-    /* 命中结果弹跳卡片 (HTML 已移除旧 result-banner 结构，样式一并清理) */
-    @keyframes pop-bounce {
-      0% { transform: scale(0.88); opacity: 0; }
-      100% { transform: scale(1); opacity: 1; }
+    /* =========================================================================
+       M6 动效 #11：命中卡片 3D 翻牌揭晓 + 手账盲盒铭牌
+       ========================================================================= */
+    #modalWheelWinner .wl-winner-panel {
+      animation: none;
+      padding: 16px;
+      max-height: calc(100dvh - 32px);
+      overflow: hidden;
+    }
+    #modalWheelWinner .wl-winner-scene { perspective: 960px; }
+    #modalWheelWinner .wl-winner-flip {
+      position: relative;
+      transform-style: preserve-3d;
+      -webkit-transform-style: preserve-3d;
+      transition: transform 600ms cubic-bezier(0.3, 1.1, 0.4, 1);
+      transform: rotateY(0deg);
+    }
+    #modalWheelWinner .wl-winner-face {
+      backface-visibility: hidden;
+      -webkit-backface-visibility: hidden;
+      border-radius: var(--radius-card-lg);
+    }
+    #modalWheelWinner .wl-winner-back {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 20px 16px;
+      background: var(--color-sage-soft);
+      border: 1.5px solid var(--color-forest);
+      box-shadow:
+        inset 0 0 0 4px var(--color-card),
+        0 4px 0 var(--color-forest-deep);
+      color: var(--color-forest);
+    }
+    #modalWheelWinner .wl-winner-seal {
+      display: grid;
+      place-items: center;
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      background: var(--color-card);
+      border: 1.5px solid var(--color-border-lip);
+      box-shadow: 0 2px 0 var(--color-border-lip);
+      color: var(--color-forest);
+    }
+    #modalWheelWinner .wl-winner-spark {
+      display: grid;
+      place-items: center;
+      color: var(--color-apricot-ink);
+    }
+    #modalWheelWinner .wl-winner-back-title {
+      margin: 2px 0 0;
+      font-family: var(--font-sans-ui);
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--color-forest);
+    }
+    #modalWheelWinner .wl-winner-back-sub {
+      margin: 0;
+      font-family: var(--font-sans-ui);
+      font-size: 12px;
+      font-weight: 400;
+      color: var(--color-ink-secondary);
+    }
+    #modalWheelWinner .wl-winner-front {
+      position: relative;
+      transform: rotateY(180deg);
+      background: var(--color-card);
+      border: 1.5px solid var(--color-border-lip);
+      box-shadow: 0 4px 0 var(--color-border-lip);
+      padding: 18px 14px 14px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+    }
+    #modalWheelWinner .wheel-winner-close-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      z-index: 2;
+    }
+    #modalWheelWinner .wl-winner-icon {
+      width: 56px;
+      height: 56px;
+      margin-top: 2px;
+      font-size: 28px;
+    }
+    #modalWheelWinner .wl-winner-front .m4-title {
+      max-width: 100%;
+      white-space: normal;
+      overflow: hidden;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      word-break: break-word;
+    }
+    #modalWheelWinner .wl-winner-front .m4-subtitle {
+      max-width: 100%;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+    #modalWheelWinner .wl-winner-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      width: 100%;
+      margin-top: 4px;
+    }
+    #modalWheelWinner .wl-winner-actions .lip-btn-primary,
+    #modalWheelWinner .wl-winner-actions .lip-btn-secondary {
+      min-height: 52px;
+      font-size: 15px;
+      border-radius: var(--radius-card);
+    }
+    #modalWheelWinner .wl-winner-aux {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 8px;
+    }
+    #modalWheelWinner .wl-winner-aux .m4-chip {
+      justify-content: center;
+      min-height: 40px;
+      font-size: 12px;
+      white-space: nowrap;
+      flex-shrink: 1;
+      min-width: 0;
     }
 
     /* 视图面板显隐 */
@@ -1177,154 +1526,141 @@
       }
     }
 
-    /* 图3: 饮食大日历桌面端适度放大 (+12.9%) 与移动端舒适留白 */
+    /* M6（T-M6-2）：月历与统计样式详见下方 M6 区块，旧窄屏 !important 补丁已清理 */
     #page-calendar .calendar-card-wrap {
       max-width: 700px;
       margin: 0 auto;
     }
     .mobile-mode #page-calendar .calendar-card-wrap {
-      max-width: 100% !important;
-      margin: 0 !important;
-    }
-    .mobile-mode #page-calendar .calendar-header-box {
-      flex-direction: column !important;
-      align-items: flex-start !important;
-      gap: 8px !important;
-    }
-    .mobile-mode #page-calendar .calendar-nav-box {
-      width: 100% !important;
-      justify-content: space-between !important;
-    }
-    .mobile-mode #page-calendar .calendar-card {
-      padding-left: 4px !important;
-      padding-right: 4px !important;
-      padding-top: 16px !important;
-      padding-bottom: 20px !important;
-    }
-    .mobile-mode #page-calendar .calendar-weekdays {
-      column-gap: 2.5px !important;
-    }
-    .mobile-mode #page-calendar #calendarDaysGrid {
-      column-gap: 2.5px !important;
-      row-gap: 8px !important;
+      max-width: 100%;
+      margin: 0;
     }
 
+    /* M6：圆弧滚轮自带响应式几何（舞台高度 clamp + 卡片宽度由 JS 实测），无需窄屏 !important 补丁 */
     @media (max-width: 640px) {
-      #page-calendar .calendar-card-wrap {
-        max-width: 100% !important;
-        margin: 0 !important;
-      }
-      #page-calendar .calendar-header-box {
-        flex-direction: column !important;
-        align-items: flex-start !important;
-        gap: 8px !important;
-      }
-      #page-calendar .calendar-nav-box {
-        width: 100% !important;
-        justify-content: space-between !important;
-      }
-      #page-calendar .calendar-card {
-        padding-left: 4px !important;
-        padding-right: 4px !important;
-        padding-top: 16px !important;
-        padding-bottom: 20px !important;
-      }
-      #page-calendar .calendar-weekdays {
-        column-gap: 2.5px !important;
-      }
-      #page-calendar #calendarDaysGrid {
-        column-gap: 2.5px !important;
-        row-gap: 8px !important;
-      }
+      #page-wheel .wl-stage { height: clamp(232px, calc(100dvh - 462px), 348px); }
     }
 
-    /* 图2: 转盘4大模式药丸按钮移动端单排自适应与紧凑舞台优化 */
-    .mobile-mode #wheelModeGroup {
-      gap: 3px !important;
-    }
-    .mobile-mode #wheelModeGroup .pill-btn {
-      padding: 4px 6px !important;
-      font-size: 11px !important;
-    }
-    .mobile-mode #page-wheel .neo-card {
-      min-height: auto !important;
-      flex: 0 0 auto !important;
-      justify-content: flex-start !important;
-      padding: 12px 14px 14px !important;
-      margin-bottom: 12px !important;
-    }
-    .mobile-mode #page-wheel .neo-card > div:first-child {
-      margin-bottom: 6px !important;
-    }
-    .mobile-mode #page-wheel .wheel-stage {
-      flex: 0 0 auto !important;
-      justify-content: flex-start !important;
-      padding-top: 0 !important;
-      gap: 4px !important;
-    }
-    .mobile-mode #page-wheel .wheel-stage-center {
-      flex: 0 0 auto !important;
-      margin: 0 !important;
-      padding: 2px 0 0 !important;
-    }
-    .mobile-mode #page-wheel .wheel-chassis {
-      width: 332px !important;
-      height: 332px !important;
-      max-width: calc(100vw - 44px) !important;
-      margin: 4px auto 2px !important;
-    }
-    .mobile-mode #page-wheel .wheel-stage > div:last-child {
-      margin-top: 6px !important;
-      margin-bottom: 0 !important;
-    }
-    .mobile-mode #page-wheel #btnSpinBottom {
-      padding: 10px 18px !important;
-      font-size: 13.5px !important;
-    }
+    /* =========================================================================
+       M6（T-M6-2）饮食印章月历 + 餐饮消费与营养统计看板。
+       选择器全部以 .m6-* / #page-calendar / #page-statistics 限定；
+       颜色只用 18 语义 Token，字重仅 400/500/600/700，零蓝紫、零骨架 Emoji；
+       动效只动 transform / opacity（动效 #16）。
+       ========================================================================= */
 
-    @media (max-width: 640px) {
-      #wheelModeGroup {
-        gap: 3px !important;
+    /* ---- 月历页头 ---- */
+    .m6-cal-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:14px; }
+    .m6-cal-head-copy { min-width:0; flex:1 1 auto; }
+    .m6-cal-title { margin:0; font-family:var(--font-sans-ui); font-size:22px; font-weight:700; line-height:1.2; letter-spacing:-0.2px; color:var(--color-ink); white-space:nowrap; }
+    .m6-cal-legend { display:flex; align-items:center; gap:10px; margin:5px 0 0; font-size:11px; font-weight:500; line-height:1.2; color:var(--color-ink-secondary); white-space:nowrap; }
+    .m6-cal-legend-item { display:inline-flex; align-items:center; gap:4px; }
+    .m6-cal-legend-swatch-today { width:11px; height:11px; border-radius:4px; border:1.5px solid var(--color-apricot); background:var(--color-apricot-soft); flex-shrink:0; }
+    .m6-cal-legend-swatch-recorded { width:5px; height:5px; border-radius:9999px; background:var(--color-forest); flex-shrink:0; }
+    .m6-cal-nav { display:flex; align-items:center; gap:8px; flex-shrink:0; }
+    .m6-cal-nav .lip-icon-btn { width:38px; height:38px; flex-shrink:0; }
+    .m6-cal-month-label { min-width:104px; text-align:center; font-family:var(--font-sans-ui); font-size:14px; font-weight:700; line-height:1.2; color:var(--color-ink); white-space:nowrap; }
+    .m6-cal-month-label .m6-cal-month-num { font-family:var(--font-serif-display); font-weight:700; font-variant-numeric:tabular-nums lining-nums; }
+
+    /* ---- 月历卡与网格 ---- */
+    #page-calendar .m6-cal-card { padding:14px 12px 16px; margin:0 0 14px; }
+    .m6-cal-weekdays { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); column-gap:4px; margin:0 0 6px; text-align:center; font-family:var(--font-sans-ui); font-size:12px; font-weight:600; line-height:1.2; color:var(--color-ink-tertiary); }
+    #calendarDaysGrid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); column-gap:4px; row-gap:5px; }
+    #calendarDaysGrid > .m6-cal-spacer { pointer-events:none; }
+    #calendarDaysGrid > .m6-cal-day { position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; min-width:0; min-height:44px; padding:4px 2px; border-radius:var(--radius-tile); border:1.5px solid transparent; background:var(--color-card); color:var(--color-ink-secondary); cursor:pointer; transition:transform 120ms var(--lip-press-ease), border-color 120ms var(--lip-press-ease), background-color 120ms var(--lip-press-ease); }
+    #calendarDaysGrid > .m6-cal-day:active { transform:scale(0.94); }
+    #calendarDaysGrid > .m6-cal-day.m6-cal-future { color:var(--color-ink-tertiary); }
+    #calendarDaysGrid > .m6-cal-day[data-cal-recorded="true"] { background:var(--color-sage-soft); border-color:var(--color-border-lip); box-shadow:0 2px 0 var(--color-forest); }
+    #calendarDaysGrid > .m6-cal-day[data-cal-today="true"] { background:var(--color-apricot-soft); border-color:var(--color-apricot); }
+    #calendarDaysGrid > .m6-cal-day[data-cal-today="true"][data-cal-recorded="true"] { box-shadow:0 2px 0 var(--color-forest); }
+    .m6-cal-day-num { font-family:var(--font-serif-display); font-size:15px; font-weight:700; line-height:1; font-variant-numeric:tabular-nums lining-nums; color:inherit; }
+    #calendarDaysGrid > .m6-cal-day[data-cal-recorded="true"] .m6-cal-day-num { color:var(--color-forest); }
+    #calendarDaysGrid > .m6-cal-day[data-cal-today="true"] .m6-cal-day-num { color:var(--color-apricot-ink); }
+    .m6-cal-seal { width:5px; height:5px; border-radius:9999px; background:var(--color-forest); flex-shrink:0; }
+
+    /* 月份切换过渡（动效 #16 前半）：仅位移 + 透明度，结束后由 JS 清除类 */
+    @keyframes m6-cal-slide-left { from { transform:translate3d(-14px,0,0); opacity:0; } to { transform:translate3d(0,0,0); opacity:1; } }
+    @keyframes m6-cal-slide-right { from { transform:translate3d(14px,0,0); opacity:0; } to { transform:translate3d(0,0,0); opacity:1; } }
+    #calendarDaysGrid.m6-cal-enter-prev { animation:m6-cal-slide-left 400ms cubic-bezier(0.3,1.25,0.4,1) backwards; }
+    #calendarDaysGrid.m6-cal-enter-next { animation:m6-cal-slide-right 400ms cubic-bezier(0.3,1.25,0.4,1) backwards; }
+
+    /* ---- 统计页头 ---- */
+    .m6-stat-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:14px; }
+    .m6-stat-head-copy { min-width:0; flex:1 1 auto; }
+    .m6-stat-title { margin:0; font-family:var(--font-sans-ui); font-size:19px; font-weight:700; line-height:1.2; letter-spacing:-0.2px; color:var(--color-ink); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .m6-stat-head-range { display:flex; align-items:center; gap:6px; flex-shrink:0; }
+    .m6-range-chip { display:inline-flex; align-items:center; justify-content:center; min-height:36px; padding:0 12px; border-radius:var(--radius-chip); border:1.5px solid var(--color-border-lip); background:var(--color-card); color:var(--color-ink-secondary); font-family:var(--font-sans-ui); font-size:12px; font-weight:600; line-height:1; white-space:nowrap; flex-shrink:0; box-shadow:0 2px 0 var(--color-border-lip); transition:transform 120ms var(--lip-press-ease); }
+    .m6-range-chip:active { transform:translateY(2px); box-shadow:0 0 0 var(--color-border-lip); }
+    .m6-range-chip.active,
+    .m6-range-chip.is-active { background:var(--color-forest); border-color:var(--color-forest-deep); color:var(--color-canvas); box-shadow:0 2px 0 var(--color-forest-deep); }
+
+    /* ---- 4 维账单 2×2 卡 ---- */
+    .m6-kpi-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:0 0 14px; }
+    .m6-kpi-card { min-width:0; margin:0; padding:12px 14px; display:flex; flex-direction:column; gap:6px; }
+    .m6-kpi-label { display:flex; align-items:center; gap:5px; min-width:0; font-family:var(--font-sans-ui); font-size:11px; font-weight:600; line-height:1.2; color:var(--color-ink-secondary); white-space:nowrap; }
+    .m6-kpi-icon { display:inline-grid; place-items:center; flex-shrink:0; color:var(--color-ink-tertiary); }
+    .m6-kpi-figure { font-family:var(--font-serif-display); font-size:22px; font-weight:700; line-height:1.05; font-variant-numeric:tabular-nums lining-nums; color:var(--color-ink); white-space:nowrap; }
+    .m6-kpi-card[data-kpi="saved"] .m6-kpi-figure { color:var(--color-forest); }
+    .m6-kpi-sub { font-family:var(--font-sans-ui); font-size:12px; font-weight:500; line-height:1.3; color:var(--color-ink-secondary); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+    /* ---- 图表卡 ---- */
+    .m6-chart-card { min-width:0; margin:0 0 14px; padding:14px; }
+    .m6-chart-head { display:flex; flex-direction:column; gap:2px; margin:0 0 10px; min-width:0; }
+    .m6-chart-title-row { display:flex; align-items:center; justify-content:space-between; gap:8px; min-width:0; }
+    .m6-chart-title { display:flex; align-items:center; gap:6px; min-width:0; margin:0; font-family:var(--font-sans-ui); font-size:14px; font-weight:700; line-height:1.2; color:var(--color-ink); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .m6-chart-title-icon { display:inline-grid; place-items:center; flex-shrink:0; color:var(--color-ink-tertiary); }
+    .m6-active-readout { flex-shrink:0; min-height:24px; display:inline-flex; align-items:center; padding:0 9px; border-radius:var(--radius-chip); background:var(--color-sage-soft); color:var(--color-forest); font-family:var(--font-serif-display); font-size:11px; font-weight:700; line-height:1; font-variant-numeric:tabular-nums lining-nums; white-space:nowrap; }
+    .m6-stat-sub { margin:0; font-family:var(--font-sans-ui); font-size:11px; font-weight:400; line-height:1.35; color:var(--color-ink-secondary); }
+    .m6-stat-sub .font-serif-display { color:var(--color-ink); }
+    .m6-chart-body { width:100%; height:168px; }
+    .m6-chart-body svg { width:100%; height:100%; }
+    .m6-chart-body.is-stats-enter { animation:m6-stat-panel-in 320ms cubic-bezier(0.3,1.25,0.4,1) backwards; }
+    @keyframes m6-stat-panel-in { from { opacity:0; transform:translate3d(0,10px,0); } to { opacity:1; transform:translate3d(0,0,0); } }
+
+    /* ---- 图例（禁止换行：单颗不折字，容器可换排） ---- */
+    .m6-stat-legend { display:flex; flex-wrap:wrap; gap:6px; margin:10px 0 0; padding-top:10px; border-top:1.5px solid var(--color-border-lip); min-width:0; }
+    .m6-legend-item { display:inline-flex; align-items:center; gap:5px; min-height:36px; padding:0 10px; border-radius:var(--radius-chip); border:1.5px solid var(--color-border-lip); background:var(--color-card); font-family:var(--font-sans-ui); font-size:11px; font-weight:600; line-height:1; color:var(--color-ink-secondary); white-space:nowrap; flex-shrink:0; }
+    .m6-legend-dot { width:7px; height:7px; border-radius:9999px; background:var(--color-ink-tertiary); flex-shrink:0; }
+    .m6-legend-dot[data-legend-key="cook"] { background:var(--color-forest); }
+    .m6-legend-dot[data-legend-key="takeout"] { background:var(--color-apricot); }
+    .m6-legend-dot[data-legend-key="dinein"] { background:var(--color-leaf); }
+    .m6-legend-dot[data-legend-key="comfortable"] { background:var(--color-forest); }
+    .m6-legend-dot[data-legend-key="low"] { background:var(--color-apricot); }
+    .m6-legend-dot[data-legend-key="over"] { background:var(--color-danger); }
+    .m6-legend-value { font-family:var(--font-serif-display); font-size:12px; font-weight:700; font-variant-numeric:tabular-nums lining-nums; color:var(--color-ink); }
+
+    /* ---- 饱腹分段条 ---- */
+    .m6-satiety-card { min-width:0; margin:0; padding:14px; }
+    .m6-satiety-head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 10px; margin:0 0 10px; min-width:0; }
+    .m6-satiety-title { display:flex; align-items:center; gap:6px; min-width:0; margin:0; font-family:var(--font-sans-ui); font-size:14px; font-weight:700; line-height:1.2; color:var(--color-ink); white-space:nowrap; }
+    .m6-satiety-score { flex-shrink:0; font-family:var(--font-sans-ui); font-size:12px; font-weight:600; line-height:1.2; color:var(--color-ink-secondary); white-space:nowrap; }
+    #satietyBarContainer { display:flex; width:100%; height:14px; border-radius:9999px; overflow:hidden; background:var(--color-track); border:1.5px solid var(--color-border-lip); transform-origin:left center; }
+    #satietyBarContainer > [data-satiety-category] { transform-origin:left center; }
+    #satietyBarContainer.m6-satiety-enter { animation:m6-satiety-grow 400ms cubic-bezier(0.3,1.25,0.4,1) backwards; }
+    #satietyBarContainer > .m6-satiety-empty { flex:1 1 auto; display:flex; align-items:center; justify-content:center; font-family:var(--font-sans-ui); font-size:10px; font-weight:500; color:var(--color-ink-tertiary); white-space:nowrap; }
+    #satietyBarContainer > .m6-satiety-segment { flex:0 0 auto; height:100%; }
+    @keyframes m6-satiety-grow { from { transform:scaleX(0.6); opacity:0.5; } to { transform:scaleX(1); opacity:1; } }
+
+    /* ---- 柱状图蓄力生长（动效 #16 后半） ---- */
+    .m6-cal-bar-group { transform-box:fill-box; transform-origin:center bottom; }
+    .m6-cal-bar-group.m6-bar-grow { animation:m6-bar-grow 400ms cubic-bezier(0.3,1.25,0.4,1) backwards; animation-delay:var(--m6-bar-delay,0ms); }
+    @keyframes m6-bar-grow { from { transform:scaleY(0.85); opacity:0.4; } to { transform:scaleY(1); opacity:1; } }
+    .m6-cal-bar-group[tabindex="0"] { cursor:pointer; outline:none; }
+    .m6-cal-bar-group[tabindex="0"]:focus-visible { outline:2px solid var(--color-forest); outline-offset:2px; }
+    .m6-cal-bar-group.is-selected rect[data-calories] { stroke:var(--color-forest); stroke-width:1.5; }
+    .m6-cal-bar-group[data-is-today="true"].is-selected rect[data-calories] { stroke:var(--color-apricot-ink); }
+    .m6-svg-num { font-family:var(--font-serif-display); font-weight:700; font-variant-numeric:tabular-nums lining-nums; }
+    .m6-svg-label { font-family:var(--font-sans-ui); font-weight:500; }
+
+    /* ---- 动效 #16 无障碍降级：位移/生长归零，功能保留 ---- */
+    @media (prefers-reduced-motion: reduce) {
+      #calendarDaysGrid.m6-cal-enter-prev,
+      #calendarDaysGrid.m6-cal-enter-next,
+      .m6-chart-body.is-stats-enter,
+      #satietyBarContainer.m6-satiety-enter,
+      .m6-cal-bar-group.m6-bar-grow {
+        animation: none;
       }
-      #wheelModeGroup .pill-btn {
-        padding: 4px 6px !important;
-        font-size: 11px !important;
-      }
-      #page-wheel .neo-card {
-        min-height: auto !important;
-        flex: 0 0 auto !important;
-        justify-content: flex-start !important;
-        padding: 12px 14px 14px !important;
-        margin-bottom: 12px !important;
-      }
-      #page-wheel .neo-card > div:first-child {
-        margin-bottom: 6px !important;
-      }
-      #page-wheel .wheel-stage {
-        flex: 0 0 auto !important;
-        justify-content: flex-start !important;
-        padding-top: 0 !important;
-        gap: 4px !important;
-      }
-      #page-wheel .wheel-stage-center {
-        flex: 0 0 auto !important;
-        margin: 0 !important;
-        padding: 2px 0 0 !important;
-      }
-      #page-wheel .wheel-chassis {
-        width: 332px !important;
-        height: 332px !important;
-        max-width: calc(100vw - 44px) !important;
-        margin: 4px auto 2px !important;
-      }
-      #page-wheel .wheel-stage > div:last-child {
-        margin-top: 6px !important;
-        margin-bottom: 0 !important;
-      }
-      #page-wheel #btnSpinBottom {
-        padding: 10px 18px !important;
-        font-size: 13.5px !important;
-      }
+      #calendarDaysGrid > .m6-cal-day { transition:none; }
     }
 
     /* 排餐卡片: 菜名主题感知（M5-3 已移除 plan-desktop/mobile/inline-edit/col-edit 死类） */
@@ -2180,56 +2516,18 @@
       box-shadow: none !important;
     }
 
-    /* 转盘底盘 / GO 键 / SVG 衬底：随主题变量自动切换 */
-    .wheel-chassis {
-      background: var(--color-canvas);
-      border: 3px solid var(--color-border-lip);
-      box-shadow: none;
-    }
-    html[data-theme="dark"] .wheel-chassis {
-      background-color: var(--color-canvas) !important;
-      border-color: var(--color-border-lip) !important;
-      box-shadow: none !important;
-    }
-    .wheel-go-btn {
+    /* M6 圆弧滚轮：全部走语义 Token，深色自动跟随，零额外覆写；GO 键唇色在深色下同步提亮 */
+    html[data-theme="dark"] #page-wheel .wheel-go-btn {
       background: var(--color-forest);
-      border: 1.5px solid var(--color-forest-deep);
-      box-shadow: 0 var(--lip-button) 0 var(--color-forest-deep);
+      border-color: var(--color-forest-deep);
       color: var(--color-canvas);
-      font-weight: 700;
+      box-shadow: 0 3px 0 var(--color-forest-deep);
     }
-    .wheel-go-btn:hover {
-      transform: translate(-50%, -50%);
-      box-shadow: 0 var(--lip-button) 0 var(--color-forest-deep);
+    html[data-theme="dark"] .wl-winner-back {
+      box-shadow:
+        inset 0 0 0 4px var(--color-card),
+        0 4px 0 var(--color-forest-deep);
     }
-    .wheel-go-btn:active {
-      transform: translate(-50%, calc(-50% + var(--lip-button)));
-      box-shadow: 0 0 0 var(--color-forest-deep);
-    }
-    html[data-theme="dark"] .wheel-go-btn {
-      background: var(--color-forest) !important;
-      border-color: var(--color-forest-deep) !important;
-      color: var(--color-canvas) !important;
-      box-shadow: 0 var(--lip-button) 0 var(--color-forest-deep) !important;
-    }
-    .wheel-svg-base-fill { fill: var(--color-canvas); }
-    .wheel-svg-base-ring { stroke: var(--color-border-lip); }
-    .wheel-svg-base-dash { stroke: var(--color-apricot); }
-    .wheel-svg-separator { stroke: var(--color-canvas); }
-    .wheel-svg-center-fill { fill: var(--color-canvas); stroke: var(--color-border-lip); }
-    .wheel-svg-empty-fill { fill: var(--color-track); }
-    .wheel-svg-empty-icon { fill: var(--color-ink-secondary); }
-    .wheel-svg-empty-title { fill: var(--color-ink); }
-    .wheel-svg-empty-hint { fill: var(--color-ink-secondary); }
-    html[data-theme="dark"] .wheel-svg-base-fill { fill: var(--color-canvas); }
-    html[data-theme="dark"] .wheel-svg-base-ring { stroke: var(--color-border-lip); }
-    html[data-theme="dark"] .wheel-svg-base-dash { stroke: var(--color-apricot); }
-    html[data-theme="dark"] .wheel-svg-separator { stroke: var(--color-canvas); }
-    html[data-theme="dark"] .wheel-svg-center-fill { fill: var(--color-canvas); stroke: var(--color-border-lip); }
-    html[data-theme="dark"] .wheel-svg-empty-fill { fill: var(--color-track); }
-    html[data-theme="dark"] .wheel-svg-empty-icon { fill: var(--color-ink-secondary); }
-    html[data-theme="dark"] .wheel-svg-empty-title { fill: var(--color-ink); }
-    html[data-theme="dark"] .wheel-svg-empty-hint { fill: var(--color-ink-secondary); }
 
     /* Bento 搜索高亮与逾期排餐卡 */
     .bento-combobox-item:hover,
@@ -6783,56 +7081,53 @@
            【模块 2: 菜谱推荐 / 实体圆转盘与撒花】
            ============================================================== -->
       <section class="view-panel" id="page-wheel">
-        <div class="neo-card p-5 text-center flex-1 flex flex-col justify-between min-h-[calc(100vh-140px)]">
-          <div class="flex flex-col sm:flex-row items-center justify-between gap-2.5 mb-4">
-            <h2 class="text-base font-black m-0">菜谱推荐</h2>
-            <div class="flex items-center gap-1 sm:gap-1.5 w-full sm:w-auto justify-center flex-nowrap" id="wheelModeGroup">
-              <button class="pill-btn active text-[11px] sm:text-xs py-1 px-2 sm:px-3 flex-1 sm:flex-none justify-center whitespace-nowrap" id="btnWheelMode-all" onclick="setWheelCandidateMode('all')">全选混抽</button>
-              <button class="pill-btn text-[11px] sm:text-xs py-1 px-2 sm:px-3 flex-1 sm:flex-none justify-center whitespace-nowrap" id="btnWheelMode-cook" onclick="setWheelCandidateMode('cook')">仅下厨</button>
-              <button class="pill-btn text-[11px] sm:text-xs py-1 px-2 sm:px-3 flex-1 sm:flex-none justify-center whitespace-nowrap" id="btnWheelMode-dinein" onclick="setWheelCandidateMode('dinein')">仅堂食</button>
-              <button class="pill-btn text-[11px] sm:text-xs py-1 px-2 sm:px-3 flex-1 sm:flex-none justify-center whitespace-nowrap" id="btnWheelMode-takeout" onclick="setWheelCandidateMode('takeout')">仅外卖</button>
+        <div class="wl-page">
+          <header class="m5-page-head wl-head">
+            <div class="m5-page-head-copy">
+              <h2 class="m5-page-title">今天吃什么</h2>
+              <p class="m5-page-sub">候选 <span id="wheelCandidateCount" class="font-serif-display">0</span> 项<span aria-hidden="true"> · </span><span id="wheelModeStatus">全部混抽</span></p>
             </div>
+            <button type="button" class="lip-icon-btn" id="wheelRefreshBtn" aria-label="刷新候选" onclick="updateWheelCandidates()">
+              <span aria-hidden="true" data-dafan-icon="refresh" data-dafan-icon-size="16"></span>
+            </button>
+          </header>
+
+          <div class="m5-squiggle-tabs wl-mode-tabs" id="wheelModeGroup" role="tablist" aria-label="推荐范围">
+            <button type="button" class="m5-squiggle-tab is-active" role="tab" id="btnWheelMode-all" aria-selected="true" aria-pressed="true" onclick="setWheelCandidateMode('all')">
+              <span class="m5-squiggle-label">全部</span>
+              <span class="m5-squiggle-line" aria-hidden="true"><span data-dafan-illustration="squiggle" data-dafan-illustration-size="36" data-dafan-illustration-stroke="1.5"></span></span>
+            </button>
+            <button type="button" class="m5-squiggle-tab" role="tab" id="btnWheelMode-cook" aria-selected="false" aria-pressed="false" onclick="setWheelCandidateMode('cook')">
+              <span class="m5-squiggle-label">下厨</span>
+              <span class="m5-squiggle-line" aria-hidden="true"><span data-dafan-illustration="squiggle" data-dafan-illustration-size="36" data-dafan-illustration-stroke="1.5"></span></span>
+            </button>
+            <button type="button" class="m5-squiggle-tab" role="tab" id="btnWheelMode-dinein" aria-selected="false" aria-pressed="false" onclick="setWheelCandidateMode('dinein')">
+              <span class="m5-squiggle-label">堂食</span>
+              <span class="m5-squiggle-line" aria-hidden="true"><span data-dafan-illustration="squiggle" data-dafan-illustration-size="36" data-dafan-illustration-stroke="1.5"></span></span>
+            </button>
+            <button type="button" class="m5-squiggle-tab" role="tab" id="btnWheelMode-takeout" aria-selected="false" aria-pressed="false" onclick="setWheelCandidateMode('takeout')">
+              <span class="m5-squiggle-label">外卖</span>
+              <span class="m5-squiggle-line" aria-hidden="true"><span data-dafan-illustration="squiggle" data-dafan-illustration-size="36" data-dafan-illustration-stroke="1.5"></span></span>
+            </button>
           </div>
 
-          <!-- 转盘舞台区域 -->
-          <div class="wheel-stage">
-            <div class="wheel-stage-center flex-1 flex flex-col items-center justify-center w-full my-auto py-2 sm:py-3">
-              <!-- 1. 静态便当底盘: 纯粹柔和环境阴影，固定在下方，绝对不随转盘旋转 -->
-              <div class="wheel-chassis" id="wheelChassis">
-                
-                <!-- 顶部蜜桃指示指针 (温润无黑线) -->
-                <div class="wheel-pin" id="wheelPin">
-                  <svg viewBox="0 0 32 40" width="32" height="40">
-                    <polygon points="4,2 28,2 16,36" fill="#FF6B57" stroke="#FFE4DE" stroke-width="1.5" />
-                    <circle cx="16" cy="11" r="4.5" fill="#FFC53D" stroke="#FFFFFF" stroke-width="1" />
-                  </svg>
-                </div>
-
-                <!-- 2. 动态转子盘面 (Rotating Rotor): 扇区用奶油白分界线隔开，零黑边 -->
-                <div class="wheel-rotor" id="wheelRotor">
-                  <svg viewBox="0 0 320 320" width="100%" height="100%">
-                    <!-- 便当盘衬底 -->
-                    <circle cx="160" cy="160" r="156" class="wheel-svg-base-fill" />
-                    <circle cx="160" cy="160" r="150" fill="none" class="wheel-svg-base-ring" stroke-width="2" />
-                    <circle cx="160" cy="160" r="144" fill="none" class="wheel-svg-base-dash" stroke-width="1.5" stroke-dasharray="6, 8" />
-
-                    <!-- 扇区由 renderWheelSlices 依据真实候选动态绘制 -->
-                    <circle cx="160" cy="160" r="38" class="wheel-svg-center-fill" stroke-width="2" />
-                  </svg>
-                </div>
-
-                <!-- 3. 中心固定 GO 按钮 (白胖软糯梅子小饭团造型，正立不转) -->
-                <button class="wheel-go-btn" id="wheelGoBtn" onclick="triggerSpin()" aria-label="开始菜谱推荐">
-                  <span id="wheelGoText">GO</span>
-                </button>
-              </div>
+          <div class="wl-stage" id="wheelStage" role="group" aria-label="料理候选滚轮">
+            <div class="wl-ticks" id="wheelTicks" aria-hidden="true"></div>
+            <div class="wl-rotor" id="wheelRotor" role="listbox" aria-label="候选料理卡片"></div>
+            <span class="wl-go-anchor" aria-hidden="true"></span>
+            <div class="wl-empty hidden" id="wheelEmptyState" role="status">
+              <span class="wl-empty-art" id="wheelEmptyArt" aria-hidden="true" data-dafan-illustration="empty-recipe" data-dafan-illustration-size="96" data-dafan-illustration-stroke="1.75"></span>
+              <h3 class="wl-empty-title" id="wheelEmptyTitle">暂无可推荐候选</h3>
+              <p class="wl-empty-desc" id="wheelEmptyDesc">去添加一些菜谱，再来抽一次</p>
+              <button type="button" class="lip-btn-secondary wl-empty-btn" id="wheelEmptyAction" onclick="switchPage('recipes')">去加菜谱</button>
             </div>
+            <button type="button" class="wheel-go-btn" id="wheelGoBtn" onclick="triggerSpin()" aria-label="开始菜谱推荐">
+              <span id="wheelGoText">GO</span>
+            </button>
+          </div>
 
-            <div class="w-full flex justify-center mt-2 mb-1">
-              <button class="neo-btn-primary w-full max-w-sm py-3 text-sm font-black" id="btnSpinBottom" onclick="triggerSpin()">
-                开始推荐
-              </button>
-            </div>
+          <div class="wl-foot">
+            <button type="button" class="lip-button wl-spin-btn" id="btnSpinBottom" onclick="triggerSpin()">开始推荐</button>
           </div>
         </div>
       </section>
@@ -7100,22 +7395,30 @@
            ============================================================== -->
       <section class="view-panel" id="page-calendar">
         <div class="calendar-card-wrap">
-          <div class="calendar-header-box flex items-center justify-between mb-4">
-            <div>
-              <h2 class="text-lg font-black m-0">饮食大日历</h2>
+          <header class="m6-cal-head">
+            <div class="m6-cal-head-copy">
+              <h2 class="m6-cal-title">饮食日历</h2>
+              <p class="m6-cal-legend">
+                <span class="m6-cal-legend-item"><span class="m6-cal-legend-swatch-today" aria-hidden="true"></span>今日</span>
+                <span class="m6-cal-legend-item"><span class="m6-cal-legend-swatch-recorded" aria-hidden="true"></span>已打卡</span>
+              </p>
             </div>
-            <div class="calendar-nav-box flex items-center gap-2">
-              <button class="pill-btn py-1 px-3 text-xs" onclick="changeCalendarMonth(-1)" aria-label="上个月">◀ 上个月</button>
-              <span class="text-xs font-black px-2 whitespace-nowrap flex-shrink-0" id="calendarCurrentMonthLabel"></span>
-              <button class="pill-btn py-1 px-3 text-xs" onclick="changeCalendarMonth(1)" aria-label="下个月">下个月 ▶</button>
+            <div class="m6-cal-nav">
+              <button type="button" class="lip-icon-btn" onclick="changeCalendarMonth(-1)" aria-label="上个月">
+                <span aria-hidden="true" data-dafan-icon="chevron-left" data-dafan-icon-size="18"></span>
+              </button>
+              <span class="m6-cal-month-label" id="calendarCurrentMonthLabel"></span>
+              <button type="button" class="lip-icon-btn" onclick="changeCalendarMonth(1)" aria-label="下个月">
+                <span aria-hidden="true" data-dafan-icon="chevron-right" data-dafan-icon-size="18"></span>
+              </button>
             </div>
-          </div>
+          </header>
 
-          <div class="neo-card p-4 calendar-card">
-            <div class="grid grid-cols-7 gap-1 sm:gap-2 text-xs font-black mb-2 text-stone-400 text-center calendar-weekdays">
+          <div class="lip-card m6-cal-card">
+            <div class="m6-cal-weekdays" aria-hidden="true">
               <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
             </div>
-            <div class="grid grid-cols-7 gap-1 sm:gap-2 text-xs" id="calendarDaysGrid">
+            <div id="calendarDaysGrid" role="grid" aria-label="饮食打卡月历">
               <!-- 动态生成日历网格 -->
             </div>
           </div>
@@ -7126,86 +7429,79 @@
            【模块 10: 统计分析】
            ============================================================== -->
       <section class="view-panel" id="page-statistics">
-        <div class="flex items-center justify-between mb-4">
-          <div>
-            <div class="flex items-center gap-2">
-              <h2 class="text-lg font-black m-0 text-[#2D2621]">餐饮消费与营养洞察</h2>
-            </div>
+        <header class="m6-stat-head">
+          <div class="m6-stat-head-copy">
+            <h2 class="m6-stat-title">饮食与消费统计</h2>
           </div>
-          <div class="flex items-center gap-1.5">
-            <button class="pill-btn active text-xs py-1 px-3" id="btnStatsRangeMonth" onclick="switchStatsRange('month')">本月视角</button>
-            <button class="pill-btn text-xs py-1 px-3" id="btnStatsRangeWeek" onclick="switchStatsRange('week')">近 7 天</button>
+          <div class="m6-stat-head-range" role="group" aria-label="统计周期">
+            <button type="button" class="m6-range-chip active" id="btnStatsRangeMonth" aria-pressed="true" onclick="switchStatsRange('month')">本月</button>
+            <button type="button" class="m6-range-chip" id="btnStatsRangeWeek" aria-pressed="false" onclick="switchStatsRange('week')">近 7 天</button>
           </div>
-        </div>
+        </header>
 
         <!-- 4 维餐饮消费与下厨节约账单卡 -->
-        <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 mb-4">
-          <div class="neo-card p-3.5 text-center m-0 border-l-4 border-l-[#FF6B57]">
-            <span class="text-[11px] text-stone-400 font-bold block mb-1">💰 餐饮总支出</span>
-            <span class="text-xl font-black text-[#FF6B57]" id="statTotalExpense"></span>
-            <span class="text-[10px] text-stone-400 block mt-1" id="statExpenseSub"></span>
+        <div class="m6-kpi-grid">
+          <div class="lip-card m6-kpi-card" data-kpi="total">
+            <span class="m6-kpi-label"><span class="m6-kpi-icon" data-dafan-icon="utensils" data-dafan-icon-size="14" aria-hidden="true"></span>餐饮总支出</span>
+            <span class="m6-kpi-figure font-serif-display" id="statTotalExpense"></span>
+            <span class="m6-kpi-sub" id="statExpenseSub"></span>
           </div>
-          <div class="neo-card p-3.5 text-center m-0 border-l-4 border-l-[#D97706]">
-            <span class="text-[11px] text-stone-400 font-bold block mb-1">🛵 外卖花费</span>
-            <span class="text-xl font-black text-[#D97706]" id="statTakeoutExpense"></span>
-            <span class="text-[10px] text-stone-400 block mt-1" id="statTakeoutCount"></span>
+          <div class="lip-card m6-kpi-card" data-kpi="takeout">
+            <span class="m6-kpi-label"><span class="m6-kpi-icon" data-dafan-icon="basket" data-dafan-icon-size="14" aria-hidden="true"></span>外卖花费</span>
+            <span class="m6-kpi-figure font-serif-display" id="statTakeoutExpense"></span>
+            <span class="m6-kpi-sub" id="statTakeoutCount"></span>
           </div>
-          <div class="neo-card p-3.5 text-center m-0 border-l-4 border-l-[#7C3AED]">
-            <span class="text-[11px] text-stone-400 font-bold block mb-1">🍽️ 堂食聚餐</span>
-            <span class="text-xl font-black text-[#7C3AED]" id="statDineInExpense"></span>
-            <span class="text-[10px] text-stone-400 block mt-1" id="statDineInCount"></span>
+          <div class="lip-card m6-kpi-card" data-kpi="dinein">
+            <span class="m6-kpi-label"><span class="m6-kpi-icon" data-dafan-icon="store" data-dafan-icon-size="14" aria-hidden="true"></span>堂食聚餐</span>
+            <span class="m6-kpi-figure font-serif-display" id="statDineInExpense"></span>
+            <span class="m6-kpi-sub" id="statDineInCount"></span>
           </div>
-          <div class="neo-card p-3.5 text-center m-0 border-l-4 border-l-[#2E7D32]">
-            <span class="text-[11px] text-stone-400 font-bold block mb-1">🍳 自烹预估节约</span>
-            <span class="text-xl font-black text-[#2E7D32]" id="statSavedExpense"></span>
-            <span class="text-[10px] text-stone-400 block mt-1" id="statCookCount"></span>
+          <div class="lip-card m6-kpi-card" data-kpi="saved">
+            <span class="m6-kpi-label"><span class="m6-kpi-icon" data-dafan-icon="pot" data-dafan-icon-size="14" aria-hidden="true"></span>自烹预估节约</span>
+            <span class="m6-kpi-figure font-serif-display" id="statSavedExpense"></span>
+            <span class="m6-kpi-sub" id="statCookCount"></span>
           </div>
         </div>
 
-        <!-- 核心图表行：近 7 天卡路里每日柱状趋势 & 就餐渠道分布环形图 -->
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-3 mb-4">
-          <!-- 左侧：近 7 天热量摄入趋势图 -->
-          <div class="neo-card p-4 m-0 lg:col-span-2">
-            <div class="flex items-center justify-between mb-2">
-              <div class="flex items-center gap-2">
-                <span class="text-base">📊</span>
-                <h4 class="text-xs font-black text-stone-700 m-0">每日卡路里摄入走势 (kcal)</h4>
-              </div>
-              <span class="text-[10px] text-stone-400">虚线为 2000 kcal 通用参考基准（非个人目标）</span>
+        <!-- 卡路里每日柱状趋势 -->
+        <div class="lip-card m6-chart-card">
+          <div class="m6-chart-head">
+            <div class="m6-chart-title-row">
+              <h4 class="m6-chart-title"><span class="m6-chart-title-icon" data-dafan-icon="statistics" data-dafan-icon-size="15" aria-hidden="true"></span>每日热量走势 (kcal)</h4>
+              <span class="m6-active-readout font-serif-display" id="calorieActiveReadout" aria-live="polite"></span>
             </div>
-            <div class="w-full h-44 mt-2" id="chartCalorieTrendWrap">
-              <!-- SVG 动态折线/柱状图 -->
+            <p class="m6-stat-sub" id="calorieReferenceHint">虚线为 <span class="font-serif-display">2000</span> kcal 通用参考基准（非个人目标）</p>
+          </div>
+          <div class="m6-chart-body" id="chartCalorieTrendWrap">
+            <!-- SVG 动态柱状图 -->
+          </div>
+        </div>
+
+        <!-- 就餐方式渠道分布环形图 -->
+        <div class="lip-card m6-chart-card">
+          <div class="m6-chart-head">
+            <div class="m6-chart-title-row">
+              <h4 class="m6-chart-title"><span class="m6-chart-title-icon" data-dafan-icon="check-circle" data-dafan-icon-size="15" aria-hidden="true"></span>就餐渠道构成分布</h4>
             </div>
           </div>
-
-          <!-- 右侧：就餐方式渠道分布环形图 -->
-          <div class="neo-card p-4 m-0">
-            <div class="flex items-center gap-2 mb-2">
-              <span class="text-base">🍩</span>
-              <h4 class="text-xs font-black text-stone-700 m-0">就餐渠道构成分布</h4>
-            </div>
-            <div class="w-full h-44 flex items-center justify-center" id="chartChannelDonutWrap">
-              <!-- SVG 动态环形图 -->
-            </div>
-            <div class="flex items-center justify-around text-[10px] font-bold text-stone-500 pt-1 border-t border-[#F0E8DC]">
-              <span class="text-[#2E7D32]">● 自烹 <span id="statPctCook">—</span></span>
-              <span class="text-[#D97706]">● 外卖 <span id="statPctTakeout">—</span></span>
-              <span class="text-[#7C3AED]">● 堂食 <span id="statPctDineIn">—</span></span>
-            </div>
+          <div class="m6-chart-body" id="chartChannelDonutWrap">
+            <!-- SVG 动态环形图 -->
+          </div>
+          <div id="channelLegendList" class="m6-stat-legend" role="list" aria-label="就餐渠道图例">
+            <span class="m6-legend-item" role="listitem"><span class="m6-legend-dot" data-legend-key="cook" aria-hidden="true"></span>自烹<span class="m6-legend-value" id="statPctCook">—</span></span>
+            <span class="m6-legend-item" role="listitem"><span class="m6-legend-dot" data-legend-key="takeout" aria-hidden="true"></span>外卖<span class="m6-legend-value" id="statPctTakeout">—</span></span>
+            <span class="m6-legend-item" role="listitem"><span class="m6-legend-dot" data-legend-key="dinein" aria-hidden="true"></span>堂食<span class="m6-legend-value" id="statPctDineIn">—</span></span>
           </div>
         </div>
 
         <!-- 饱腹感健康达标分析条 -->
-        <div class="neo-card p-4 m-0">
-          <div class="flex items-center justify-between mb-2">
-            <div class="flex items-center gap-2">
-              <span class="text-base">🥗</span>
-              <h4 class="text-xs font-black text-stone-700 m-0">八分饱黄金舒适度达标比</h4>
-            </div>
-            <span class="text-xs font-black text-[#FF6B57]" id="statSatietyScore"></span>
+        <div class="lip-card m6-satiety-card">
+          <div class="m6-satiety-head">
+            <h4 class="m6-satiety-title"><span class="m6-chart-title-icon" data-dafan-icon="flame" data-dafan-icon-size="15" aria-hidden="true"></span>八分饱舒适度达标</h4>
+            <span class="m6-satiety-score" id="statSatietyScore"></span>
           </div>
-          <div class="w-full h-3.5 bg-stone-100 rounded-full overflow-hidden flex border border-[#F0E8DC]" id="satietyBarContainer"></div>
-          <div class="flex justify-between text-[10.5px] font-bold text-stone-500 mt-2"></div>
+          <div id="satietyBarContainer" role="img" aria-label="饱腹度分段分布"></div>
+          <div id="satietyLegendList" class="m6-stat-legend" role="list" aria-label="饱腹度图例"></div>
         </div>
       </section>
 
@@ -7626,25 +7922,36 @@
     <!-- 10. 转盘命中高光卡弹窗 (Winner Decision Modal) -->
     <div id="modalWheelWinner" class="hidden fixed inset-0 z-[150] flex items-center justify-center p-4">
       <div class="fixed inset-0 modal-backdrop" onclick="event.stopPropagation()"></div>
-      <div class="modal-dialog m4-panel relative w-full max-w-sm z-10 text-center">
-        <button type="button" class="lip-icon-btn wheel-winner-close-btn absolute top-3 right-3 z-20" onclick="BentoModal.close()" aria-label="关闭">
-          <span aria-hidden="true" data-dafan-icon="close" data-dafan-icon-size="17"></span>
-        </button>
-        <div class="m4-icon-tile is-warm mx-auto mt-1 mb-2" style="width: 56px; height: 56px; font-size: 28px;" id="winnerModalIcon">
-          🍱
-        </div>
-        <span class="m4-winner-badge mx-auto">
-          <span aria-hidden="true" data-dafan-icon="sparkles" data-dafan-icon-size="12"></span>已选中推荐
-        </span>
-        <h3 class="m4-title mt-1.5" id="winnerModalTitle"></h3>
-        <p class="m4-subtitle mb-3" id="winnerModalSub"></p>
-
-        <div class="m4-action-stack mt-1">
-          <button type="button" class="lip-btn-primary" onclick="confirmWheelWinner()">查看详情</button>
-          <button type="button" class="lip-btn-secondary" onclick="addWheelWinnerToPlan()">排入计划</button>
-          <div class="m4-action-pair">
-            <button type="button" class="m4-chip m4-chip-muted justify-center min-h-[40px] text-[12px]" onclick="spinAgain()">换一个</button>
-            <button type="button" class="m4-chip m4-chip-danger justify-center min-h-[40px] text-[12px]" onclick="excludeCurrentWinnerAndSpin()">排除再转</button>
+      <div class="modal-dialog m4-panel wl-winner-panel relative w-full max-w-sm z-10 text-center">
+        <div class="wl-winner-scene" id="winnerFlipScene">
+          <div class="wl-winner-flip" id="winnerFlipCard">
+            <!-- 盲盒铭牌背面（初始朝向） -->
+            <div class="wl-winner-face wl-winner-back" id="winnerFlipBack">
+              <span class="wl-winner-seal" aria-hidden="true" data-dafan-icon="pot" data-dafan-icon-size="28"></span>
+              <span class="wl-winner-spark" aria-hidden="true" data-dafan-icon="sparkles" data-dafan-icon-size="14"></span>
+              <p class="wl-winner-back-title">今日主厨签</p>
+              <p class="wl-winner-back-sub">翻开看看今天的推荐</p>
+            </div>
+            <!-- 揭晓正面 -->
+            <div class="wl-winner-face wl-winner-front" id="winnerFlipFront">
+              <button type="button" class="lip-icon-btn wheel-winner-close-btn" onclick="BentoModal.close()" aria-label="关闭">
+                <span aria-hidden="true" data-dafan-icon="close" data-dafan-icon-size="17"></span>
+              </button>
+              <div class="m4-icon-tile is-warm wl-winner-icon" id="winnerModalIcon">🍱</div>
+              <span class="m4-winner-badge">
+                <span aria-hidden="true" data-dafan-icon="sparkles" data-dafan-icon-size="12"></span>已选中推荐
+              </span>
+              <h3 class="m4-title" id="winnerModalTitle"></h3>
+              <p class="m4-subtitle" id="winnerModalSub"></p>
+              <div class="wl-winner-actions">
+                <button type="button" class="lip-btn-primary" onclick="confirmWheelWinner()">查看详情</button>
+                <button type="button" class="lip-btn-secondary" onclick="addWheelWinnerToPlan()">排入计划</button>
+                <div class="wl-winner-aux">
+                  <button type="button" class="m4-chip m4-chip-muted" onclick="spinAgain()">换一个</button>
+                  <button type="button" class="m4-chip m4-chip-danger" onclick="excludeCurrentWinnerAndSpin()">排除再抽</button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -10832,10 +11139,16 @@
           BentoAudioManager.stopAllTimerAlarms();
         }
 
-        // 关闭 wheelWinner 时停止对应的 winner 音频
+        // 关闭 wheelWinner 时停止对应的 winner 音频，并复位 3D 翻牌（下次打开重新从背面翻开）
         if (top && top.name === 'wheelWinner') {
           if (typeof BentoAudioManager !== 'undefined') {
             BentoAudioManager.stopWheelWinner();
+          }
+          const flipCard = document.getElementById('winnerFlipCard');
+          if (flipCard) {
+            flipCard.classList.remove('is-revealed');
+            flipCard.style.transition = 'none';
+            flipCard.style.transform = 'rotateY(0deg)';
           }
         }
 
@@ -12759,6 +13072,7 @@
         } else {
           if (subEl) subEl.innerText = item.sub || '私房治愈菜谱 · 自烹佳品';
         }
+        driveWheelWinnerFlip();
       },
 
       // 10.5 🛒 采购清单表单装配（新建 / 编辑回填）
@@ -15290,8 +15604,30 @@
       }
     }
 
+    // 日历切换方向：内置与 adapter 视图共用同一份「最近一次切换方向」，
+    // 供两侧渲染器起播动效 #16 的位移过渡。
+    let calendarSlideDirection = 0;
+
+    function applyCalendarMonthTransition(grid, direction) {
+      if (!grid || !direction) return;
+      grid.classList.remove('m6-cal-enter-prev', 'm6-cal-enter-next');
+      // 强制一次样式计算，保证连续切换时动画可以重新起播
+      void grid.offsetWidth;
+      grid.classList.add(direction < 0 ? 'm6-cal-enter-prev' : 'm6-cal-enter-next');
+      const clear = () => {
+        grid.classList.remove('m6-cal-enter-prev', 'm6-cal-enter-next');
+      };
+      grid.addEventListener('animationend', clear, { once: true });
+      // 兜底：动画被降级（reduce / animation:none）时不会有 animationend
+      window.setTimeout(clear, 480);
+    }
+
     function changeCalendarMonth(delta) {
-      currentCalendarMonth += delta;
+      const step = Math.trunc(Number(delta)) || 0;
+      // 方向记录：delta < 0 上月左滑入，delta > 0 下月右滑入
+      calendarSlideDirection = step < 0 ? -1 : step > 0 ? 1 : 0;
+      window.__dafanCalendarSlideDirection = calendarSlideDirection;
+      currentCalendarMonth += step;
       if (currentCalendarMonth > 12) {
         currentCalendarMonth = 1;
         currentCalendarYear++;
@@ -15299,12 +15635,19 @@
         currentCalendarMonth = 12;
         currentCalendarYear--;
       }
-      renderCalendar();
+      renderCalendar({ animate: true });
     }
 
-    function renderCalendar() {
+    function renderCalendar(options = {}) {
       const label = document.getElementById('calendarCurrentMonthLabel');
-      if (label) label.innerText = `${currentCalendarYear}年 ${currentCalendarMonth}月`;
+      if (label) {
+        // 结构：年/月数字段衬线等宽，中文单位走无衬线；textContent 仍为「YYYY年 M月」兼容既有读取
+        label.replaceChildren();
+        const yearPart = createDomElement('span', 'm6-cal-month-num', String(currentCalendarYear));
+        label.append(yearPart, document.createTextNode('年 '));
+        const monthPart = createDomElement('span', 'm6-cal-month-num', String(currentCalendarMonth));
+        label.append(monthPart, document.createTextNode('月'));
+      }
 
       const grid = document.getElementById('calendarDaysGrid');
       if (!grid) return;
@@ -15321,35 +15664,44 @@
 
       const fragment = document.createDocumentFragment();
       for (let i = 0; i < firstDayOffset; i++) {
-        fragment.append(createDomElement('div', 'aspect-square h-auto rounded-xl sm:rounded-2xl bg-transparent border-0 pointer-events-none'));
+        const spacer = createDomElement('div', 'm6-cal-spacer');
+        spacer.setAttribute('aria-hidden', 'true');
+        fragment.append(spacer);
       }
 
       for (let day = 1; day <= daysInMonth; day++) {
         const dateKey = `${currentCalendarYear}-${String(currentCalendarMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-        // 今日高亮按真实本地日期匹配，绝不写死 2026-09-11
+        // 今日高亮按真实本地日期匹配，绝不写死固定日期
         const isToday =
           currentCalendarYear === todayParts.year && currentCalendarMonth === todayParts.month && day === todayParts.day;
         const hasRecord = activeRecords.some((r) => r.date === dateKey);
+        const isFuture = new Date(currentCalendarYear, currentCalendarMonth - 1, day).getTime() >
+          new Date(todayParts.year, todayParts.month - 1, todayParts.day).getTime();
         // 年月日恒为模块内整数，点击参数只进闭包，不拼内联事件
-        const cell = createDomElement(
-          'div',
-          `relative aspect-square h-auto rounded-xl sm:rounded-2xl border p-1 sm:p-1.5 flex items-center justify-center text-center cursor-pointer transition-all hover:scale-105 ${isToday ? 'bg-[#FFF0ED] border-[#FF6B57] shadow-sm font-black' : (hasRecord ? 'bg-white border-[#F0E8DC] hover:border-[#FEDBC5]' : 'bg-[#FAF7F2] border-transparent text-stone-400')}`
-        );
+        const cell = createDomElement('div', `m6-cal-day${isFuture && !isToday ? ' m6-cal-future' : ''}`);
+        cell.dataset.date = dateKey;
+        cell.dataset.morphOrigin = dateKey;
+        cell.setAttribute('role', 'gridcell');
+        cell.setAttribute('aria-label', `${currentCalendarMonth} 月 ${day} 日${isToday ? ' 今天' : ''}${hasRecord ? ' 已打卡' : ''}`);
+        if (isToday) cell.dataset.calToday = 'true';
+        if (hasRecord) cell.dataset.calRecorded = 'true';
         cell.addEventListener('click', () => {
           BentoModal.open('dailyDiary', { year: currentCalendarYear, month: currentCalendarMonth, day });
         });
-        if (isToday) {
-          cell.append(createDomElement('span', 'calendar-today-dot absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#FF6B57] pointer-events-none'));
-        }
-        const content = createDomElement('div', 'calendar-day-content w-full flex flex-col items-center justify-center text-center leading-none gap-0.5');
-        content.append(createDomElement('span', `${isToday ? 'text-[#FF6B57] font-black' : ''} text-[10px] sm:text-[11px] font-bold leading-none`, day));
+        // 格内只有衬线日期数字 + 打卡印章圆点：360px 七列窄格内零文字徽标
+        cell.append(createDomElement('span', 'm6-cal-day-num', String(day)));
         if (hasRecord) {
-          content.append(createDomElement('div', 'text-[8px] sm:text-[9px] font-black text-amber-600 truncate leading-tight mt-0.5', '🍱 已打卡'));
+          const seal = createDomElement('span', 'm6-cal-seal');
+          seal.setAttribute('aria-hidden', 'true');
+          cell.append(seal);
         }
-        cell.append(content);
         fragment.append(cell);
       }
       grid.replaceChildren(fragment);
+      // 动态格不挂 data-dafan-icon，无需再次 mount；格内零 Emoji、零截断文本
+      if (options && options.animate) {
+        applyCalendarMonthTransition(grid, calendarSlideDirection);
+      }
     }
 
     function renderFavorites() {
@@ -16037,7 +16389,6 @@
     // 【便当转盘物理阻尼自转、动态切片重绘与高光命中引擎 (Decision Wheel Engine)】
     // -------------------------------------------------------------------------
     let isSpinning = false;
-    let currentDegree = 0;
     let wheelCandidateMode = 'all';
     let dynamicWheelItems = [];
     // 本轮排除项集合：key 为 `${type}:${id || title}`。候选重算与远程推荐映射都必须尊重它，
@@ -16053,30 +16404,40 @@
     }
     let activeSpinRunId = 0;
     let activeSpinWatchdogTimer = null;
-    let activeSpinTransitionEndHandler = null;
-    let activeSpinTransitionCancelHandler = null;
-
-    const WHEEL_PALETTE = [
-      '#FF8575', '#6ABF69', '#FFC53D', '#F7931E',
-      '#B388FF', '#4DB6AC', '#FFAAA6', '#FF7865'
-    ];
-    // 扇区文字按底色亮度选色：浅黄/浅绿/浅桃底用深色字，其余用白字
-    const WHEEL_SLICE_TEXT_COLOR = {
-      '#FF8575': '#2D2621',
-      '#6ABF69': '#2D2621',
-      '#FFC53D': '#2D2621',
-      '#F7931E': '#2D2621',
-      '#B388FF': '#2D2621',
-      '#4DB6AC': '#2D2621',
-      '#FFAAA6': '#2D2621',
-      '#FF7865': '#2D2621'
-    };
-    const wheelSliceTextColor = (fill) => WHEEL_SLICE_TEXT_COLOR[fill] || '#2D2621';
-    const WHEEL_GO_LABEL = 'GO';
-    const WHEEL_IDLE_BOTTOM_LABEL = '开始推荐';
-    const WHEEL_AGAIN_BOTTOM_LABEL = '再转一次决定';
     let wheelSpinPending = false;
     let wheelRequestRunId = 0;
+
+    const WHEEL_GO_LABEL = 'GO';
+    const WHEEL_IDLE_BOTTOM_LABEL = '开始推荐';
+    const WHEEL_PENDING_BOTTOM_LABEL = '推荐中…';
+    const WHEEL_AGAIN_BOTTOM_LABEL = '再抽一次';
+    const WHEEL_MAX_CANDIDATES = 8;
+    const WHEEL_TICK_COUNT = 13;
+    const WHEEL_STEP_ANGLE_DEG = 13;      // 12.5~13.5 区间内
+    const WHEEL_HIDE_THETA = 1.22;        // |theta| > 1.22 隐藏
+    const WHEEL_SPRING_STIFFNESS = 300;
+    const WHEEL_SPRING_DAMPING = 22;
+    const WHEEL_SETTLE_MS = 300;
+    const WHEEL_RADIUS_RATIO = 1.58;      // 1.52~1.62
+    const WHEEL_PIVOT_RATIO = 0.56;
+    const WHEEL_DRAG_THRESHOLD_PX = 6;
+    const WHEEL_CONFETTI_COLORS = ['#1F4D40', '#8FCDB6', '#F2A65A', '#F8E098', '#7FB069', '#FDFCF7'];
+    const WHEEL_CONFETTI_COUNT = 22;      // <= 24
+    const WHEEL_CONFETTI_DURATION = 700;
+
+    // 空候选按当前模式给出准确原因与去处（cook 指向我的菜谱，不误导到觅食小馆）
+    const WHEEL_EMPTY_GUIDE = {
+      cook: { text: '还没有可下厨的菜谱，快去【我的菜谱】添加吧', page: 'recipes', action: '去加菜谱' },
+      dinein: { text: '还没有支持堂食的店铺，快去【觅食小馆】添加吧', page: 'discovery', action: '去逛小馆' },
+      takeout: { text: '还没有支持外卖的店铺，快去【觅食小馆】添加吧', page: 'discovery', action: '去逛小馆' },
+      all: { text: '还没有可用候选，去【我的菜谱】或【觅食小馆】添加吧', page: 'recipes', action: '去加菜谱' }
+    };
+    const WHEEL_MODE_LABELS = {
+      all: '全部混抽',
+      cook: '下厨自烹',
+      dinein: '堂食小馆',
+      takeout: '外卖小馆'
+    };
 
     // 请求作用域失效：切换页面/分类时作废在途推荐请求并释放 adapter 等待锁。
     // 旧请求即使稍后落定，也只按自身 identity 收尾，不会写扇区、不弹 toast、不释放新锁。
@@ -16107,13 +16468,376 @@
       });
     }
 
+    // -------------------------------------------------------------------------
+    // 自包含纯函数（单测从源码切片 + vm 单独执行：函数体内不得引用任何外部变量）
+    // -------------------------------------------------------------------------
+
+    /** 圆心在舞台左外侧的弧轨几何。返回值字段名固定。 */
+    function wheelArcGeometry(stageWidth, stageHeight) {
+      const width = Math.max(1, Number(stageWidth) || 0);
+      const height = Math.max(1, Number(stageHeight) || 0);
+      const radius = width * 1.58;                 // 落在 1.52~1.62
+      const pivotX = width * 0.56 - radius;        // 圆心 x（左外侧，负值）
+      const centerY = height * 0.5;
+      const cardW = Math.min(width - 84, 258);     // 右侧留出 GO 键与焦点锚点空间
+      const cardH = Math.max(76, Math.min(88, Math.round(height * 0.245)));
+      const stepAngle = (13 * Math.PI) / 180;      // 12.5°~13.5°
+      return { width, height, radius, pivotX, centerY, cardW, cardH, stepAngle };
+    }
+
+    /**
+     * 环形最短距离：让飞驰阶段绕圈时卡片能无缝循环。
+     * 返回 [-n/2, n/2] 区间内的 i-p 差值。
+     */
+    function wheelWrapDelta(index, position, count) {
+      const n = Math.max(1, count | 0);
+      let delta = (index - position) % n;
+      if (delta > n / 2) delta -= n;
+      if (delta < -n / 2) delta += n;
+      return delta;
+    }
+
+    /**
+     * 单张卡片的合成层变换。position 为连续卡片位置 p。
+     * 返回 { x, y, theta, opacity, visible, delta, focus }。
+     */
+    function wheelCardTransform(index, position, count, geo) {
+      const n = Math.max(1, count | 0);
+      const delta = wheelWrapDelta(index, position, n);
+      const theta = delta * geo.stepAngle;
+      const visible = Math.abs(theta) <= 1.22;
+      const x = geo.pivotX + geo.radius * Math.cos(theta) - geo.cardW / 2;
+      const y = geo.centerY + geo.radius * Math.sin(theta) - geo.cardH / 2;
+      return {
+        x: Math.round(x * 100) / 100,
+        y: Math.round(y * 100) / 100,
+        theta: Math.round(theta * 10000) / 10000,
+        opacity: visible ? 1 : 0,
+        visible,
+        delta,
+        focus: Math.abs(delta) < 0.45,
+      };
+    }
+
+    /**
+     * 手绘星芒 + 手账纸屑粒子规划。自包含，random 可注入。
+     */
+    function buildWheelConfettiParticles(width, height, random) {
+      const rand = typeof random === 'function' ? random : Math.random;
+      const colors = ['#1F4D40', '#8FCDB6', '#F2A65A', '#F8E098', '#7FB069', '#FDFCF7'];
+      const total = 22;
+      const w = Math.max(1, Number(width) || 0);
+      const h = Math.max(1, Number(height) || 0);
+      const originX = w / 2;
+      const originY = Math.max(120, h * 0.38);
+      const out = [];
+      for (let i = 0; i < total; i += 1) {
+        const angle = -Math.PI / 2 + (rand() - 0.5) * Math.PI * 1.5;
+        const speed = 3.2 + rand() * 6.4;
+        out.push({
+          x: originX + (rand() - 0.5) * 40,
+          y: originY + (rand() - 0.5) * 24,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed,
+          color: colors[i % colors.length],
+          size: 5 + rand() * 6,
+          rotation: rand() * 360,
+          rotationSpeed: (rand() - 0.5) * 12,
+          alpha: 1,
+          gravity: 0.26,
+          shape: i % 2 === 0 ? 'sparkle' : 'flake',
+        });
+      }
+      return out;
+    }
+
+    // -------------------------------------------------------------------------
+    // 渲染引擎：几何测量 / 卡片 DOM / 逐帧合成层
+    // -------------------------------------------------------------------------
+    let wheelPosition = 0;
+    let wheelGeometry = null;
+    let wheelCards = [];
+    let wheelRafId = null;
+    let wheelLastTickIndex = 0;
+    let wheelDrag = null;
+    let wheelTickHotNodes = [];
+    let wheelResizeBound = false;
+
+    function wheelNow() {
+      return typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
+    }
+
+    function syncWheelTicks() {
+      const host = document.getElementById('wheelTicks');
+      if (!host) {
+        wheelTickHotNodes = [];
+        return;
+      }
+      const existing = host.querySelectorAll('.wl-tick');
+      if (existing.length !== WHEEL_TICK_COUNT) {
+        const frag = document.createDocumentFragment();
+        wheelTickHotNodes = [];
+        for (let i = 0; i < WHEEL_TICK_COUNT; i += 1) {
+          const tick = document.createElement('span');
+          tick.className = 'wl-tick';
+          const base = document.createElement('span');
+          base.className = 'wl-tick-base';
+          const hot = document.createElement('span');
+          hot.className = 'wl-tick-hot';
+          tick.append(base, hot);
+          frag.append(tick);
+          wheelTickHotNodes.push(hot);
+        }
+        host.replaceChildren(frag);
+        return;
+      }
+      wheelTickHotNodes = Array.from(host.querySelectorAll('.wl-tick-hot'));
+    }
+
+    function applyWheelTickHighlight() {
+      if (!wheelTickHotNodes.length) return;
+      const frac = wheelPosition - Math.floor(wheelPosition);
+      const hot = frac * (WHEEL_TICK_COUNT - 1);
+      for (let i = 0; i < wheelTickHotNodes.length; i += 1) {
+        wheelTickHotNodes[i].style.opacity = String(Math.max(0, 1 - Math.abs(i - hot)));
+      }
+    }
+
+    function wheelMeasureGeometry() {
+      const stage = document.getElementById('wheelStage');
+      const rotor = document.getElementById('wheelRotor');
+      const rect = stage && typeof stage.getBoundingClientRect === 'function'
+        ? stage.getBoundingClientRect()
+        : null;
+      const rawWidth = rect ? rect.width : 0;
+      const rawHeight = rect ? rect.height : 0;
+      // 隐藏页 rect 为 0：退回设计基准尺寸，避免负卡片宽度；切回页面时会重新实测
+      const width = rawWidth >= 200 ? rawWidth : 320;
+      const height = rawHeight >= 160 ? rawHeight : 300;
+      const previous = wheelGeometry;
+      const geo = wheelArcGeometry(width, height);
+      wheelGeometry = geo;
+      if (rotor) {
+        if (!previous || previous.cardW !== geo.cardW) {
+          rotor.style.setProperty('--wl-card-w', `${geo.cardW}px`);
+        }
+        if (!previous || previous.cardH !== geo.cardH) {
+          rotor.style.setProperty('--wl-card-h', `${geo.cardH}px`);
+        }
+      }
+      syncWheelTicks();
+      return geo;
+    }
+
+    // meta 文本：数字与货币符号走衬线展示字，其余保持普通文本节点
+    function appendWheelMeta(container, parts) {
+      const text = (parts || []).filter(Boolean).join(' · ');
+      if (!text) return false;
+      const pattern = /(\d+(?:\.\d+)?|¥)/g;
+      let last = 0;
+      let match = pattern.exec(text);
+      while (match) {
+        if (match.index > last) {
+          container.append(document.createTextNode(text.slice(last, match.index)));
+        }
+        const span = document.createElement('span');
+        span.className = 'font-serif-display';
+        span.textContent = match[0];
+        container.append(span);
+        last = match.index + match[0].length;
+        match = pattern.exec(text);
+      }
+      if (last < text.length) {
+        container.append(document.createTextNode(text.slice(last)));
+      }
+      return true;
+    }
+
+    function wheelCardMetaParts(item) {
+      if (!item) return [];
+      if (item.type === 'recipe') {
+        const minutes = item.cookTimeMinutes != null ? item.cookTimeMinutes : item.minutes;
+        const parts = [];
+        if (item.cuisine) parts.push(item.cuisine);
+        if (minutes !== undefined && minutes !== null && minutes !== '') parts.push(`${minutes}分钟`);
+        if (parts.length) return parts;
+      } else if (item.type === 'store') {
+        const parts = [];
+        if (item.category) parts.push(item.category);
+        if (item.price !== undefined && item.price !== null && item.price !== '') {
+          parts.push(`人均¥${item.price}`);
+        }
+        if (parts.length) return parts;
+      }
+      return String(item.sub || '')
+        .split(' · ')
+        .filter(Boolean);
+    }
+
+    function wheelCardBadge(item) {
+      if (!item) return '';
+      if (item.type !== 'store') return '自烹';
+      if (wheelCandidateMode === 'dinein') return '堂食';
+      if (wheelCandidateMode === 'takeout') return '外卖';
+      if (item.supportsDineIn && !item.supportsTakeout) return '堂食';
+      if (item.supportsTakeout && !item.supportsDineIn) return '外卖';
+      return '堂食';
+    }
+
+    function fillWheelCardNode(node, index, item) {
+      if (!node || !item) return;
+      const title = item.title || '';
+      node.dataset.wheelIndex = String(index);
+      node.setAttribute('role', 'option');
+      node.setAttribute('aria-label', title);
+      const num = node.querySelector('.wl-card-num');
+      const tile = node.querySelector('.wl-card-tile');
+      const titleEl = node.querySelector('.wl-card-title');
+      const metaEl = node.querySelector('.wl-card-meta');
+      const badgeEl = node.querySelector('.wl-card-badge');
+      if (num) num.textContent = String(index + 1).padStart(2, '0');
+      if (tile) tile.textContent = sanitizeIconText(item.icon, item.type === 'store' ? '🍜' : '🍱');
+      if (titleEl) titleEl.textContent = title;
+      if (metaEl) {
+        metaEl.replaceChildren();
+        const filled = appendWheelMeta(metaEl, wheelCardMetaParts(item));
+        metaEl.hidden = !filled;
+      }
+      if (badgeEl) badgeEl.textContent = wheelCardBadge(item);
+    }
+
+    function createWheelCardNode(index, item) {
+      const node = document.createElement('div');
+      node.className = 'wl-card';
+      const num = document.createElement('span');
+      num.className = 'wl-card-num';
+      const tile = document.createElement('span');
+      tile.className = 'wl-card-tile';
+      tile.setAttribute('aria-hidden', 'true');
+      const copy = document.createElement('div');
+      copy.className = 'wl-card-copy';
+      const title = document.createElement('p');
+      title.className = 'wl-card-title';
+      const meta = document.createElement('p');
+      meta.className = 'wl-card-meta';
+      copy.append(title, meta);
+      const badge = document.createElement('span');
+      badge.className = 'wl-card-badge';
+      node.append(num, tile, copy, badge);
+      fillWheelCardNode(node, index, item);
+      return node;
+    }
+
+    function syncWheelCardDom() {
+      const rotor = document.getElementById('wheelRotor');
+      const items = dynamicWheelItems || [];
+      if (!rotor) {
+        wheelCards = [];
+        return;
+      }
+      const existing = rotor.querySelectorAll('.wl-card');
+      if (existing.length !== items.length) {
+        rotor.replaceChildren();
+        wheelCards = [];
+        for (let i = 0; i < items.length; i += 1) {
+          const node = createWheelCardNode(i, items[i]);
+          rotor.append(node);
+          wheelCards.push(node);
+        }
+        return;
+      }
+      wheelCards = Array.from(existing);
+      wheelCards.forEach((node, index) => fillWheelCardNode(node, index, items[index]));
+    }
+
+    function applyWheelFrame() {
+      if (!wheelGeometry) wheelMeasureGeometry();
+      const geo = wheelGeometry;
+      if (!geo) return;
+      const count = wheelCards.length;
+      for (let i = 0; i < count; i += 1) {
+        const node = wheelCards[i];
+        if (!node) continue;
+        const t = wheelCardTransform(i, wheelPosition, count, geo);
+        node.style.transform =
+          'translate3d(' + t.x + 'px, ' + t.y + 'px, 0) rotate(' + t.theta + 'rad)';
+        node.style.opacity = String(t.opacity);
+        node.style.zIndex = String(Math.max(1, 40 - Math.round(Math.abs(t.delta) * 4)));
+        node.classList.toggle('is-focus', t.focus);
+        const selected = t.focus ? 'true' : 'false';
+        if (node.getAttribute('aria-selected') !== selected) node.setAttribute('aria-selected', selected);
+      }
+      applyWheelTickHighlight();
+    }
+
+    function refreshWheelHeader() {
+      const countEl = document.getElementById('wheelCandidateCount');
+      if (countEl) countEl.textContent = String(dynamicWheelItems ? dynamicWheelItems.length : 0);
+      const modeEl = document.getElementById('wheelModeStatus');
+      if (modeEl) modeEl.textContent = WHEEL_MODE_LABELS[wheelCandidateMode] || WHEEL_MODE_LABELS.all;
+    }
+
+    function refreshWheelEmptyState() {
+      const empty = document.getElementById('wheelEmptyState');
+      if (!empty) return;
+      const count = dynamicWheelItems ? dynamicWheelItems.length : 0;
+      if (count > 0) {
+        empty.classList.add('hidden');
+        return;
+      }
+      const guide = WHEEL_EMPTY_GUIDE[wheelCandidateMode] || WHEEL_EMPTY_GUIDE.all;
+      const isStoreMode = wheelCandidateMode === 'dinein' || wheelCandidateMode === 'takeout';
+      const art = document.getElementById('wheelEmptyArt');
+      if (art) {
+        const key = isStoreMode ? 'empty-store' : 'empty-recipe';
+        if (art.getAttribute('data-dafan-illustration') !== key) {
+          art.removeAttribute('data-dafan-illustration-mounted');
+          art.setAttribute('data-dafan-illustration', key);
+        }
+        if (art.getAttribute('data-dafan-illustration-mounted') !== 'true') {
+          art.removeAttribute('data-dafan-illustration-mounted');
+          window.DafanIcons?.mount?.(empty);
+        }
+      }
+      const titleEl = document.getElementById('wheelEmptyTitle');
+      const descEl = document.getElementById('wheelEmptyDesc');
+      const actionEl = document.getElementById('wheelEmptyAction');
+      if (titleEl) titleEl.textContent = isStoreMode ? '暂无可用小馆' : '暂无可推荐候选';
+      if (descEl) descEl.textContent = guide.text;
+      if (actionEl) {
+        actionEl.textContent = guide.action;
+        actionEl.onclick = () => switchPage(guide.page);
+      }
+      empty.classList.remove('hidden');
+    }
+
+    function bindWheelResize() {
+      if (wheelResizeBound || typeof window === 'undefined' || !window.addEventListener) return;
+      wheelResizeBound = true;
+      window.addEventListener('resize', () => {
+        if (!wheelCards.length) return;
+        wheelMeasureGeometry();
+        applyWheelFrame();
+      });
+    }
+
+    function renderWheelSlices() {
+      wheelMeasureGeometry();
+      syncWheelCardDom();
+      applyWheelFrame();
+      refreshWheelEmptyState();
+      refreshWheelHeader();
+      bindWheelPointer();
+      bindWheelResize();
+    }
+
     function setWheelCandidateMode(mode) {
       if (mode === 'store') mode = 'all';
       // 切换分类视为新一轮决策：上一轮排除项不再约束新的候选池，
       // 在途推荐请求代次作废，晚到响应不得以旧模式重启动画
       wheelRequestRunId++;
-      // 真正取消在途推荐请求：作废其作用域并释放 adapter 侧等待锁，
-      // 下一次点击才能立即发起新请求（不必等旧 promise 落定）
       cancelPendingWheelRequest();
       clearWheelExclusions();
       wheelCandidateMode = mode;
@@ -16121,13 +16845,26 @@
         wheelSpinPending = false;
         setWheelBusy(false);
       }
-      ['all', 'cook', 'dinein', 'takeout', 'store'].forEach(m => {
+      stopWheelAnimation();
+      activeSpinRunId++;
+      isSpinning = false;
+      ['all', 'cook', 'dinein', 'takeout'].forEach((m) => {
         const btn = document.getElementById('btnWheelMode-' + m);
-        if (btn) btn.classList.remove('active');
+        if (!btn) return;
+        const active = m === mode;
+        btn.classList.toggle('is-active', active);
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-selected', active ? 'true' : 'false');
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
       });
-      const activeBtn = document.getElementById('btnWheelMode-' + mode);
-      if (activeBtn) activeBtn.classList.add('active');
+      const goText = document.getElementById('wheelGoText');
+      const bottomBtn = document.getElementById('btnSpinBottom');
+      if (bottomBtn) bottomBtn.textContent = WHEEL_IDLE_BOTTOM_LABEL;
+      if (goText) goText.textContent = WHEEL_GO_LABEL;
       updateWheelCandidates();
+      wheelPosition = 0;
+      wheelLastTickIndex = 0;
+      applyWheelFrame();
     }
 
     function updateWheelCandidates() {
@@ -16155,6 +16892,8 @@
           title: r.name,
           type: 'recipe',
           sub: recipeSub(r),
+          cuisine: r.cuisine,
+          cookTimeMinutes: r.cookTimeMinutes ?? r.cookTime,
           icon: sanitizeRecipeIconText(r.icon, r.category)
         }));
       } else if (wheelCandidateMode === 'dinein') {
@@ -16163,6 +16902,8 @@
           title: s.name,
           type: 'store',
           sub: storeSub(s),
+          category: s.category,
+          price: s.price,
           icon: sanitizeIconText(s.icon, '🍜'),
           supportsDineIn: !!s.supportsDineIn,
           supportsTakeout: !!s.supportsTakeout
@@ -16173,6 +16914,8 @@
           title: s.name,
           type: 'store',
           sub: storeSub(s),
+          category: s.category,
+          price: s.price,
           icon: sanitizeIconText(s.icon, '🍜'),
           supportsDineIn: !!s.supportsDineIn,
           supportsTakeout: !!s.supportsTakeout
@@ -16191,6 +16934,8 @@
           title: r.name,
           type: 'recipe',
           sub: recipeSub(r),
+          cuisine: r.cuisine,
+          cookTimeMinutes: r.cookTimeMinutes ?? r.cookTime,
           icon: sanitizeRecipeIconText(r.icon, r.category)
         }));
         const sPart = uniqueStores.slice(0, 4).map(s => ({
@@ -16198,6 +16943,8 @@
           title: s.name,
           type: 'store',
           sub: storeSub(s),
+          category: s.category,
+          price: s.price,
           icon: sanitizeIconText(s.icon, '🍜'),
           supportsDineIn: !!s.supportsDineIn,
           supportsTakeout: !!s.supportsTakeout
@@ -16216,204 +16963,280 @@
         candidates = [];
       }
 
-      dynamicWheelItems = candidates.slice(0, 8);
+      dynamicWheelItems = candidates.slice(0, WHEEL_MAX_CANDIDATES);
       renderWheelSlices();
+      // 位置先折回 [0, n)（环形等价），再夹到合法下标，避免重算后突然跳格；
+      // 旋转中不折返，避免动画被外部数据刷新打断
+      if (!isSpinning) {
+        if (dynamicWheelItems.length > 0) {
+          normalizeWheelPosition(dynamicWheelItems.length);
+        } else {
+          wheelPosition = 0;
+          wheelLastTickIndex = 0;
+        }
+      }
+      applyWheelFrame();
+      refreshWheelHeader();
     }
 
-    function createSvgElement(tag, attrs = {}) {
-      const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
-      Object.keys(attrs).forEach((key) => node.setAttribute(key, String(attrs[key])));
-      return node;
+    // -------------------------------------------------------------------------
+    // 动画：统一 rAF 积分（飞驰缓出 + 弹簧落位）
+    // -------------------------------------------------------------------------
+    function maybeWheelTick() {
+      const idx = Math.round(wheelPosition);
+      if (idx !== wheelLastTickIndex) {
+        wheelLastTickIndex = idx;
+        playTick();
+      }
     }
 
-    function buildWheelSvgBase() {
-      const svg = createSvgElement('svg', { viewBox: '0 0 320 320', width: '100%', height: '100%' });
-      // 衬底与分隔线由 CSS 类按主题着色，深色下不残留亮米白圆盘与亮描边
-      svg.append(
-        createSvgElement('circle', { cx: 160, cy: 160, r: 156, class: 'wheel-svg-base-fill' }),
-        createSvgElement('circle', { cx: 160, cy: 160, r: 150, fill: 'none', class: 'wheel-svg-base-ring', 'stroke-width': 2 }),
-        createSvgElement('circle', { cx: 160, cy: 160, r: 144, fill: 'none', class: 'wheel-svg-base-dash', 'stroke-width': 1.5, 'stroke-dasharray': '6, 8' })
-      );
-      return svg;
+    // 位置是环形的：飞驰/多次排除后 wheelPosition 可能远超 [0, n)。
+    // 取模不改变任何卡片的视觉位置（变换走环形最短距离），却能让手搓橡皮筋
+    // 与 clamp 逻辑始终工作在合法区间，避免突然跳格。
+    function normalizeWheelPosition(count) {
+      const n = Math.max(1, count | 0);
+      const mod = ((wheelPosition % n) + n) % n;
+      wheelPosition = mod;
+      wheelLastTickIndex = Math.round(mod);
+      return mod;
     }
 
-    function renderWheelSlices() {
-      const rotor = document.getElementById('wheelRotor');
-      if (!rotor) return;
-      const items = dynamicWheelItems;
-      const n = items ? items.length : 0;
+    function wheelRubberPosition(p, n) {
+      if (p < 0) return -0.9 * (1 - 1 / (1 - p * 0.9));
+      if (p > n - 1) {
+        const o = p - (n - 1);
+        return (n - 1) + 0.9 * (1 - 1 / (1 + o * 0.9));
+      }
+      return p;
+    }
 
-      if (n === 0) {
-        const svg = buildWheelSvgBase();
-        svg.append(
-          createSvgElement('circle', { cx: 160, cy: 160, r: 120, class: 'wheel-svg-empty-fill' })
-        );
-        const leaf = createSvgElement('text', { x: 160, y: 145, 'text-anchor': 'middle', 'dominant-baseline': 'central', class: 'wheel-svg-empty-icon', 'font-size': 28 });
-        leaf.textContent = '🍃';
-        const emptyTitle = createSvgElement('text', { x: 160, y: 180, 'text-anchor': 'middle', 'dominant-baseline': 'central', class: 'wheel-svg-empty-title', 'font-size': 12, 'font-weight': 900 });
-        emptyTitle.textContent = '暂无可转候选';
-        const emptyHint = createSvgElement('text', { x: 160, y: 200, 'text-anchor': 'middle', 'dominant-baseline': 'central', class: 'wheel-svg-empty-hint', 'font-size': 10, 'font-weight': 700 });
-        emptyHint.textContent = '请前往对应专区添加';
-        svg.append(leaf, emptyTitle, emptyHint, createSvgElement('circle', { cx: 160, cy: 160, r: 38, class: 'wheel-svg-center-fill', 'stroke-width': 2 }));
-        rotor.replaceChildren(svg);
+    function stopWheelAnimation() {
+      if (wheelRafId != null) {
+        cancelAnimationFrame(wheelRafId);
+        wheelRafId = null;
+      }
+      clearTimeout(activeSpinWatchdogTimer);
+      activeSpinWatchdogTimer = null;
+    }
+
+    function animateWheelSpring(target, durationMs, onDone) {
+      const k = WHEEL_SPRING_STIFFNESS;
+      const c = WHEEL_SPRING_DAMPING;
+      const total = Math.max(1, Number(durationMs) || WHEEL_SETTLE_MS);
+      const startAt = wheelNow();
+      let last = startAt;
+      let p = wheelPosition;
+      let v = 0;
+      if (wheelRafId != null) cancelAnimationFrame(wheelRafId);
+      const step = (now) => {
+        const stamp = typeof now === 'number' ? now : wheelNow();
+        const dt = Math.min(32, Math.max(0, stamp - last));
+        last = stamp;
+        v += (-k * (p - target) - c * v) * (dt / 1000);
+        p += v * (dt / 1000);
+        wheelPosition = p;
+        applyWheelFrame();
+        maybeWheelTick();
+        const settled = Math.abs(p - target) < 0.001 && Math.abs(v) < 0.01;
+        if (settled || stamp - startAt >= total) {
+          wheelRafId = null;
+          wheelPosition = target;
+          applyWheelFrame();
+          if (typeof onDone === 'function') onDone();
+          return;
+        }
+        wheelRafId = requestAnimationFrame(step);
+      };
+      wheelRafId = requestAnimationFrame(step);
+    }
+
+    function animateWheelFlight(from, target, count, totalDistance, durationMs, onDone) {
+      const n = Math.max(1, count | 0);
+      const dir = 1;
+      const rawEnd = from + dir * totalDistance;
+      // 终点吸附到「与 target 同余的最近整数格」：拖拽后 from 可能是小数，
+      // 直接停在 rawEnd 会让焦点卡偏半个身位。
+      const end = target + Math.round((rawEnd - target) / n) * n;
+      const total = Math.max(1, Number(durationMs) || 900);
+      const startAt = wheelNow();
+      if (wheelRafId != null) cancelAnimationFrame(wheelRafId);
+      const step = (now) => {
+        const stamp = typeof now === 'number' ? now : wheelNow();
+        const x = Math.min(1, Math.max(0, (stamp - startAt) / total));
+        const eased = 1 - Math.pow(1 - x, 3);
+        wheelPosition = from + (end - from) * eased;
+        applyWheelFrame();
+        maybeWheelTick();
+        if (x >= 1) {
+          wheelRafId = null;
+          wheelPosition = end;
+          applyWheelFrame();
+          if (typeof onDone === 'function') onDone(end);
+          return;
+        }
+        wheelRafId = requestAnimationFrame(step);
+      };
+      wheelRafId = requestAnimationFrame(step);
+    }
+
+    // -------------------------------------------------------------------------
+    // 手搓交互：Pointer Events（stage 只绑定一次）
+    // -------------------------------------------------------------------------
+    function wheelCardIndexAtPoint(clientX, clientY) {
+      let best = -1;
+      let bestScore = Infinity;
+      const count = wheelCards.length;
+      for (let i = 0; i < count; i += 1) {
+        const node = wheelCards[i];
+        if (!node || typeof node.getBoundingClientRect !== 'function') continue;
+        // 隐藏卡（|theta| > WHEEL_HIDE_THETA）只把 opacity 设成 0，几何盒仍在舞台内，
+        // 若不排除会被点中并打开看不见的详情。
+        if (Number(node.style.opacity) <= 0) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        if (clientX < rect.left || clientX > rect.right) continue;
+        if (clientY < rect.top || clientY > rect.bottom) continue;
+        const score = Math.abs(wheelWrapDelta(i, wheelPosition, count));
+        if (score < bestScore) {
+          bestScore = score;
+          best = i;
+        }
+      }
+      return best;
+    }
+
+    function openWheelItemDetail(item) {
+      if (!item) return;
+      if (!item.id) {
+        if (typeof showToast === 'function') showToast('该候选暂无可打开的详情', 'info');
         return;
       }
+      if (item.type === 'store') {
+        BentoModal.open('storeDetail', item.id);
+      } else {
+        BentoModal.open('recipeDetail', item.id);
+      }
+    }
 
-      if (n === 1) {
-        const item = items[0];
-        let displayTitle = item.title || '';
-        if (displayTitle.length > 6) displayTitle = displayTitle.slice(0, 6) + '..';
-        const color = WHEEL_PALETTE[0];
-        const svg = buildWheelSvgBase();
-        svg.append(createSvgElement('circle', { cx: 160, cy: 160, r: 142, fill: color, class: 'wheel-svg-separator', 'stroke-width': 3 }));
-        const label = createSvgElement('text', { x: 160, y: 75, 'text-anchor': 'middle', 'dominant-baseline': 'central', fill: wheelSliceTextColor(color), 'font-size': 13, 'font-weight': 900 });
-        label.textContent = displayTitle;
-        const center = createSvgElement('circle', { cx: 160, cy: 160, r: 38, class: 'wheel-svg-center-fill', 'stroke-width': 2 });
-        svg.append(label, center);
-        rotor.replaceChildren(svg);
+    function onWheelPointerDown(e) {
+      if (isSpinning || wheelSpinPending) return;
+      if (e.button != null && e.button !== 0) return;
+      const stage = e.currentTarget;
+      if (!stage) return;
+      // 舞台内的按钮（GO / 空态行动）保持原生点击，不启动拖拽
+      if (e.target && typeof e.target.closest === 'function' && e.target.closest('button')) return;
+      const geo = wheelGeometry || wheelMeasureGeometry();
+      if (!geo) return;
+      const now = wheelNow();
+      wheelDrag = {
+        pointerId: e.pointerId,
+        startY: e.clientY,
+        startX: e.clientX,
+        startP: wheelPosition,
+        startTime: now,
+        lastY: e.clientY,
+        lastTime: now,
+        vy: 0,
+        moved: false
+      };
+      try {
+        stage.setPointerCapture(e.pointerId);
+      } catch (error) {}
+      stopWheelAnimation();
+      initAudio();
+    }
+
+    function onWheelPointerMove(e) {
+      const drag = wheelDrag;
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      const geo = wheelGeometry;
+      const n = wheelCards.length;
+      if (!geo || n <= 0) return;
+      const now = wheelNow();
+      const dy = e.clientY - drag.startY;
+      const dx = e.clientX - drag.startX;
+      if (Math.abs(dy) > WHEEL_DRAG_THRESHOLD_PX || Math.abs(dx) > WHEEL_DRAG_THRESHOLD_PX) {
+        drag.moved = true;
+      }
+      const elapsed = now - drag.lastTime;
+      if (elapsed > 0) drag.vy = (e.clientY - drag.lastY) / elapsed;
+      drag.lastY = e.clientY;
+      drag.lastTime = now;
+      const spacing = geo.radius * Math.sin(geo.stepAngle);
+      if (!spacing) return;
+      wheelPosition = wheelRubberPosition(drag.startP - dy / spacing, n);
+      applyWheelFrame();
+      maybeWheelTick();
+      if (e.cancelable) e.preventDefault();
+    }
+
+    function endWheelDrag(e, cancelled) {
+      const drag = wheelDrag;
+      if (!drag || (e && e.pointerId !== drag.pointerId)) return;
+      wheelDrag = null;
+      const stage = e && e.currentTarget;
+      if (stage && typeof stage.releasePointerCapture === 'function') {
+        try {
+          stage.releasePointerCapture(drag.pointerId);
+        } catch (error) {}
+      }
+      const geo = wheelGeometry;
+      const n = wheelCards.length;
+      if (!geo || n === 0) return;
+      if (cancelled) {
+        animateWheelSpring(Math.round(wheelPosition), WHEEL_SETTLE_MS);
         return;
       }
-
-      const sliceAngle = 360 / n;
-      const svg = buildWheelSvgBase();
-
-      items.forEach((item, idx) => {
-        const startDeg = idx * sliceAngle;
-        const endDeg = (idx + 1) * sliceAngle;
-        const startRad = (startDeg * Math.PI) / 180;
-        const endRad = (endDeg * Math.PI) / 180;
-
-        const x1 = (160 + 142 * Math.cos(startRad)).toFixed(2);
-        const y1 = (160 + 142 * Math.sin(startRad)).toFixed(2);
-        const x2 = (160 + 142 * Math.cos(endRad)).toFixed(2);
-        const y2 = (160 + 142 * Math.sin(endRad)).toFixed(2);
-
-        const largeArc = sliceAngle > 180 ? 1 : 0;
-        const color = WHEEL_PALETTE[idx % WHEEL_PALETTE.length];
-        const midDeg = startDeg + sliceAngle / 2;
-
-        let displayTitle = item.title || '';
-        if (displayTitle.length > 5) displayTitle = displayTitle.slice(0, 5) + '..';
-
-        const isFlipped = midDeg > 90 && midDeg < 270;
-        const textTransform = isFlipped
-          ? `rotate(${midDeg} 160 160) rotate(180 255 160)`
-          : `rotate(${midDeg} 160 160)`;
-
-        svg.append(createSvgElement('path', {
-          d: `M 160 160 L ${x1} ${y1} A 142 142 0 ${largeArc} 1 ${x2} ${y2} Z`,
-          fill: color,
-          class: 'wheel-svg-separator',
-          'stroke-width': 3
-        }));
-
-        const text = createSvgElement('text', {
-          x: 255,
-          y: 160,
-          'text-anchor': 'middle',
-          'dominant-baseline': 'central',
-          fill: wheelSliceTextColor(color),
-          'font-size': 11,
-          'font-weight': 900,
-          transform: textTransform
-        });
-        const tspan = createSvgElement('tspan', { x: 255, dy: 0 });
-        // 候选名称（含菜谱/店铺名）只作为 SVG 文本节点写入，绝不参与标记解析
-        tspan.textContent = displayTitle;
-        text.append(tspan);
-        svg.append(text);
-      });
-
-      svg.append(createSvgElement('circle', { cx: 160, cy: 160, r: 38, class: 'wheel-svg-center-fill', 'stroke-width': 2 }));
-      rotor.replaceChildren(svg);
+      const now = wheelNow();
+      const dy = e.clientY - drag.startY;
+      const spacing = geo.radius * Math.sin(geo.stepAngle);
+      if (!spacing) return;
+      if (!drag.moved && now - drag.startTime < 320) {
+        const hitIndex = wheelCardIndexAtPoint(drag.startX, drag.startY);
+        if (hitIndex >= 0) {
+          const delta = Math.abs(wheelWrapDelta(hitIndex, wheelPosition, n));
+          if (delta < 0.45) {
+            const item = dynamicWheelItems[hitIndex];
+            if (item) openWheelItemDetail(item);
+          } else {
+            animateWheelSpring(hitIndex, WHEEL_SETTLE_MS);
+          }
+        }
+        return;
+      }
+      const vy = Number(drag.vy) || 0;
+      const projected = drag.startP - (dy + vy * 220) / spacing;
+      const targetSnap = Math.min(Math.max(Math.round(projected), 0), n - 1);
+      animateWheelSpring(targetSnap, WHEEL_SETTLE_MS);
     }
 
-    function cleanupActiveSpin(reason = 'cleanup') {
-      const rotor = document.getElementById('wheelRotor');
-      if (rotor) {
-        if (activeSpinTransitionEndHandler) {
-          rotor.removeEventListener('transitionend', activeSpinTransitionEndHandler);
-          activeSpinTransitionEndHandler = null;
-        }
-        if (activeSpinTransitionCancelHandler) {
-          rotor.removeEventListener('transitioncancel', activeSpinTransitionCancelHandler);
-          activeSpinTransitionCancelHandler = null;
-        }
-      }
-      if (activeSpinWatchdogTimer) {
-        clearTimeout(activeSpinWatchdogTimer);
-        activeSpinWatchdogTimer = null;
-      }
-      activeSpinRunId++;
-      isSpinning = false;
-      wheelSpinPending = false;
-      setWheelBusy(false);
-
-      const pin = document.getElementById('wheelPin');
-      const goText = document.getElementById('wheelGoText');
-      const bottomBtn = document.getElementById('btnSpinBottom');
-      if (pin) pin.classList.remove('pin-shake');
-      if (goText) goText.innerText = WHEEL_GO_LABEL;
-      // 取消/切页只回到初始文案：未曾产生结果时绝不再写「再转一次」
-      if (bottomBtn) bottomBtn.innerText = WHEEL_IDLE_BOTTOM_LABEL;
-
-      if (typeof BentoAudioManager !== 'undefined') {
-        BentoAudioManager.stopWheelWinner();
-      }
+    function onWheelPointerUp(e) {
+      endWheelDrag(e, false);
     }
 
-    function settleSpin(runId, winningItem) {
-      if (runId !== activeSpinRunId) return;
-      const rotor = document.getElementById('wheelRotor');
-      if (rotor) {
-        if (activeSpinTransitionEndHandler) {
-          rotor.removeEventListener('transitionend', activeSpinTransitionEndHandler);
-          activeSpinTransitionEndHandler = null;
-        }
-        if (activeSpinTransitionCancelHandler) {
-          rotor.removeEventListener('transitioncancel', activeSpinTransitionCancelHandler);
-          activeSpinTransitionCancelHandler = null;
-        }
-      }
-      if (activeSpinWatchdogTimer) {
-        clearTimeout(activeSpinWatchdogTimer);
-        activeSpinWatchdogTimer = null;
-      }
-      isSpinning = false;
-      wheelSpinPending = false;
-      setWheelBusy(false);
-
-      const pin = document.getElementById('wheelPin');
-      const goText = document.getElementById('wheelGoText');
-      const bottomBtn = document.getElementById('btnSpinBottom');
-      if (pin) pin.classList.remove('pin-shake');
-      if (goText) goText.innerText = WHEEL_GO_LABEL;
-      if (bottomBtn) bottomBtn.innerText = WHEEL_AGAIN_BOTTOM_LABEL;
-
-      currentWheelWinnerItem = winningItem;
-      BentoAudioManager.playWheelWinner();
-      launchConfetti();
-      BentoModal.open('wheelWinner', winningItem);
+    function onWheelPointerCancel(e) {
+      endWheelDrag(e, true);
     }
 
-    // 空候选按当前模式给出准确原因与去处（cook 指向我的菜谱，不误导到觅食小馆）
-    const WHEEL_EMPTY_GUIDE = {
-      cook: { text: '还没有可下厨的菜谱，快去【我的菜谱】添加吧', page: 'recipes' },
-      dinein: { text: '还没有支持堂食的店铺，快去【觅食小馆】添加吧', page: 'discovery' },
-      takeout: { text: '还没有支持外卖的店铺，快去【觅食小馆】添加吧', page: 'discovery' },
-      all: { text: '还没有可用候选，去【我的菜谱】或【觅食小馆】添加吧', page: 'recipes' }
-    };
+    function bindWheelPointer() {
+      const stage = document.getElementById('wheelStage');
+      if (!stage || stage.dataset.wheelBound) return;
+      stage.dataset.wheelBound = 'true';
+      stage.addEventListener('pointerdown', onWheelPointerDown);
+      stage.addEventListener('pointermove', onWheelPointerMove);
+      stage.addEventListener('pointerup', onWheelPointerUp);
+      stage.addEventListener('pointercancel', onWheelPointerCancel);
+    }
 
+    // -------------------------------------------------------------------------
+    // 旋转主流程
+    // -------------------------------------------------------------------------
     async function triggerSpin() {
       if (isSpinning || wheelSpinPending) return;
-      if (!dynamicWheelItems || dynamicWheelItems.length === 0) {
-        updateWheelCandidates();
-      }
+      if (!dynamicWheelItems || dynamicWheelItems.length === 0) updateWheelCandidates();
       if (!dynamicWheelItems || dynamicWheelItems.length === 0) {
         const guide = WHEEL_EMPTY_GUIDE[wheelCandidateMode] || WHEEL_EMPTY_GUIDE.all;
-        if (typeof showToast === 'function') {
-          showToast(guide.text, 'info');
-        }
+        if (typeof showToast === 'function') showToast(guide.text, 'info');
         return;
       }
       // 请求等待期即上锁：整个请求 + 动画生命周期单实例，晚到响应不得复活旧模式
@@ -16421,6 +17244,7 @@
       const requestRunId = ++wheelRequestRunId;
       const requestMode = wheelCandidateMode;
       setWheelBusy(true);
+      stopWheelAnimation();
       let recommendedIndex = null;
       try {
         // 真实推荐驱动落点：由正式 recommendation API 决定转盘停在哪一格
@@ -16436,6 +17260,7 @@
         requestRunId !== wheelRequestRunId ||
         requestMode !== wheelCandidateMode ||
         recommendedIndex == null ||
+        !Number.isFinite(Number(recommendedIndex)) ||
         !document.getElementById('page-wheel')?.classList.contains('active');
       if (stale) {
         if (requestRunId === wheelRequestRunId) {
@@ -16445,162 +17270,264 @@
         return;
       }
       initAudio();
-      cleanupActiveSpin('new_spin');
       isSpinning = true;
       const currentRunId = ++activeSpinRunId;
-
-      const rotor = document.getElementById('wheelRotor');
-      const pin = document.getElementById('wheelPin');
+      const items = dynamicWheelItems;
+      const targetIndex = Math.min(Math.max(Math.round(recommendedIndex), 0), items.length - 1);
+      const winningItem = items[targetIndex];
+      if (!winningItem) {
+        isSpinning = false;
+        wheelSpinPending = false;
+        setWheelBusy(false);
+        return;
+      }
       const goText = document.getElementById('wheelGoText');
       const bottomBtn = document.getElementById('btnSpinBottom');
-
-      // 所有分支按钮文字恒为 GO
-      if (goText) goText.innerText = WHEEL_GO_LABEL;
-      if (bottomBtn) bottomBtn.innerText = '推荐中…';
-      if (pin) pin.classList.add('pin-shake');
+      if (goText) goText.textContent = WHEEL_GO_LABEL;
+      if (bottomBtn) bottomBtn.textContent = WHEEL_PENDING_BOTTOM_LABEL;
       setWheelBusy(true);
-
-      const items = dynamicWheelItems;
-      const targetIndex = Math.min(Math.max(recommendedIndex, 0), items.length - 1);
-      const winningItem = items[targetIndex];
-      const sliceAngle = 360 / items.length;
-      // 指针在正上方 (270°)
-      const targetDegree = ((270 - (targetIndex + 0.5) * sliceAngle) % 360 + 360) % 360;
-      const currentMod = ((currentDegree % 360) + 360) % 360;
-      let delta = ((targetDegree - currentMod) % 360 + 360) % 360;
-      if (delta < 180) delta += 360;
-
-      const totalSpins = 5 * 360;
-      currentDegree += totalSpins + delta;
-
-      const prefersReducedMotion = typeof window !== 'undefined' &&
-        window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-      if (prefersReducedMotion) {
-        if (rotor) {
-          rotor.style.transition = 'none';
-          rotor.style.transform = `rotate(${currentDegree}deg)`;
-        }
+      const count = items.length;
+      const flightDuration = Math.min(1150, Math.max(900, 900 + count * 30));
+      if (prefersReducedMotion()) {
+        wheelPosition = targetIndex;
+        applyWheelFrame();
         settleSpin(currentRunId, winningItem);
         return;
       }
-
-      if (rotor) {
-        rotor.style.transition = 'transform 4.5s cubic-bezier(0.15, 0.95, 0.35, 1)';
-        rotor.style.transform = `rotate(${currentDegree}deg)`;
-      }
-
-      // 拟真拨片动态音效节拍
-      const duration = 4500;
-      const startTime = Date.now();
-      function runTick() {
-        if (!isSpinning || currentRunId !== activeSpinRunId) return;
-        const elapsed = Date.now() - startTime;
-        if (elapsed >= duration) return;
-        playTick();
-        const progress = elapsed / duration;
-        const nextInterval = 48 + Math.pow(progress, 2.5) * 420;
-        setTimeout(runTick, nextInterval);
-      }
-      runTick();
-
-      activeSpinTransitionEndHandler = function (e) {
-        if (e.target !== rotor || e.propertyName !== 'transform') return;
-        if (currentRunId !== activeSpinRunId) return;
-        settleSpin(currentRunId, winningItem);
-      };
-
-      activeSpinTransitionCancelHandler = function (e) {
-        if (e.target !== rotor || e.propertyName !== 'transform') return;
-        if (currentRunId !== activeSpinRunId) return;
-        const pageWheel = document.getElementById('page-wheel');
-        if (pageWheel && !pageWheel.classList.contains('hidden') && isSpinning) {
-          settleSpin(currentRunId, winningItem);
-        } else {
-          cleanupActiveSpin('cancel_abort');
-        }
-      };
-
-      if (rotor) {
-        rotor.addEventListener('transitionend', activeSpinTransitionEndHandler);
-        rotor.addEventListener('transitioncancel', activeSpinTransitionCancelHandler);
-      }
-
-      // 4800ms Watchdog 仅作为异常 Fallback 保底
+      // 飞行 + 落位总时长 = flightDuration + WHEEL_SETTLE_MS（1200~1650ms），+700ms 兜底
+      // 兜底必须同时把视觉落点钉到 targetIndex：rAF 被节流/后台标签页时弹簧可能停在半路，
+      // 否则弹窗展示的获奖项与停在中间的卡片不一致。
       activeSpinWatchdogTimer = setTimeout(() => {
-        if (currentRunId === activeSpinRunId && isSpinning) {
-          console.warn('Watchdog triggered for wheel spin settlement');
-          settleSpin(currentRunId, winningItem);
-        }
-      }, 4800);
+        if (currentRunId !== activeSpinRunId || !isSpinning) return;
+        stopWheelAnimation();
+        wheelPosition = targetIndex;
+        wheelLastTickIndex = targetIndex;
+        applyWheelFrame();
+        settleSpin(currentRunId, winningItem);
+      }, flightDuration + WHEEL_SETTLE_MS + 700);
+      if (count === 1) {
+        // 单候选：短促蓄力后直接落位
+        wheelPosition = -0.35;
+        applyWheelFrame();
+        animateWheelSpring(0, WHEEL_SETTLE_MS, () => settleSpin(currentRunId, winningItem));
+        return;
+      }
+      const from = wheelPosition;
+      const wrapToTarget = ((targetIndex - from) % count + count) % count;
+      const totalDistance = Math.max(count * 2, 10) + wrapToTarget;
+      animateWheelFlight(from, targetIndex, count, totalDistance, flightDuration, (landedAt) => {
+        if (currentRunId !== activeSpinRunId) return;
+        // 飞驰在最后一格前 0.42 格收尾，让弹簧真正完成阻尼落位（否则整数落点会瞬停）
+        const approach = Math.min(0.42, totalDistance * 0.05);
+        wheelPosition = landedAt - approach;
+        applyWheelFrame();
+        animateWheelSpring(landedAt, WHEEL_SETTLE_MS, () => settleSpin(currentRunId, winningItem));
+      });
     }
 
-    // 撒花
-    const canvas = document.getElementById('confettiCanvas');
-    const ctx = canvas.getContext('2d');
-    let particles = [];
-    let animationFrame = null;
+    function settleSpin(runId, winningItem) {
+      if (runId !== activeSpinRunId) return;
+      clearTimeout(activeSpinWatchdogTimer);
+      activeSpinWatchdogTimer = null;
+      isSpinning = false;
+      wheelSpinPending = false;
+      setWheelBusy(false);
+      const goText = document.getElementById('wheelGoText');
+      const bottomBtn = document.getElementById('btnSpinBottom');
+      if (goText) goText.textContent = WHEEL_GO_LABEL;
+      if (bottomBtn) bottomBtn.textContent = WHEEL_AGAIN_BOTTOM_LABEL;
+      // 收尾把位置折回 [0, n)：视觉不变，后续手搓/排除不会因超大位置突然跳格
+      normalizeWheelPosition(dynamicWheelItems ? dynamicWheelItems.length : 0);
+      applyWheelFrame();
+      currentWheelWinnerItem = winningItem;
+      BentoAudioManager.playWheelWinner();
+      launchConfetti();
+      BentoModal.open('wheelWinner', winningItem);
+    }
+
+    function cleanupActiveSpin(reason = 'cleanup') {
+      stopWheelAnimation();
+      activeSpinRunId++;
+      isSpinning = false;
+      wheelSpinPending = false;
+      wheelRequestRunId++;
+      if (reason !== 'new_spin') cancelPendingWheelRequest();
+      setWheelBusy(false);
+      const goText = document.getElementById('wheelGoText');
+      const bottomBtn = document.getElementById('btnSpinBottom');
+      if (goText) goText.textContent = WHEEL_GO_LABEL;
+      if (bottomBtn) bottomBtn.textContent = WHEEL_IDLE_BOTTOM_LABEL;
+      if (typeof BentoAudioManager !== 'undefined') BentoAudioManager.stopWheelWinner();
+    }
+
+    // -------------------------------------------------------------------------
+    // 命中弹窗 3D 翻牌
+    // -------------------------------------------------------------------------
+    function driveWheelWinnerFlip() {
+      const card = document.getElementById('winnerFlipCard');
+      if (!card) return;
+      if (prefersReducedMotion()) {
+        card.style.transition = 'none';
+        card.style.transform = 'rotateY(180deg)';
+        card.classList.add('is-revealed');
+        return;
+      }
+      card.classList.remove('is-revealed');
+      card.style.transition = 'none';
+      card.style.transform = 'rotateY(0deg)';
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          card.style.transition = '';
+          card.style.transform = 'rotateY(180deg)';
+          card.classList.add('is-revealed');
+        });
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // 撒花引擎：手绘星芒 + 手账纸屑（700ms 淡出，空态零 rAF）
+    // -------------------------------------------------------------------------
+    let confettiCtx = null;
+    let confettiParticles = [];
+    let confettiRafId = null;
+    let confettiStartedAt = 0;
+
+    function confettiContext() {
+      const canvas = document.getElementById('confettiCanvas');
+      if (!canvas || typeof canvas.getContext !== 'function') return null;
+      if (!confettiCtx || confettiCtx.canvas !== canvas) {
+        confettiCtx = canvas.getContext('2d');
+      }
+      return confettiCtx;
+    }
 
     function resizeConfetti() {
       const canvas = document.getElementById('confettiCanvas');
       if (!canvas) return;
-      const parent = canvas.parentElement || document.body;
-      if (!parent) return;
-      canvas.width = parent.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 800);
-      canvas.height = parent.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 600);
+      const width = Math.max(1, Math.round(Number(window.innerWidth) || 0));
+      const height = Math.max(1, Math.round(Number(window.innerHeight) || 0));
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+    }
+
+    function drawSparkle(context, size, color) {
+      const half = Math.max(1, size / 2);
+      const inner = half * 0.24;
+      context.fillStyle = color;
+      context.beginPath();
+      context.moveTo(0, -half);
+      context.lineTo(inner, -inner);
+      context.lineTo(half, 0);
+      context.lineTo(inner, inner);
+      context.lineTo(0, half);
+      context.lineTo(-inner, inner);
+      context.lineTo(-half, 0);
+      context.lineTo(-inner, -inner);
+      context.closePath();
+      context.fill();
+      context.strokeStyle = color;
+      context.lineWidth = Math.max(1, size * 0.12);
+      context.beginPath();
+      context.moveTo(-half * 1.3, 0);
+      context.lineTo(half * 1.3, 0);
+      context.moveTo(0, -half * 1.3);
+      context.lineTo(0, half * 1.3);
+      context.stroke();
+    }
+
+    function drawConfettiFrame(now) {
+      const canvas = document.getElementById('confettiCanvas');
+      const ctx = confettiContext();
+      if (!canvas || !ctx) {
+        confettiRafId = null;
+        return;
+      }
+      const stamp = typeof now === 'number' ? now : wheelNow();
+      const elapsed = Math.max(0, stamp - confettiStartedAt);
+      const fade = Math.max(0, 1 - elapsed / WHEEL_CONFETTI_DURATION);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      let alive = 0;
+      for (let i = 0; i < confettiParticles.length; i += 1) {
+        const p = confettiParticles[i];
+        p.vy += p.gravity;
+        p.x += p.vx;
+        p.y += p.vy;
+        p.rotation += p.rotationSpeed;
+        p.alpha = fade;
+        if (p.alpha <= 0.02) continue;
+        alive += 1;
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate((p.rotation * Math.PI) / 180);
+        ctx.globalAlpha = Math.max(0, Math.min(1, p.alpha));
+        if (p.shape === 'sparkle') {
+          drawSparkle(ctx, p.size, p.color);
+        } else {
+          ctx.fillStyle = p.color;
+          ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.6);
+        }
+        ctx.restore();
+      }
+      if (alive > 0 && elapsed < WHEEL_CONFETTI_DURATION) {
+        confettiRafId = requestAnimationFrame(drawConfettiFrame);
+      } else {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        confettiRafId = null;
+        confettiParticles = [];
+      }
     }
 
     function launchConfetti() {
-      particles = [];
-      const colors = ['#FF6B57', '#FFC53D', '#6ABF69', '#B388FF', '#FFAAA6', '#FAF7F2', '#F7931E'];
-      const originX = canvas.width / 2;
-      const originY = 240;
-      for (let i = 0; i < 100; i++) {
-        const angle = Math.random() * Math.PI * 2;
-        const speed = 4.5 + Math.random() * 8.5;
-        particles.push({
-          x: originX,
-          y: originY,
-          vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed - 3.5,
-          color: colors[Math.floor(Math.random() * colors.length)],
-          size: 5 + Math.random() * 6,
-          rotation: Math.random() * 360,
-          rotationSpeed: (Math.random() - 0.5) * 12,
-          alpha: 1,
-          gravity: 0.28
-        });
+      if (prefersReducedMotion()) return 0;
+      const durationMs = WHEEL_CONFETTI_DURATION;
+      if (!(durationMs > 0)) return 0;
+      const canvas = document.getElementById('confettiCanvas');
+      const ctx = confettiContext();
+      if (!canvas || !ctx) return 0;
+      resizeConfetti();
+      confettiParticles = buildWheelConfettiParticles(canvas.width, canvas.height, Math.random);
+      if (!confettiParticles.length) return 0;
+      confettiStartedAt = wheelNow();
+      if (confettiRafId == null) {
+        confettiRafId = requestAnimationFrame(drawConfettiFrame);
       }
-      if (!animationFrame) animateConfetti();
+      return confettiParticles.length;
     }
 
-    function animateConfetti() {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      let aliveCount = 0;
-      particles.forEach(p => {
-        p.x += p.vx;
-        p.y += p.vy;
-        p.vy += p.gravity;
-        p.rotation += p.rotationSpeed;
-        p.alpha -= 0.009;
-        if (p.alpha > 0) {
-          aliveCount++;
-          ctx.save();
-          ctx.translate(p.x, p.y);
-          ctx.rotate((p.rotation * Math.PI) / 180);
-          ctx.globalAlpha = Math.max(0, p.alpha);
-          ctx.fillStyle = p.color;
-          ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.7);
-          ctx.restore();
-        }
-      });
-      if (aliveCount > 0) {
-        animationFrame = requestAnimationFrame(animateConfetti);
-      } else {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        animationFrame = null;
+    // -------------------------------------------------------------------------
+    // 测试探针
+    // -------------------------------------------------------------------------
+    window.DafanWheelDebug = {
+      getPosition: () => wheelPosition,
+      getGeometry: () => wheelGeometry,
+      getParticles: () => confettiParticles,
+      getSpinState: () => ({
+        isSpinning,
+        pending: wheelSpinPending,
+        runId: activeSpinRunId,
+        requestRunId: wheelRequestRunId
+      }),
+      getTickCount: () => (wheelTickHotNodes.length || WHEEL_TICK_COUNT),
+      arcGeometry: wheelArcGeometry,
+      cardTransform: wheelCardTransform,
+      buildConfettiParticles: buildWheelConfettiParticles,
+      constants: {
+        WHEEL_MAX_CANDIDATES,
+        WHEEL_TICK_COUNT,
+        WHEEL_STEP_ANGLE_DEG,
+        WHEEL_HIDE_THETA,
+        WHEEL_SPRING_STIFFNESS,
+        WHEEL_SPRING_DAMPING,
+        WHEEL_SETTLE_MS,
+        WHEEL_RADIUS_RATIO,
+        WHEEL_PIVOT_RATIO,
+        WHEEL_DRAG_THRESHOLD_PX,
+        WHEEL_CONFETTI_COLORS,
+        WHEEL_CONFETTI_COUNT,
+        WHEEL_CONFETTI_DURATION
       }
-    }
+    };
+
 
 
     // =========================================================================
@@ -17928,11 +18855,24 @@
       BentoAudioManager.playWheelExclude();
 
       excludeWheelItem(currentWheelWinnerItem);
-      dynamicWheelItems = dynamicWheelItems.filter(item => {
-        if (excludedId && item.id) return item.id !== excludedId;
-        return item.title !== excludedTitle;
+      // 原地 splice：window.getDynamicWheelItems 暴露的是同一个数组引用，绝不重新赋值
+      const removeIndex = dynamicWheelItems.findIndex((item) => {
+        if (excludedId && item && item.id) return item.id === excludedId;
+        return item && item.title === excludedTitle;
       });
+      if (removeIndex >= 0) dynamicWheelItems.splice(removeIndex, 1);
+      // 保持焦点视觉不变：被移除的卡片在当前位置之前时，整体位置左移一格
+      if (removeIndex >= 0 && removeIndex < wheelPosition) {
+        wheelPosition -= 1;
+      }
+      if (dynamicWheelItems.length > 0) {
+        normalizeWheelPosition(dynamicWheelItems.length);
+      } else {
+        wheelPosition = 0;
+        wheelLastTickIndex = 0;
+      }
       renderWheelSlices();
+      applyWheelFrame();
       BentoModal.close();
       showToast(`已临时将「${excludedTitle}」移出候选池，重新为您转动！`, '🚫');
       setTimeout(() => triggerSpin(), 200);
@@ -18484,10 +19424,51 @@
     // -------------------------------------------------------------------------
     let currentStatsRange = 'month';
 
+    // 统计周期切换过渡（动效 #16）：内容区轻量淡入 + 位移，柱状图/饱腹条蓄力生长
+    function pulseStatisticsEnter() {
+      const panels = [
+        document.getElementById('chartCalorieTrendWrap'),
+        document.getElementById('chartChannelDonutWrap'),
+        document.getElementById('satietyBarContainer'),
+      ];
+      panels.forEach((panel) => {
+        if (!panel) return;
+        panel.classList.remove('is-stats-enter', 'm6-satiety-enter');
+      });
+      if (prefersReducedMotion()) return;
+      window.requestAnimationFrame(() => {
+        panels.forEach((panel) => {
+          if (!panel) return;
+          void panel.offsetWidth;
+          panel.classList.add(panel.id === 'satietyBarContainer' ? 'm6-satiety-enter' : 'is-stats-enter');
+        });
+      });
+    }
+
+    function syncStatsRangeButtons(range) {
+      [
+        ['btnStatsRangeMonth', 'month'],
+        ['btnStatsRangeWeek', 'week'],
+      ].forEach(([id, value]) => {
+        const button = document.getElementById(id);
+        if (!button) return;
+        const isActive = range === value;
+        button.classList.toggle('active', isActive);
+        button.classList.toggle('is-active', isActive);
+        button.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+      });
+    }
+
     function switchStatsRange(range) {
-      currentStatsRange = range;
-      document.getElementById('btnStatsRangeMonth')?.classList.toggle('active', range === 'month');
-      document.getElementById('btnStatsRangeWeek')?.classList.toggle('active', range === 'week');
+      const next = range === 'week' ? 'week' : 'month';
+      currentStatsRange = next;
+      // adapter 真实视图读 window.__dafanStatisticsRange 决定周期
+      window.__dafanStatisticsRange = next;
+      syncStatsRangeButtons(next);
+      if (typeof window.renderStatistics === 'function') {
+        window.renderStatistics();
+        return;
+      }
       renderStatistics();
     }
 
@@ -18528,8 +19509,9 @@
       // 自烹节约金额 = 自烹顿数 * (外卖均价36 - 自烹原料均价12)
       const savedExpense = cookCount * 24;
 
-      const setEl = (id, val) => { const el = document.getElementById(id); if (el) el.innerText = val; };
+      const setEl = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
       setEl('statTotalExpense', `¥ ${totalExpense}`);
+      setEl('statExpenseSub', totalExpense > 0 ? '含外卖与堂食实付' : '本月暂无实付金额');
       setEl('statTakeoutExpense', `¥ ${takeoutExpense}`);
       setEl(
         'statTakeoutCount',
@@ -18552,18 +19534,49 @@
       setEl('statPctTakeout', `${pctTakeout}%`);
       setEl('statPctDineIn', `${pctDineIn}%`);
 
-      // 渲染动态 SVG 柱状折线图：近 7 天卡路里每日摄入
+      // 渲染动态 SVG 柱状图：近 7 天卡路里每日摄入
       renderCalorieTrendChart(records);
 
       // 渲染动态 SVG 环形图：就餐渠道构成
       renderChannelDonutChart(pctCook, pctTakeout, pctDineIn);
+      pulseStatisticsEnter();
+    }
+
+    // 统计图表 SVG 构造：一律 createElementNS，业务文本走 textContent，绝不拼 innerHTML
+    function createSvgElement(tag, attrs = {}) {
+      const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+      Object.keys(attrs).forEach((key) => node.setAttribute(key, String(attrs[key])));
+      return node;
+    }
+
+    // 统计大数/热量数字统一千分位（衬线 tnum 展示）
+    function formatGroupedNumber(value) {
+      const rounded = Math.round(Number(value) || 0);
+      return String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    }
+
+    function calorieReadoutText(dateKey, calories) {
+      return `${String(dateKey || '').slice(5)} · ${formatGroupedNumber(calories)} kcal`;
+    }
+
+    // 单日柱选中态：高亮柱组 + 右上详情胶囊（默认最新已记录日）
+    function selectCalorieBar(wrap, group, readout) {
+      if (!wrap || !group) return;
+      wrap.querySelectorAll('.m6-cal-bar-group.is-selected').forEach((node) => {
+        node.classList.remove('is-selected');
+      });
+      group.classList.add('is-selected');
+      if (readout) {
+        readout.textContent = calorieReadoutText(group.dataset.date, group.dataset.calories);
+      }
     }
 
     function renderCalorieTrendChart(records) {
       const wrap = document.getElementById('chartCalorieTrendWrap');
       if (!wrap) return;
+      const readout = document.getElementById('calorieActiveReadout');
 
-      // 真实近 7 天摄入：未记录热量（null）的日期画 0 高度，绝不用演示数值冒充
+      // 真实近 7 天摄入：未记录热量（null）的日期只画 track 短桩，绝不用演示数值冒充
       const recent = [];
       for (let offset = 6; offset >= 0; offset -= 1) {
         const date = new Date();
@@ -18571,58 +19584,116 @@
         const key = getLocalDateKey(date);
         const dayRecords = records.filter((r) => r && r.date === key && r.calories != null);
         recent.push({
+          date: key,
           label: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][date.getDay()],
           calories: dayRecords.reduce((sum, r) => sum + Number(r.calories || 0), 0),
           recorded: dayRecords.length > 0
         });
       }
-      const calories = recent.map((entry) => entry.calories);
-      const days = recent.map((entry) => entry.label);
-      const maxCal = Math.max(2000, ...calories.map((value) => value * 1.1), 1);
+      const todayKey = getLocalDateKey();
+      const recordedEntries = recent.filter((entry) => entry.recorded);
+      if (readout) {
+        const latest = recordedEntries[recordedEntries.length - 1];
+        readout.textContent = latest ? calorieReadoutText(latest.date, latest.calories) : '暂无记录';
+      }
 
+      const maxCal = Math.max(2000, ...recent.map((entry) => (entry.recorded ? entry.calories : 0) * 1.1), 1);
       const w = 480;
       const h = 150;
       const barWidth = 26;
-      const step = w / 7;
+      const step = (w - 20) / recent.length;
 
-      // 数据为确定数值（无业务文本），SVG 走 createElementNS，不拼 innerHTML
-      const svg = createSvgElement('svg', { viewBox: `0 0 ${w} ${h}`, class: 'w-full h-full' });
+      // 数据为确定数值（无业务文本），SVG 走 createElementNS + textContent
+      const svg = createSvgElement('svg', {
+        viewBox: `0 0 ${w} ${h}`,
+        class: 'w-full h-full text-[var(--color-ink-secondary)]',
+        role: 'img',
+        'aria-label': '每日热量摄入柱状图',
+      });
 
-      const targetY = h - (2000 / maxCal) * (h - 30) - 20;
+      // 2000 kcal 通用参考基准（不是个人目标），虚线用危险砖红语义色
+      const targetY = h - (2000 / maxCal) * (h - 45) - 22;
       svg.append(createSvgElement('line', {
+        'data-reference-kcal': '2000',
         x1: 10, y1: targetY, x2: w - 10, y2: targetY,
-        stroke: '#FF6B57', 'stroke-dasharray': '4,4', 'stroke-opacity': 0.4, 'stroke-width': 1.5
+        stroke: 'var(--color-danger)', 'stroke-dasharray': '4,4', 'stroke-opacity': 0.4, 'stroke-width': 1.5
       }));
       const targetLabel = createSvgElement('text', {
-        x: w - 12, y: targetY - 4, fill: '#FF6B57', 'font-size': 9, 'font-weight': 900, 'text-anchor': 'end'
+        x: w - 12, y: 12, fill: 'var(--color-danger)', 'font-size': 9, 'font-weight': 700, 'text-anchor': 'end', class: 'm6-svg-num'
       });
-      targetLabel.textContent = '2000 kcal 目标线';
+      targetLabel.textContent = '2000 kcal 参考线';
       svg.append(targetLabel);
 
-      calories.forEach((cal, idx) => {
-        const x = idx * step + step / 2 - barWidth / 2;
-        const barH = (cal / maxCal) * (h - 45);
-        const y = h - barH - 22;
-        const isOver = cal > 2000;
-        const recordedLabel = recent[idx]?.recorded ? '' : '（未记录）';
+      recent.forEach((entry, idx) => {
+        const centerX = 10 + idx * step + step / 2;
+        const textX = Math.max(24, Math.min(w - 24, centerX));
+        const barX = centerX - barWidth / 2;
 
-        const rect = createSvgElement('rect', {
-          x, y, width: barWidth, height: barH, rx: 6,
-          fill: isOver ? '#FF8575' : '#6ABF69', opacity: 0.85
-        });
-        const title = createSvgElement('title', {});
-        title.textContent = `${days[idx]}: ${cal} kcal${recordedLabel}`;
-        rect.append(title);
+        if (!entry.recorded) {
+          // 未记录日：track 低矮短桩，不挂 data-calories，绝不伪造热量
+          svg.append(createSvgElement('rect', {
+            x: barX, y: h - 22 - 6, width: barWidth, height: 6, rx: 3,
+            fill: 'var(--color-track)', 'data-empty-stub': 'true'
+          }));
+        } else {
+          const isToday = entry.date === todayKey;
+          const isOver = entry.calories > 2000;
+          const barH = Math.max(2, (entry.calories / maxCal) * (h - 45));
+          const y = h - barH - 22;
+          const group = createSvgElement('g', {
+            class: 'm6-cal-bar-group',
+            'data-date': entry.date,
+            'data-calories': entry.calories,
+            tabindex: '0',
+            role: 'button',
+            'aria-label': `${entry.date} ${formatGroupedNumber(entry.calories)} 千卡`,
+          });
+          if (isToday) group.dataset.isToday = 'true';
+          const rect = createSvgElement('rect', {
+            'data-date': entry.date,
+            'data-calories': entry.calories,
+            x: barX,
+            y,
+            width: barWidth,
+            height: barH,
+            rx: Math.min(6, barWidth / 2),
+            fill: isToday ? 'var(--color-apricot)' : 'var(--color-forest)',
+            stroke: isOver ? 'var(--color-danger)' : 'none',
+            'stroke-width': isOver ? 1.5 : 0,
+          });
+          const barTitle = createSvgElement('title', {});
+          barTitle.textContent = `${entry.date}: ${formatGroupedNumber(entry.calories)} kcal`;
+          rect.append(barTitle);
+          group.append(rect);
+          // 3px 实体下唇基座：今日暗杏橘，其余深绿
+          group.append(createSvgElement('rect', {
+            x: barX, y: h - 22 - 3, width: barWidth, height: 3,
+            fill: isToday ? '#C97F2E' : 'var(--color-forest-deep)', 'aria-hidden': 'true'
+          }));
+          const valueLabel = createSvgElement('text', {
+            x: textX, y: y - 4, fill: 'currentColor', 'font-size': 10, 'font-weight': 700,
+            'text-anchor': 'middle', class: 'm6-svg-num'
+          });
+          valueLabel.textContent = formatGroupedNumber(entry.calories);
+          group.append(valueLabel);
+          group.addEventListener('click', () => selectCalorieBar(wrap, group, readout));
+          group.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.preventDefault();
+            selectCalorieBar(wrap, group, readout);
+          });
+          svg.append(group);
+          // 蓄力生长：每根柱轻微错峰（≤ 20ms），仅动画 transform / opacity（动效 #16 后半）
+          group.classList.add('m6-bar-grow');
+          group.style.setProperty('--m6-bar-delay', `${Math.min(20, idx * 3)}ms`);
+        }
 
-        const valueLabel = createSvgElement('text', {
-          x: x + barWidth / 2, y: y - 4, fill: '#78716C', 'font-size': 9.5, 'font-weight': 'bold', 'text-anchor': 'middle'
-        });
-        valueLabel.textContent = String(cal);
         const dayLabel = createSvgElement('text', {
-          x: x + barWidth / 2, y: h - 6, fill: '#A8A29E', 'font-size': 10, 'font-weight': 'bold', 'text-anchor': 'middle'
+          x: textX, y: h - 6, fill: 'var(--color-ink-tertiary)', 'font-size': 10, 'font-weight': 500,
+          'text-anchor': 'middle', class: 'm6-svg-label'
         });
-        dayLabel.textContent = days[idx];
-        svg.append(rect, valueLabel, dayLabel);
+        dayLabel.textContent = entry.label;
+        svg.append(dayLabel);
       });
 
       wrap.replaceChildren(svg);
@@ -18639,32 +19710,40 @@
       const strokeDineIn = (pctDineIn / 100) * c;
 
       // 百分比是确定数值（纯数字），SVG 用 createElementNS 构造，不经过任何标记解析
-      const svg = createSvgElement('svg', { viewBox: '0 0 140 140', class: 'w-32 h-32' });
-      svg.append(createSvgElement('circle', { cx: 70, cy: 70, r, fill: 'none', stroke: '#F5EFE6', 'stroke-width': 16 }));
+      const svg = createSvgElement('svg', {
+        viewBox: '0 0 140 140',
+        class: 'w-full h-full',
+        role: 'img',
+        'aria-label': '就餐渠道构成环形图',
+      });
+      svg.append(createSvgElement('circle', { cx: 70, cy: 70, r, fill: 'none', stroke: 'var(--color-track)', 'stroke-width': 16 }));
       svg.append(createSvgElement('circle', {
-        cx: 70, cy: 70, r, fill: 'none', stroke: '#6ABF69', 'stroke-width': 16,
+        'data-source': 'HOMEMADE',
+        cx: 70, cy: 70, r, fill: 'none', stroke: 'var(--color-forest)', 'stroke-width': 16,
         'stroke-dasharray': `${strokeCook} ${c - strokeCook}`,
         'stroke-dashoffset': 0,
         transform: 'rotate(-90 70 70)',
         'stroke-linecap': 'round'
       }));
       svg.append(createSvgElement('circle', {
-        cx: 70, cy: 70, r, fill: 'none', stroke: '#FFC53D', 'stroke-width': 16,
+        'data-source': 'TAKEOUT',
+        cx: 70, cy: 70, r, fill: 'none', stroke: 'var(--color-apricot)', 'stroke-width': 16,
         'stroke-dasharray': `${strokeTakeout} ${c - strokeTakeout}`,
         'stroke-dashoffset': -strokeCook,
         transform: 'rotate(-90 70 70)',
         'stroke-linecap': 'round'
       }));
       svg.append(createSvgElement('circle', {
-        cx: 70, cy: 70, r, fill: 'none', stroke: '#B388FF', 'stroke-width': 16,
+        'data-source': 'DINE_IN',
+        cx: 70, cy: 70, r, fill: 'none', stroke: 'var(--color-leaf)', 'stroke-opacity': 0.82, 'stroke-width': 16,
         'stroke-dasharray': `${strokeDineIn} ${c - strokeDineIn}`,
         'stroke-dashoffset': -(strokeCook + strokeTakeout),
         transform: 'rotate(-90 70 70)',
         'stroke-linecap': 'round'
       }));
-      const label = createSvgElement('text', { x: 70, y: 66, 'text-anchor': 'middle', 'font-size': 11, 'font-weight': 'black', fill: '#2D2621' });
+      const label = createSvgElement('text', { x: 70, y: 66, 'text-anchor': 'middle', 'font-size': 11, 'font-weight': 600, fill: 'var(--color-ink-secondary)', class: 'm6-svg-label' });
       label.textContent = '下厨率';
-      const value = createSvgElement('text', { x: 70, y: 82, 'text-anchor': 'middle', 'font-size': 14, 'font-weight': 900, fill: '#6ABF69' });
+      const value = createSvgElement('text', { x: 70, y: 84, 'text-anchor': 'middle', 'font-size': 18, 'font-weight': 700, fill: 'var(--color-forest)', class: 'm6-svg-num' });
       value.textContent = `${pctCook}%`;
       svg.append(label, value);
       wrap.replaceChildren(svg);
@@ -19390,6 +20469,8 @@
     window.cleanupActiveSpin = cleanupActiveSpin;
     window.renderWheelSlices = renderWheelSlices;
     window.triggerSpin = triggerSpin;
+    window.launchConfetti = launchConfetti;
+    window.resizeConfetti = resizeConfetti;
     window.changeCalendarMonth = changeCalendarMonth;
     window.renderStores = renderStores;
     window.renderRecipes = renderRecipes;

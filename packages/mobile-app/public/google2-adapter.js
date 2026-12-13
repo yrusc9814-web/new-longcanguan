@@ -5700,8 +5700,8 @@
   const CALORIE_REFERENCE_KCAL = 2000;
   const HOMEMADE_COMPARISON_PER_MEAL = 24;
   function installAdapterThemeStyles() {
-    // adapter 契约样式（周历四态文字 + 图表图例/参考线）：只注入一次，全部引用 index 侧
-    // 的语义 CSS 变量（明暗两态由 html[data-theme="dark"] 自动切换，不再注入成对深色规则）。
+    // adapter 契约样式（首页周历四态文字 + 月历印章 + 统计图表）：只注入一次，全部引用
+    // index 侧的语义 CSS 变量（明暗两态由 html[data-theme="dark"] 自动切换）。
     // 只作用于本模块生成的 class，不改任何既有节点或类名。
     if (document.getElementById('dafan-adapter-theme')) return;
     const style = document.createElement('style');
@@ -5721,8 +5721,6 @@
       '.dafan-week-normal-text { color: var(--color-ink-secondary); }',
       '.dafan-week-normal-badge { background-color: var(--color-track); color: var(--color-ink-secondary); }',
       '.dafan-week-normal-pill { background-color: var(--color-track); color: var(--color-ink-secondary); }',
-      /* 月历「已打卡」徽标：杏橘标签浅底配杏橘文字，明暗由 html[data-theme=dark] 自动切换 */
-      '.dafan-calendar-checkin { color: var(--color-apricot-ink); }',
       /* 四态底板：以 data-week-state 为准，压过模板历史类与 index 的静态兜底规则，
          保证「今日 / 已打卡 / 有计划 / 普通日」只有一套来源；removeAttribute('style') 已清内联残留。
          border 一律拆成长属性（width/style/color）：shorthand 与非 important 的读侧属性不重叠，
@@ -5732,15 +5730,22 @@
       '.week-cell[data-week-state="planned"] { background-color: var(--color-card) !important; border-width: 1px !important; border-style: solid !important; border-color: var(--color-border-lip) !important; border-bottom-width: 4px !important; border-bottom-color: var(--color-apricot) !important; }',
       '.week-cell[data-week-state="today"] { background-color: var(--color-apricot-soft) !important; border-width: 2px !important; border-style: solid !important; border-color: var(--color-apricot) !important; border-bottom-width: 4px !important; border-bottom-color: var(--color-apricot) !important; }',
       '.week-cell[data-week-state="normal"] { background-color: var(--color-card) !important; border-width: 1px !important; border-style: solid !important; border-color: var(--color-border-lip) !important; }',
-      /* 统计图表图例与参考线：系列色只用森林绿 / 叶绿 / 杏橘，参考线用危险砖红，全站无蓝紫 */
-      '.dafan-legend-cook { color: var(--color-forest); }',
-      '.dafan-legend-takeout { color: var(--color-apricot); }',
-      '.dafan-legend-dinein { color: var(--color-leaf); }',
-      '.dafan-legend-other { color: var(--color-ink-tertiary); }',
-      '.dafan-legend-comfortable { color: var(--color-forest); }',
-      '.dafan-legend-low { color: var(--color-apricot); }',
-      '.dafan-legend-over { color: var(--color-danger); }',
-      '.dafan-chart-track { stroke: var(--color-border-lip); }',
+      /* 月历印章格：今日杏橘圆角墨线框，已打卡森林绿印章圆点；零文字徽标。
+         今日+已打卡必须保留杏橘底与杏橘墨线框，避免被 recorded 规则覆盖。 */
+      '.dafan-cal-day[data-cal-today="true"] { background-color: var(--color-apricot-soft) !important; border-color: var(--color-apricot) !important; }',
+      '.dafan-cal-day[data-cal-recorded="true"] { background-color: var(--color-sage-soft) !important; border-color: var(--color-border-lip) !important; }',
+      '.dafan-cal-day[data-cal-today="true"][data-cal-recorded="true"] { background-color: var(--color-apricot-soft) !important; border-color: var(--color-apricot) !important; }',
+      '.dafan-cal-seal { background-color: var(--color-forest) !important; }',
+      /* 统计图表：系列色只用森林绿 / 叶绿 / 杏橘，参考线用危险砖红，全站无蓝紫；
+         图例文字一律 ink-secondary（叶绿不做文字），色点由 m6-legend-dot 单独着色 */
+      '.dafan-legend-cook { color: var(--color-ink-secondary); }',
+      '.dafan-legend-takeout { color: var(--color-ink-secondary); }',
+      '.dafan-legend-dinein { color: var(--color-ink-secondary); }',
+      '.dafan-legend-other { color: var(--color-ink-secondary); }',
+      '.dafan-legend-comfortable { color: var(--color-ink-secondary); }',
+      '.dafan-legend-low { color: var(--color-ink-secondary); }',
+      '.dafan-legend-over { color: var(--color-ink-secondary); }',
+      '.dafan-chart-track { stroke: var(--color-track); }',
       '.dafan-chart-cook-value { fill: var(--color-forest); }',
       '.dafan-chart-reference { stroke: var(--color-danger); }',
       '.dafan-chart-reference-label { fill: var(--color-danger); }',
@@ -5796,9 +5801,33 @@
       } while (page <= totalPages);
       return all;
     };
+    const adapterPrefersReducedMotion = () => {
+      try {
+        return Boolean(
+          window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+        );
+      } catch {
+        return false;
+      }
+    };
+    // 月份切换过渡（动效 #16 前半）：仅 transform / opacity，结束后清类，避免残留包含块副作用
+    const playCalendarTransition = (grid) => {
+      const direction = Number(window.__dafanCalendarSlideDirection) || 0;
+      if (!grid || !direction || adapterPrefersReducedMotion()) return;
+      grid.classList.remove('m6-cal-enter-prev', 'm6-cal-enter-next');
+      void grid.offsetWidth;
+      grid.classList.add(direction < 0 ? 'm6-cal-enter-prev' : 'm6-cal-enter-next');
+      const clear = () => {
+        grid.classList.remove('m6-cal-enter-prev', 'm6-cal-enter-next');
+      };
+      grid.addEventListener('animationend', clear, { once: true });
+      window.setTimeout(clear, 480);
+      // 方向只消费一次：普通重绘（刷新/记录变更）不再重复播放位移
+      window.__dafanCalendarSlideDirection = 0;
+    };
     const renderRealCalendar = async () => {
       const seq = ++calendarRequest;
-      // 年份/月份只接受有限整数并夹在合理区间，内联 onclick 参数因此恒为纯数字
+      // 年份/月份只接受有限整数并夹在合理区间，日期参数因此恒为纯数字
       const clamp = (value, min, max) => Math.min(max, Math.max(min, Math.trunc(value)));
       const rawYear = Number(calendarState.year);
       const rawMonth = Number(calendarState.month);
@@ -5806,7 +5835,17 @@
       const month = clamp(Number.isFinite(rawMonth) ? rawMonth : 1, 1, 12);
       const label = document.getElementById('calendarCurrentMonthLabel');
       const grid = document.getElementById('calendarDaysGrid');
-      if (label) label.textContent = `${year}年 ${month}月`;
+      if (label) {
+        // 年月数字段衬线等宽，中文单位无衬线；textContent 仍为「YYYY年 M月」兼容既有读取
+        label.replaceChildren();
+        const yearNode = document.createElement('span');
+        yearNode.className = 'm6-cal-month-num';
+        yearNode.textContent = String(year);
+        const monthNode = document.createElement('span');
+        monthNode.className = 'm6-cal-month-num';
+        monthNode.textContent = String(month);
+        label.append(yearNode, document.createTextNode('年 '), monthNode, document.createTextNode('月'));
+      }
       if (!grid) return;
       grid.setAttribute('aria-busy', 'true');
       try {
@@ -5815,50 +5854,50 @@
         const dates = new Set(records.map((record) => record.date).filter(Boolean));
         const today = localDateParts();
         const offset = new Date(year, month - 1, 1).getDay();
+        const todayKey = businessDateParts(today.year, today.month, today.day);
         const nodes = [];
         for (let index = 0; index < offset; index += 1) {
           const spacer = document.createElement('div');
-          spacer.className =
-            'aspect-square h-auto rounded-xl sm:rounded-2xl bg-transparent border-0 pointer-events-none';
+          spacer.className = 'm6-cal-spacer';
+          spacer.setAttribute('aria-hidden', 'true');
           nodes.push(spacer);
         }
         for (let day = 1; day <= daysInBusinessMonth(year, month); day += 1) {
           const date = businessDateParts(year, month, day);
-          const isToday = year === today.year && month === today.month && day === today.day;
+          const isToday = date === todayKey;
           const hasRecord = dates.has(date);
+          const isFuture = date > todayKey && !isToday;
           const cell = document.createElement('div');
-          cell.className = `relative aspect-square h-auto rounded-xl sm:rounded-2xl border p-1 sm:p-1.5 flex items-center justify-center text-center cursor-pointer transition-all ${
-            isToday
-              ? 'bg-[var(--color-apricot-soft)] border-[var(--color-apricot)] font-bold'
-              : hasRecord
-                ? 'bg-[var(--color-card)] border-[var(--color-border-lip)]'
-                : 'bg-[var(--color-track)] border-transparent text-[var(--color-ink-tertiary)]'
-          }`;
-          // 年月日是严格整数，内联调用参数只含数字，不含任何业务文本
+          cell.className = `m6-cal-day${isFuture ? ' m6-cal-future' : ''}`;
+          // 原地流态展开契约：真实日期格必须同时携带 morph origin 与业务日期
+          cell.dataset.morphOrigin = date;
+          cell.dataset.date = date;
+          cell.setAttribute('role', 'gridcell');
           cell.setAttribute(
-            'onclick',
-            `BentoModal.open('dailyDiary', { year: ${year}, month: ${month}, day: ${day} })`,
+            'aria-label',
+            `${month} 月 ${day} 日${isToday ? ' 今天' : ''}${hasRecord ? ' 已打卡' : ''}`,
           );
-          const content = document.createElement('div');
-          content.className =
-            'calendar-day-content w-full flex flex-col items-center justify-center text-center leading-none gap-0.5';
+          if (isToday) cell.dataset.calToday = 'true';
+          if (hasRecord) cell.dataset.calRecorded = 'true';
+          // 年月日是严格整数，点击参数只进闭包，不含任何业务文本
+          cell.addEventListener('click', () => {
+            window.BentoModal?.open?.('dailyDiary', { year, month, day });
+          });
+          // 格内仅：衬线日期数字 + 已打卡印章圆点（360px 七列窄格零文字徽标）
           const dayLabel = document.createElement('span');
-          dayLabel.className = `${isToday ? 'text-[var(--color-apricot-ink)] font-bold' : ''} text-[10px] sm:text-[11px] font-bold leading-none`;
+          dayLabel.className = 'm6-cal-day-num dafan-cal-day-num';
           dayLabel.textContent = String(day);
-          content.appendChild(dayLabel);
+          cell.appendChild(dayLabel);
           if (hasRecord) {
-            const badge = document.createElement('div');
-            // 文字色走主题语义类 .dafan-calendar-checkin（引用 --color-apricot-ink，明暗自动切换），
-            // 不再用 Tailwind 固定琥珀色阶或硬编码十六进制。
-            badge.className =
-              'dafan-calendar-checkin text-[8px] sm:text-[9px] font-bold truncate leading-tight mt-0.5';
-            badge.textContent = '🍱 已打卡';
-            content.appendChild(badge);
+            const seal = document.createElement('span');
+            seal.className = 'm6-cal-seal dafan-cal-seal';
+            seal.setAttribute('aria-hidden', 'true');
+            cell.appendChild(seal);
           }
-          cell.appendChild(content);
           nodes.push(cell);
         }
         grid.replaceChildren(...nodes);
+        playCalendarTransition(grid);
       } catch (error) {
         if (seq === calendarRequest) {
           const failureNode = document.createElement('div');
@@ -5885,25 +5924,53 @@
     };
     const svgText = (value) => document.createTextNode(String(value));
     // Keep the original SVG geometry and palette, with the requested period's real aggregates.
+    const formatChartNumber = (value) => {
+      const rounded = Math.round(Number(value) || 0);
+      return String(rounded).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    };
+    const chartReadoutText = (date, calories) =>
+      `${String(date || '').slice(5)} · ${formatChartNumber(calories)} kcal`;
+    const selectCalorieBar = (wrap, group) => {
+      if (!wrap || !group) return;
+      wrap.querySelectorAll('.m6-cal-bar-group.is-selected').forEach((node) => {
+        node.classList.remove('is-selected');
+      });
+      group.classList.add('is-selected');
+      const current = document.getElementById('calorieActiveReadout');
+      if (current) current.textContent = chartReadoutText(group.dataset.date, group.dataset.calories);
+    };
+    /**
+     * 卡路里柱状图（Mossy Spoon 色阶 + 动效 #16 蓄力生长）：
+     * - 今日柱杏橘 + #C97F2E 实体下唇；其余已记录日森林绿 + 深绿下唇；
+     * - 超 2000 kcal 参考基准的柱叠加 1.5px danger 描边，保留既有 rect 数据属性契约；
+     * - 未记录日只画 6px track 短桩（data-empty-stub），绝不伪造热量；
+     * - 点击/键盘 Enter、Space 选中单日柱，右上 #calorieActiveReadout 实时更新。
+     */
     const renderCalorieChart = (trend, message = '暂无热量数据') => {
       const wrap = document.getElementById('chartCalorieTrendWrap');
       if (!wrap) return;
-      // 2000 kcal 是原版固定通用参考基准（不是个人目标，也不写入任何目标系统）；说明文案常驻。
-      const reference = wrap.previousElementSibling?.querySelector(':scope > span');
+      // 参考基准说明常驻：直接按显式 ID 获取，不再依赖父兄节点查找
+      const reference = document.getElementById('calorieReferenceHint');
       if (reference) reference.hidden = false;
       const points = Array.isArray(trend) ? trend : [];
       const valid = points.filter((point) => point.calories != null);
       if (
         points.some(
           (point) =>
-            !/^\d{4}-\d{2}-\d{2}$/.test(point.date) ||
+            !parseBusinessDate(point.date) ||
             (point.calories != null && (!Number.isFinite(point.calories) || point.calories < 0)),
         )
       )
         throw new Error('统计热量数据无效');
+      const readout = document.getElementById('calorieActiveReadout');
       if (!valid.length) {
         wrap.replaceChildren(createEmptyChartMessage(String(message)));
+        if (readout) readout.textContent = '暂无记录';
         return;
+      }
+      if (readout) {
+        const latest = valid[valid.length - 1];
+        readout.textContent = chartReadoutText(latest.date, latest.calories);
       }
       const w = 480;
       const h = 150;
@@ -5934,7 +6001,7 @@
       const title = svgElement('title');
       title.appendChild(
         svgText(
-          `按日期显示已记录热量；未记录日期不绘制柱形；虚线为 ${CALORIE_REFERENCE_KCAL} kcal 通用参考基准`,
+          `按日期显示已记录热量；未记录日期只画 track 短桩；虚线为 ${CALORIE_REFERENCE_KCAL} kcal 通用参考基准`,
         ),
       );
       svg.appendChild(title);
@@ -5963,16 +6030,25 @@
       });
       referenceLabel.appendChild(svgText(`${CALORIE_REFERENCE_KCAL} kcal 参考线`));
       svg.appendChild(referenceLabel);
+      const today = localDateParts();
+      const todayKey = businessDateParts(today.year, today.month, today.day);
       points.forEach((point, index) => {
         const x = 10 + index * step + step / 2;
         const textX = Math.max(24, Math.min(w - 24, x));
         if (point.calories != null) {
-          const barH = (point.calories / maxCal) * (h - 45);
+          const isToday = point.date === todayKey;
+          const isOver = point.calories > CALORIE_REFERENCE_KCAL;
+          const barH = Math.max(2, (point.calories / maxCal) * (h - 45));
           const y = h - barH - 22;
-          // 原版比较表现：高于参考基准的柱形改用对比色
-          // 原版比较表现：高于参考基准的柱形改用危险砖红，正常柱用森林绿
-          const fill =
-            point.calories > CALORIE_REFERENCE_KCAL ? 'var(--color-danger)' : 'var(--color-forest)';
+          const group = svgElement('g', {
+            class: 'm6-cal-bar-group',
+            'data-date': point.date,
+            'data-calories': point.calories,
+            tabindex: '0',
+            role: 'button',
+            'aria-label': `${point.date} ${formatChartNumber(point.calories)} 千卡`,
+          });
+          if (isToday) group.setAttribute('data-is-today', 'true');
           const rect = svgElement('rect', {
             'data-date': point.date,
             'data-calories': point.calories,
@@ -5981,25 +6057,63 @@
             width: barWidth,
             height: barH,
             rx: Math.min(6, barWidth / 2),
-            fill,
-            opacity: '0.85',
+            fill: isToday ? '#F2A65A' : 'var(--color-forest)',
+            stroke: isOver ? 'var(--color-danger)' : 'none',
+            'stroke-width': isOver ? '1.5' : '0',
           });
           const barTitle = svgElement('title');
-          barTitle.appendChild(svgText(`${point.date}: ${point.calories} kcal`));
+          barTitle.appendChild(
+            svgText(`${point.date}: ${formatChartNumber(point.calories)} kcal`),
+          );
           rect.appendChild(barTitle);
-          svg.appendChild(rect);
+          group.appendChild(rect);
+          // 3px 实体下唇基座：今日暗杏橘，其余深绿
+          group.appendChild(
+            svgElement('rect', {
+              x: x - barWidth / 2,
+              y: h - 22 - 3,
+              width: barWidth,
+              height: 3,
+              fill: isToday ? '#C97F2E' : 'var(--color-forest-deep)',
+              'aria-hidden': 'true',
+            }),
+          );
           if (labels.includes(index)) {
             const valueLabel = svgElement('text', {
               x: textX,
               y: y - 4,
               fill: 'currentColor',
               'font-size': '10',
-              'font-weight': 'bold',
+              'font-weight': '700',
+              class: 'm6-svg-num',
               'text-anchor': 'middle',
             });
-            valueLabel.appendChild(svgText(point.calories));
-            svg.appendChild(valueLabel);
+            valueLabel.appendChild(svgText(formatChartNumber(point.calories)));
+            group.appendChild(valueLabel);
           }
+          group.addEventListener('click', () => selectCalorieBar(wrap, group));
+          group.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.preventDefault();
+            selectCalorieBar(wrap, group);
+          });
+          svg.appendChild(group);
+          // 动效 #16 蓄力生长：每根柱轻微错峰（≤ 20ms），reduce 时由 CSS 归零
+          group.classList.add('m6-bar-grow');
+          group.setAttribute('style', `--m6-bar-delay:${Math.min(20, index * 3)}ms`);
+        } else {
+          // 未记录日：track 低矮短桩，不挂 data-calories，绝不伪造热量
+          svg.appendChild(
+            svgElement('rect', {
+              x: x - barWidth / 2,
+              y: h - 22 - 6,
+              width: barWidth,
+              height: 6,
+              rx: 3,
+              fill: 'var(--color-track)',
+              'data-empty-stub': 'true',
+            }),
+          );
         }
         if (labels.includes(index)) {
           const dateLabel = svgElement('text', {
@@ -6007,7 +6121,8 @@
             y: h - 6,
             fill: 'currentColor',
             'font-size': '10',
-            'font-weight': 'bold',
+            'font-weight': '500',
+            class: 'm6-svg-label',
             'text-anchor': 'middle',
           });
           dateLabel.appendChild(svgText(point.date.slice(5)));
@@ -6015,10 +6130,16 @@
         }
       });
       wrap.replaceChildren(svg);
+      if (adapterPrefersReducedMotion()) {
+        wrap.querySelectorAll('.m6-bar-grow').forEach((node) => {
+          node.classList.remove('m6-bar-grow');
+        });
+      }
     };
     const renderSourceChart = (breakdown, message = '暂无就餐渠道数据') => {
       const wrap = document.getElementById('chartChannelDonutWrap');
-      const legend = document.getElementById('statPctCook')?.parentElement?.parentElement;
+      // 图例容器显式 ID：直接获取，即使图例节点被重绘也能稳健二次重入
+      const legend = document.getElementById('channelLegendList');
       if (!wrap || !legend) return;
       const categories = [
         {
@@ -6026,6 +6147,7 @@
           label: '自烹',
           color: 'var(--color-forest)',
           legendClass: 'dafan-legend-cook',
+          legendKey: 'cook',
           id: 'statPctCook',
         },
         {
@@ -6033,6 +6155,7 @@
           label: '外卖',
           color: 'var(--color-apricot)',
           legendClass: 'dafan-legend-takeout',
+          legendKey: 'takeout',
           id: 'statPctTakeout',
         },
         {
@@ -6040,6 +6163,7 @@
           label: '堂食',
           color: 'var(--color-leaf)',
           legendClass: 'dafan-legend-dinein',
+          legendKey: 'dinein',
           id: 'statPctDineIn',
         },
         {
@@ -6047,6 +6171,7 @@
           label: '其他',
           color: 'var(--color-ink-tertiary)',
           legendClass: 'dafan-legend-other',
+          legendKey: 'other',
           id: 'statPctCustom',
         },
       ];
@@ -6069,10 +6194,18 @@
         .filter((row) => row.key !== 'CUSTOM' || row.count > 0)
         .map((row) => {
           const item = document.createElement('span');
-          item.className = row.legendClass;
-          item.appendChild(document.createTextNode(`● ${row.label} `));
+          // 图例项：单行不折字胶囊，色点着色 + ink-secondary 文字保证明暗双态可读
+          item.className = `m6-legend-item ${row.legendClass}`;
+          item.setAttribute('role', 'listitem');
+          const dot = document.createElement('span');
+          dot.className = 'm6-legend-dot';
+          dot.setAttribute('data-legend-key', row.legendKey);
+          dot.setAttribute('aria-hidden', 'true');
+          item.appendChild(dot);
+          item.appendChild(document.createTextNode(row.label));
           const value = document.createElement('span');
           value.id = row.id;
+          value.className = 'm6-legend-value';
           value.textContent = total ? `${Math.round((row.count / total) * 1000) / 10}%` : '—';
           item.appendChild(value);
           return item;
@@ -6087,7 +6220,7 @@
       let offset = 0;
       const svg = svgElement('svg', {
         viewBox: '0 0 140 140',
-        class: 'w-32 h-32 text-[var(--color-ink-secondary)]',
+        class: 'w-full h-full text-[var(--color-ink-secondary)]',
         role: 'img',
         'aria-label': '就餐渠道构成环形图',
       });
@@ -6114,6 +6247,8 @@
           fill: 'none',
           stroke: row.color,
           'stroke-width': 16,
+          // 叶绿只做图形（0.82 透明度），绝不承载文字
+          'stroke-opacity': row.key === 'DINE_IN' ? '0.82' : '1',
           'stroke-dasharray': `${length} ${c - length}`,
           'stroke-dashoffset': -offset,
           transform: 'rotate(-90 70 70)',
@@ -6133,15 +6268,16 @@
         'font-size': '11',
         'font-weight': '600',
         fill: 'currentColor',
+        class: 'm6-svg-label',
       });
       cookLabel.appendChild(svgText('下厨率'));
       const cookValue = svgElement('text', {
         x: 70,
-        y: 82,
+        y: 84,
         'text-anchor': 'middle',
-        'font-size': '14',
+        'font-size': '18',
         'font-weight': '700',
-        class: 'dafan-chart-cook-value',
+        class: 'dafan-chart-cook-value m6-svg-num',
       });
       cookValue.appendChild(svgText(`${cookPct}%`));
       svg.appendChild(cookLabel);
@@ -6155,44 +6291,54 @@
         category: 'COMFORTABLE',
         color: 'var(--color-forest)',
         legendClass: 'dafan-legend-comfortable',
+        legendKey: 'comfortable',
         label: '七八分饱舒适刚好',
+        shortLabel: '舒适',
         percentKey: 'comfortablePercent',
       },
       {
         category: 'LOW',
         color: 'var(--color-apricot)',
         legendClass: 'dafan-legend-low',
+        legendKey: 'low',
         label: '三五分饱偏少',
+        shortLabel: '偏少',
         percentKey: 'lowPercent',
       },
       {
         category: 'OVER',
         color: 'var(--color-danger)',
         legendClass: 'dafan-legend-over',
+        legendKey: 'over',
         label: '十分饱偏撑',
+        shortLabel: '偏撑',
         percentKey: 'overPercent',
       },
     ];
     const renderSatiety = (satiety) => {
       const bar = document.getElementById('satietyBarContainer');
-      const legend = bar?.nextElementSibling;
+      // 图例容器显式 ID：直接获取，彻底移除对进度条兄弟节点的查找
+      const legend = document.getElementById('satietyLegendList');
       const recorded = Number(satiety?.recordedCount) || 0;
       if (!bar) return;
       if (!Number.isFinite(recorded) || recorded <= 0) {
         const empty = document.createElement('div');
-        empty.className = 'w-full text-center text-xs text-[var(--color-ink-tertiary)]';
+        empty.className = 'm6-satiety-empty';
         empty.textContent = '暂无饱腹数据';
         bar.replaceChildren(empty);
-        if (legend) legend.textContent = '';
+        if (legend) legend.replaceChildren();
         setStat('statSatietyScore', null);
         return;
       }
-      // 后端 percent/count 只作为数据源：非有限数值一律按本地分母重算，绝不拼进 HTML
+      // 后端 percent/count 只作为数据源：非有限数值一律按本地分母重算，绝不拼接标记
       const safeCount = (value) =>
         Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0;
       const percentText = (value, fallbackCount) => {
         const numeric = Number(value);
-        return Number.isFinite(numeric) ? `${Math.round(numeric * 10) / 10}%` : `${fallbackCount}%`;
+        const percent = Number.isFinite(numeric)
+          ? numeric
+          : (fallbackCount / Math.max(recorded, 1)) * 100;
+        return `${Math.round(percent * 10) / 10}%`;
       };
       const segments = SATIETY_SEGMENTS.map((segment) => ({
         ...segment,
@@ -6211,17 +6357,31 @@
             'style',
             `width:${(segment.count / recorded) * 100}%;background:${segment.color}`,
           );
-          node.className = 'h-full';
+          node.className = 'm6-satiety-segment';
           return node;
         });
       bar.replaceChildren(...bars);
       if (legend) {
+        // 图例项精炼为短标签，完整说明保留在 title / aria-label：
+        // 360px 卡内净宽下一行放下三颗 min-height 36px 胶囊，零折字零溢框
         const legendNodes = segments.map((segment) => {
+          const displayPct = percentText(satiety[segment.percentKey], segment.count);
           const item = document.createElement('span');
           item.dataset.satietyLegend = segment.category;
-          item.className = segment.legendClass;
-          const localPct = `${Math.round((segment.count / recorded) * 1000) / 10}%`;
-          item.textContent = `● ${segment.label} (${percentText(satiety[segment.percentKey], localPct)})`;
+          item.className = `m6-legend-item ${segment.legendClass}`;
+          item.setAttribute('role', 'listitem');
+          item.title = `${segment.label} · ${displayPct}`;
+          item.setAttribute('aria-label', `${segment.label} ${displayPct}`);
+          const dot = document.createElement('span');
+          dot.className = 'm6-legend-dot';
+          dot.setAttribute('data-legend-key', segment.legendKey);
+          dot.setAttribute('aria-hidden', 'true');
+          item.appendChild(dot);
+          item.appendChild(document.createTextNode(segment.shortLabel));
+          const value = document.createElement('span');
+          value.className = 'm6-legend-value';
+          value.textContent = displayPct;
+          item.appendChild(value);
           return item;
         });
         legend.replaceChildren(...legendNodes);
@@ -6242,6 +6402,22 @@
       const period = range === 'week' ? lastSevenBusinessDays() : currentBusinessMonth();
       const panel = document.getElementById('page-statistics');
       panel?.setAttribute('aria-busy', 'true');
+      const playStatisticsEnter = () => {
+        if (adapterPrefersReducedMotion()) return;
+        [document.getElementById('chartCalorieTrendWrap'), document.getElementById('chartChannelDonutWrap')]
+          .forEach((node) => {
+            if (!node) return;
+            node.classList.remove('is-stats-enter');
+            void node.offsetWidth;
+            node.classList.add('is-stats-enter');
+          });
+        const satiety = document.getElementById('satietyBarContainer');
+        if (satiety) {
+          satiety.classList.remove('m6-satiety-enter');
+          void satiety.offsetWidth;
+          satiety.classList.add('m6-satiety-enter');
+        }
+      };
       try {
         const dto = await ApiClient.get(`/statistics?start=${period.start}&end=${period.end}`);
         if (seq !== statisticsRequest) return;
@@ -6252,6 +6428,13 @@
         setStat('statTotalExpense', cost.totalCost == null ? null : `¥ ${cost.totalCost}`);
         setStat('statTakeoutExpense', cost.takeoutCost == null ? null : `¥ ${cost.takeoutCost}`);
         setStat('statDineInExpense', cost.dineInCost == null ? null : `¥ ${cost.dineInCost}`);
+        // 总支出副标：只展示真实周期口径，缺失时诚实留空
+        setStat(
+          'statExpenseSub',
+          cost.totalCost == null
+            ? null
+            : `已记录 ${Number.isSafeInteger(cost.recordCount) ? cost.recordCount : 0} 餐`,
+        );
         // 均价分母只用 cost != null 的记录数（后端 takeoutPricedCount / dineInPricedCount），
         // 未填金额的餐次不再稀释人均；分母为 0 时不显示均价。
         // 后端字段名兼容：takeoutPricedCount（当前实现）与 takeoutPricedRecordCount（契约命名）
@@ -6272,13 +6455,13 @@
           'statTakeoutCount',
           cost.takeoutRecordCount == null
             ? null
-            : `共 ${cost.takeoutRecordCount} 顿外卖${takeoutAverage == null ? '' : ` (均¥${takeoutAverage})`}`,
+            : `${cost.takeoutRecordCount} 顿外卖${takeoutAverage == null ? '' : ` · 均¥${takeoutAverage}`}`,
         );
         setStat(
           'statDineInCount',
           cost.dineInRecordCount == null
             ? null
-            : `共 ${cost.dineInRecordCount} 次堂食${dineInAverage == null ? '' : ` (均¥${dineInAverage})`}`,
+            : `${cost.dineInRecordCount} 次堂食${dineInAverage == null ? '' : ` · 均¥${dineInAverage}`}`,
         );
         // 自烹次数绑定真实 homemadeRecordCount；预估节约按原版固定 24 元/顿对比差额计算，
         // 绝不把自烹成本 homemadeCost 当成节约金额展示
@@ -6287,7 +6470,7 @@
             'statSavedExpense',
             `¥ ${cost.homemadeRecordCount * HOMEMADE_COMPARISON_PER_MEAL}`,
           );
-          setStat('statCookCount', `自烹 ${cost.homemadeRecordCount} 顿 (对标外卖预估)`);
+          setStat('statCookCount', `自烹 ${cost.homemadeRecordCount} 顿`);
         } else {
           setStat('statSavedExpense', null);
           setStat('statCookCount', null);
@@ -6295,9 +6478,11 @@
         renderCalorieChart(dto?.calorieTrend);
         renderSourceChart(dto?.sourceBreakdown);
         renderSatiety(dto?.satietySummary);
+        playStatisticsEnter();
       } catch (error) {
         if (seq === statisticsRequest) {
           setStat('statTotalExpense', null);
+          setStat('statExpenseSub', null);
           setStat('statTakeoutExpense', null);
           setStat('statDineInExpense', null);
           setStat('statTakeoutCount', null);
@@ -6316,15 +6501,28 @@
     window.renderCalendar = renderRealCalendar;
     window.renderStatistics = renderRealStatistics;
     window.changeCalendarMonth = (delta) => {
-      const date = new Date(calendarState.year, calendarState.month - 1 + delta, 1);
+      const step = Math.trunc(Number(delta)) || 0;
+      // 方向记录（delta<0 上月左滑入 / delta>0 下月右滑入），渲染完成后由过渡函数消费
+      window.__dafanCalendarSlideDirection = step < 0 ? -1 : step > 0 ? 1 : 0;
+      const date = new Date(calendarState.year, calendarState.month - 1 + step, 1);
       calendarState.year = date.getFullYear();
       calendarState.month = date.getMonth() + 1;
       window.renderCalendar();
     };
     window.switchStatsRange = (range) => {
-      window.__dafanStatisticsRange = range === 'week' ? 'week' : 'month';
-      document.getElementById('btnStatsRangeMonth')?.classList.toggle('active', range !== 'week');
-      document.getElementById('btnStatsRangeWeek')?.classList.toggle('active', range === 'week');
+      const next = range === 'week' ? 'week' : 'month';
+      window.__dafanStatisticsRange = next;
+      [
+        ['btnStatsRangeMonth', 'month'],
+        ['btnStatsRangeWeek', 'week'],
+      ].forEach(([id, value]) => {
+        const button = document.getElementById(id);
+        if (!button) return;
+        const active = next === value;
+        button.classList.toggle('active', active);
+        button.classList.toggle('is-active', active);
+        button.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
       window.renderStatistics();
     };
     window.__dafanRealViewsInstalled = true;
@@ -6332,6 +6530,7 @@
     // 安装真实视图后立即清掉这些展示位：不发请求、不弹错误，等真实数据渲染或诚实留空。
     [
       'statTotalExpense',
+      'statExpenseSub',
       'statTakeoutExpense',
       'statDineInExpense',
       'statTakeoutCount',
@@ -6339,10 +6538,14 @@
       'statSavedExpense',
       'statCookCount',
       'statSatietyScore',
+      'calorieActiveReadout',
     ].forEach((id) => setStat(id, null));
     const satietyDisplay = document.getElementById('satietyBarContainer');
     if (satietyDisplay) satietyDisplay.replaceChildren();
-    if (satietyDisplay?.nextElementSibling) satietyDisplay.nextElementSibling.textContent = '';
+    const satietyLegend = document.getElementById('satietyLegendList');
+    if (satietyLegend) satietyLegend.replaceChildren();
+    const channelLegend = document.getElementById('channelLegendList');
+    if (channelLegend) channelLegend.replaceChildren();
     const calorieDisplay = document.getElementById('chartCalorieTrendWrap');
     if (calorieDisplay) calorieDisplay.replaceChildren();
     const donutDisplay = document.getElementById('chartChannelDonutWrap');
