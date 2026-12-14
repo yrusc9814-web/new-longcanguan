@@ -654,6 +654,16 @@ function expectRectClose(
   ).toBeLessThanOrEqual(tolerance);
 }
 
+/**
+ * M6 统计/日历夹具的日期偏移「镜面规则」：与下面 M6_STATS_FETCH_STUB 中的
+ * `dayOfMonth >= 6 ? dayShift(-3) : dayShift(1)` 与 `dayOfMonth >= 6 ? dayShift(-5) : dayShift(3)`
+ * 逐字对应。运行日在月初 1~5 号时改用当月正向偏移，避免回退 3/5 天跨出自然月；
+ * 由 M6 夹具纯逻辑用例对 2024~2027 全年逐日遍历校验。
+ */
+function m6FixtureOffsets(dayOfMonth: number): { d3: number; d5: number } {
+  return dayOfMonth >= 6 ? { d3: -3, d5: -5 } : { d3: 1, d5: 3 };
+}
+
 const enableChromiumSuite = distReady && Boolean(chromeExe);
 
 describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归', { timeout: 120000 }, () => {
@@ -5817,6 +5827,27 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
           a.width > 0 && b.width > 0 &&
           a.right > b.left + 0.5 && a.left < b.right - 0.5 &&
           a.bottom > b.top + 0.5 && a.top < b.bottom - 0.5;
+        /**
+         * 入场动效 #8 的 m5-rise 只做 translateY，但卡片同时带 transition:transform；
+         * Chrome 在动画/过渡运行期会把渲染变换量化成 26.6 定点数，令子树纵向尺寸出现
+         * 0.999999576 的亚像素缩放（36px → 35.99998，实测 60 轮复现 9 次）。
+         * 这里在测量静态几何前只快进入场关键帧动画（不触碰按压过渡），再等两帧，
+         * 消除量化抖动的同时不改变 36px 热区门槛本身。
+         */
+        const settleEnterMotion = async (gridSelector) => {
+          const grid = document.querySelector(gridSelector);
+          if (!grid) return;
+          for (const node of Array.from(grid.querySelectorAll('.m5-enter'))) {
+            if (typeof node.getAnimations !== 'function') continue;
+            for (const animation of node.getAnimations()) {
+              if (animation.animationName !== 'm5-rise') continue;
+              try {
+                animation.finish();
+              } catch {}
+            }
+          }
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        };
 
         // ---------- ① 冰箱食材库 ----------
         window.switchPage('inventory');
@@ -6086,6 +6117,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
 
         if (!bulkDisabledAtZero) errors.push('shopping: 零勾选时批量按钮未禁用 ' + JSON.stringify(disabledAttrs));
         // 重绘后旧引用会脱离文档：热区测量必须重新查询当前 DOM
+        await settleEnterMotion('#shoppingListContainer');
         const liveCheck = document.querySelector('#shoppingListContainer .m5-check');
         iconButtons = Array.from(
           document.querySelectorAll('#shoppingListContainer .m5-row-actions .lip-icon-btn'),
@@ -6118,6 +6150,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         window.switchPage('tools');
         window.renderTools();
         await wait(160);
+        await settleEnterMotion('#toolsCardGrid');
         const toolCard = document.querySelector('#toolsCardGrid .m5-tool-card');
         let toolOverlap = false;
         let toolTitleRect = { width: 0, height: 0 };
@@ -8102,7 +8135,8 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
    * 确定性数据（真实 fetch 链路驱动 adapter），其余路径透传真实 fetch。
    * 种子：今天（680 kcal 自烹）+ 3 天前（2350 kcal 外卖，超 2000 基准）+ 5 天前（520 堂食），
    * statistics 的 calorieTrend 按 ?start=&end= 逐日生成（adapter week=今天及前 6 天 / month=自然月）。
-   * 注意：3/5 天前的记录按自然日回退，若运行日在月初 1-5 号会跨月（报告已注明该运行日约束）。
+   * 月初 1~5 日夹具自动切换为当月正向偏移（+1/+3 天），保证 today/d3/d5 恒在同一自然月内
+   * 且互不相同，全年 365/366 天稳定（偏移规则与 m6FixtureOffsets 逐字对应）。
    */
   const M6_STATS_FETCH_STUB = `(() => {
         const realFetch = window.fetch.bind(window);
@@ -8123,8 +8157,9 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
           d.setDate(d.getDate() + offset);
           return dateKey(d);
         };
-        const d3 = dayShift(-3);
-        const d5 = dayShift(-5);
+        const dayOfMonth = now.getDate();
+        const d3 = dayOfMonth >= 6 ? dayShift(-3) : dayShift(1);
+        const d5 = dayOfMonth >= 6 ? dayShift(-5) : dayShift(3);
         const records = [
           { id: 'm6-rec-today', recordDate: today, mealType: 'LUNCH', sourceType: 'HOMEMADE', title: 'M6 今日便当', calories: 680, cost: 18, satiety: 7, status: 'CONFIRMED', version: 1 },
           { id: 'm6-rec-3ago', recordDate: d3, mealType: 'DINNER', sourceType: 'TAKEOUT', title: 'M6 外卖夜宵', calories: 2350, cost: 96, satiety: 10, status: 'CONFIRMED', version: 1 },
@@ -8255,6 +8290,69 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         };
         return state;
       })()`;
+
+  // 纯 Node 逻辑，不依赖 Chrome：校验月初 1~5 日正向偏移规则与全年自然月稳定性。
+  // 偏移规则从 stub 源串反解，避免 mirror 函数（m6FixtureOffsets）与注入脚本漂移。
+  it('M6 夹具月初不跨月：2024~2027 全年逐日 today/d3/d5 同月互异且 d3/d5 日落在 1..28', () => {
+    const shiftPairs = Array.from(
+      M6_STATS_FETCH_STUB.matchAll(/dayOfMonth >= 6 \? dayShift\((-?\d+)\) : dayShift\((-?\d+)\)/g),
+      (match) => ({ normal: Number(match[1]), monthStart: Number(match[2]) }),
+    );
+    expect(shiftPairs, 'stub 必须含 d3/d5 两条 dayOfMonth>=6 三元偏移分支').toEqual([
+      { normal: -3, monthStart: 1 },
+      { normal: -5, monthStart: 3 },
+    ]);
+    for (let dayOfMonth = 1; dayOfMonth <= 31; dayOfMonth += 1) {
+      const monthStartBranch = dayOfMonth <= 5;
+      expect(m6FixtureOffsets(dayOfMonth), `第 ${dayOfMonth} 日偏移`).toEqual({
+        d3: monthStartBranch ? shiftPairs[0]!.monthStart : shiftPairs[0]!.normal,
+        d5: monthStartBranch ? shiftPairs[1]!.monthStart : shiftPairs[1]!.normal,
+      });
+    }
+
+    const pad2 = (value: number): string => String(value).padStart(2, '0');
+    const keyOf = (date: Date): string =>
+      `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+    const shiftedKey = (base: Date, offset: number): string =>
+      keyOf(new Date(base.getFullYear(), base.getMonth(), base.getDate() + offset));
+
+    let checkedDays = 0;
+    // 2024 为闰年，2025~2027 覆盖平年与月末 31 日
+    for (const year of [2024, 2025, 2026, 2027]) {
+      for (let month = 0; month < 12; month += 1) {
+        const monthPrefix = `${year}-${pad2(month + 1)}-`;
+        const lastDay = new Date(year, month + 1, 0).getDate();
+        for (let day = 1; day <= lastDay; day += 1) {
+          const now = new Date(year, month, day);
+          const offsets = m6FixtureOffsets(now.getDate());
+          const todayKey = keyOf(now);
+          const d3Key = shiftedKey(now, offsets.d3);
+          const d5Key = shiftedKey(now, offsets.d5);
+          const label = `${todayKey}（偏移 ${offsets.d3}/${offsets.d5}）`;
+          for (const [name, key] of [
+            ['today', todayKey],
+            ['d3', d3Key],
+            ['d5', d5Key],
+          ] as const) {
+            expect(key.startsWith(monthPrefix), `${label} ${name}=${key} 必须同月`).toBe(true);
+          }
+          expect(new Set([todayKey, d3Key, d5Key]).size, `${label} 三天必须互异`).toBe(3);
+          for (const [name, key] of [
+            ['d3', d3Key],
+            ['d5', d5Key],
+          ] as const) {
+            const dayOfMonth = Number(key.slice(-2));
+            expect(dayOfMonth, `${label} ${name}=${key} 日必须落在 1..28`).toBeGreaterThanOrEqual(
+              1,
+            );
+            expect(dayOfMonth, `${label} ${name}=${key} 日必须落在 1..28`).toBeLessThanOrEqual(28);
+          }
+          checkedDays += 1;
+        }
+      }
+    }
+    expect(checkedDays, '2024~2027 覆盖天数（含 2024 闰年）').toBe(1461);
+  });
 
   /** M6 日历/统计公共前置：360×800 → 导航 → fetch 夹具 → 等 boot 期请求链收敛 → 收掉提醒弹窗。 */
   const M6_STATS_SETUP = async (): Promise<void> => {

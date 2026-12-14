@@ -16406,6 +16406,7 @@
     let activeSpinWatchdogTimer = null;
     let wheelSpinPending = false;
     let wheelRequestRunId = 0;
+    let wheelCandidateRefreshPending = false;
 
     const WHEEL_GO_LABEL = 'GO';
     const WHEEL_IDLE_BOTTOM_LABEL = '开始推荐';
@@ -16456,7 +16457,8 @@
     function setWheelBusy(busy) {
       const goBtn = document.getElementById('wheelGoBtn');
       const bottomBtn = document.getElementById('btnSpinBottom');
-      [goBtn, bottomBtn].forEach((btn) => {
+      const refreshBtn = document.getElementById('wheelRefreshBtn');
+      [goBtn, bottomBtn, refreshBtn].forEach((btn) => {
         if (!btn) return;
         if (busy) {
           btn.disabled = true;
@@ -16837,17 +16839,10 @@
       if (mode === 'store') mode = 'all';
       // 切换分类视为新一轮决策：上一轮排除项不再约束新的候选池，
       // 在途推荐请求代次作废，晚到响应不得以旧模式重启动画
-      wheelRequestRunId++;
-      cancelPendingWheelRequest();
+      // 旋转/等待中切 Tab 也必须先完整终止在途轮次，否则按钮会永久卡在 disabled + aria-busy
+      cleanupActiveSpin('mode_switch');
       clearWheelExclusions();
       wheelCandidateMode = mode;
-      if (!isSpinning) {
-        wheelSpinPending = false;
-        setWheelBusy(false);
-      }
-      stopWheelAnimation();
-      activeSpinRunId++;
-      isSpinning = false;
       ['all', 'cook', 'dinein', 'takeout'].forEach((m) => {
         const btn = document.getElementById('btnWheelMode-' + m);
         if (!btn) return;
@@ -16868,6 +16863,12 @@
     }
 
     function updateWheelCandidates() {
+      if (isSpinning || wheelSpinPending) {
+        // 旋转/等待期间数据变更（菜谱增删、食用者回载等）不能中断本轮落点，
+        // 但也不能静默丢弃：记账后由本轮收尾统一补算，避免候选与真实数据长期脱节。
+        wheelCandidateRefreshPending = true;
+        return;
+      }
       const allRecipes = ((typeof BentoService !== 'undefined' && BentoService.recipes && BentoService.recipes.getAll)
         ? (BentoService.recipes.getAll() || [])
         : []).filter((recipe) => !window.DafanDinerAdapter || window.DafanDinerAdapter.allows(recipe));
@@ -16957,11 +16958,6 @@
 
       // 本轮排除项不重新进入候选池（重算/刷新后仍然生效）
       candidates = candidates.filter((item) => !wheelExcludedKeys.has(wheelItemKey(item)));
-
-      // 仅 all 和 cook 模式在候选不足 2 项时进入公共 Fallback，dinein / takeout 隔离真实空态
-      if (['all', 'cook'].includes(wheelCandidateMode) && candidates.length < 2) {
-        candidates = [];
-      }
 
       dynamicWheelItems = candidates.slice(0, WHEEL_MAX_CANDIDATES);
       renderWheelSlices();
@@ -17266,6 +17262,7 @@
         if (requestRunId === wheelRequestRunId) {
           wheelSpinPending = false;
           setWheelBusy(false);
+          flushWheelCandidateRefresh();
         }
         return;
       }
@@ -17279,6 +17276,7 @@
         isSpinning = false;
         wheelSpinPending = false;
         setWheelBusy(false);
+        flushWheelCandidateRefresh();
         return;
       }
       const goText = document.getElementById('wheelGoText');
@@ -17343,6 +17341,30 @@
       BentoAudioManager.playWheelWinner();
       launchConfetti();
       BentoModal.open('wheelWinner', winningItem);
+      flushWheelCandidateRefresh();
+    }
+
+    /**
+     * 消费忙态期间被推迟的候选刷新：
+     * 收尾时若存在待办，先保留本轮赢家快照（重算会改写 dynamicWheelItems），
+     * 再重算候选池；仅当仍停留在转盘页且赢家还在新池中时才把指针落回其位置，
+     * 避免在其它页面写转盘帧或造成视觉跳格。
+     */
+    function flushWheelCandidateRefresh() {
+      if (!wheelCandidateRefreshPending) return;
+      wheelCandidateRefreshPending = false;
+      if (isSpinning || wheelSpinPending) return;
+      const winnerKey = currentWheelWinnerItem ? wheelItemKey(currentWheelWinnerItem) : '';
+      updateWheelCandidates();
+      const onWheelPage = Boolean(document.getElementById('page-wheel')?.classList.contains('active'));
+      if (!onWheelPage || !winnerKey || !Array.isArray(dynamicWheelItems) || dynamicWheelItems.length === 0) {
+        return;
+      }
+      const winnerIndex = dynamicWheelItems.findIndex((item) => wheelItemKey(item) === winnerKey);
+      if (winnerIndex < 0) return;
+      wheelPosition = winnerIndex;
+      wheelLastTickIndex = winnerIndex;
+      applyWheelFrame();
     }
 
     function cleanupActiveSpin(reason = 'cleanup') {
@@ -17358,6 +17380,7 @@
       if (goText) goText.textContent = WHEEL_GO_LABEL;
       if (bottomBtn) bottomBtn.textContent = WHEEL_IDLE_BOTTOM_LABEL;
       if (typeof BentoAudioManager !== 'undefined') BentoAudioManager.stopWheelWinner();
+      flushWheelCandidateRefresh();
     }
 
     // -------------------------------------------------------------------------

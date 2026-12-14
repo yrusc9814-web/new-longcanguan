@@ -809,3 +809,505 @@ describe('E. reduced-motion 降级源码冻结', () => {
     expect(guard).toBeLessThan(build);
   });
 });
+
+// ---------------------------------------------------------------------------
+// F. 滚轮状态机回归（真实源码切片 + VM 执行：mode_switch 解锁 / busy 三键 / 单候选）
+// ---------------------------------------------------------------------------
+
+interface WheelStateVm {
+  readonly ctx: Record<string, unknown>;
+  readonly goBtn: MiniElement;
+  readonly bottomBtn: MiniElement;
+  readonly refreshBtn: MiniElement;
+  readonly goText: MiniElement;
+  readonly countEl: MiniElement;
+  readonly modeButtons: Record<'all' | 'cook' | 'dinein' | 'takeout', MiniElement>;
+  readonly recipes: Record<string, unknown>[];
+  readonly stores: Record<string, unknown>[];
+  readonly counters: {
+    cancel: number;
+    applyFrame: number;
+    renderSlices: number;
+    stopWinner: number;
+    playWinner: number;
+    modalOpen: string[];
+  };
+}
+
+/** 切片注入滚轮状态机真实函数；可变状态走 VM 全局属性，宿主经 ctx 读取。 */
+function createWheelStateVm(): WheelStateVm {
+  const doc = createMiniDocument();
+  const mountEl = (id: string, tagName = 'button'): MiniElement => {
+    const node = new MiniElement(tagName);
+    node.id = id;
+    doc.byId.set(id, node);
+    return node;
+  };
+  const goBtn = mountEl('wheelGoBtn');
+  const bottomBtn = mountEl('btnSpinBottom');
+  const refreshBtn = mountEl('wheelRefreshBtn');
+  const goText = mountEl('wheelGoText', 'span');
+  const countEl = mountEl('wheelCandidateCount', 'span');
+  mountEl('wheelModeStatus', 'span');
+  const modeButtons = {
+    all: mountEl('btnWheelMode-all'),
+    cook: mountEl('btnWheelMode-cook'),
+    dinein: mountEl('btnWheelMode-dinein'),
+    takeout: mountEl('btnWheelMode-takeout'),
+  };
+
+  const recipes: Record<string, unknown>[] = [];
+  const stores: Record<string, unknown>[] = [];
+  const counters = {
+    cancel: 0,
+    applyFrame: 0,
+    renderSlices: 0,
+    stopWinner: 0,
+    playWinner: 0,
+    modalOpen: [] as string[],
+  };
+
+  const slices = [
+    'stopWheelAnimation',
+    'setWheelBusy',
+    'cleanupActiveSpin',
+    'setWheelCandidateMode',
+    'updateWheelCandidates',
+    'flushWheelCandidateRefresh',
+    'normalizeWheelPosition',
+    'settleSpin',
+    // 真实切片而非计数桩：用例 (c) 需要它真实写 #wheelCandidateCount 的 textContent
+    'refreshWheelHeader',
+  ].map((name) => {
+    const slice = functionSlice(html, name);
+    expect(slice, `滚轮状态 VM 切片缺失：${name}`).not.toBe('');
+    return slice;
+  });
+
+  const wheelExcludedKeys = new Set<string>();
+  const ctx: Record<string, unknown> = {
+    document: doc,
+    window: { DafanDinerAdapter: undefined, DafanIcons: undefined },
+    BentoService: {
+      recipes: { getAll: () => recipes },
+      stores: { getAll: () => stores },
+    },
+    BentoAudioManager: {
+      stopWheelWinner: () => {
+        counters.stopWinner += 1;
+      },
+      playWheelWinner: () => {
+        counters.playWinner += 1;
+      },
+    },
+    cancelAnimationFrame: () => undefined,
+    requestAnimationFrame: () => 0,
+    setTimeout: () => 0,
+    clearTimeout: () => undefined,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Set,
+    Object,
+    WHEEL_MAX_CANDIDATES: 8,
+    WHEEL_GO_LABEL: 'GO',
+    WHEEL_IDLE_BOTTOM_LABEL: '开始推荐',
+    WHEEL_MODE_LABELS: {
+      all: '全部混抽',
+      cook: '下厨自烹',
+      dinein: '堂食小馆',
+      takeout: '外卖小馆',
+    },
+    sanitizeRecipeIconText: (icon: unknown) => (icon == null || icon === '' ? '🍱' : String(icon)),
+    sanitizeIconText: (icon: unknown, fallback: unknown) =>
+      icon == null || icon === '' ? String(fallback ?? '🍜') : String(icon),
+    wheelItemKey: (item: unknown) => {
+      const entry = item as { type?: unknown; id?: unknown; title?: unknown } | null;
+      if (!entry) return '';
+      return `${String(entry.type)}:${String(entry.id ?? entry.title ?? '')}`;
+    },
+    wheelExcludedKeys,
+    clearWheelExclusions: () => wheelExcludedKeys.clear(),
+    cancelPendingWheelRequest: () => {
+      counters.cancel += 1;
+    },
+    applyWheelFrame: () => {
+      counters.applyFrame += 1;
+    },
+    renderWheelSlices: () => {
+      counters.renderSlices += 1;
+    },
+    // 可变状态初值：切片内的赋值落在 VM 全局属性上，测试经 ctx.xxx 读取
+    isSpinning: false,
+    wheelCandidateMode: 'all',
+    dynamicWheelItems: [] as unknown[],
+    activeSpinRunId: 0,
+    activeSpinWatchdogTimer: null,
+    wheelSpinPending: false,
+    wheelRequestRunId: 0,
+    wheelCandidateRefreshPending: false,
+    currentWheelWinnerItem: null,
+    wheelPosition: 0,
+    wheelLastTickIndex: 0,
+    wheelRafId: null,
+    // settleSpin 真实入口所需的最小桩：动画与音效不参与状态语义
+    WHEEL_AGAIN_BOTTOM_LABEL: '再来一次',
+    WHEEL_SETTLE_MS: 620,
+    launchConfetti: () => undefined,
+    BentoModal: {
+      open: (name: string) => {
+        counters.modalOpen.push(String(name));
+        return true;
+      },
+    },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(slices.join('\n'), ctx, { filename: 'wheel-state-inline.js' });
+  return {
+    ctx,
+    goBtn,
+    bottomBtn,
+    refreshBtn,
+    goText,
+    countEl,
+    modeButtons,
+    recipes,
+    stores,
+    counters,
+  };
+}
+
+describe('F. 滚轮状态机回归（mode_switch 解锁 / busy 三键同步 / 单候选保留）', () => {
+  it('飞行中切 Tab：cleanupActiveSpin 完整解锁且锁不粘死，旧动画代次作废', () => {
+    const v = createWheelStateVm();
+    const fn = (name: string): ((...args: unknown[]) => void) => {
+      const value = v.ctx[name];
+      expect(value, `VM 未导出函数 ${name}`).toBeTypeOf('function');
+      return value as (...args: unknown[]) => void;
+    };
+    const setWheelBusy = fn('setWheelBusy');
+    const setWheelCandidateMode = fn('setWheelCandidateMode');
+
+    // 进入飞行态并上锁：三键 disabled + aria-busy
+    v.ctx.isSpinning = true;
+    v.ctx.wheelSpinPending = true;
+    setWheelBusy(true);
+    for (const btn of [v.goBtn, v.bottomBtn, v.refreshBtn]) {
+      expect(btn.disabled, '飞行态三键应 disabled').toBe(true);
+      expect(btn.getAttribute('aria-busy'), '飞行态三键应 aria-busy=true').toBe('true');
+    }
+
+    const runIdBefore = v.ctx.activeSpinRunId as number;
+    const cancelBefore = v.counters.cancel;
+    setWheelCandidateMode('cook');
+
+    expect(v.ctx.isSpinning, '切 Tab 后 isSpinning 必须复位').toBe(false);
+    expect(v.ctx.wheelSpinPending, '切 Tab 后 wheelSpinPending 必须复位').toBe(false);
+    for (const btn of [v.goBtn, v.bottomBtn, v.refreshBtn]) {
+      expect(btn.disabled, '切 Tab 后按钮必须解锁（含右上角刷新键）').toBe(false);
+      expect(btn.getAttribute('aria-busy'), '切 Tab 后 aria-busy 必须移除').toBeNull();
+    }
+    expect(v.bottomBtn.textContent, '底键文案应复位为待机态').toBe('开始推荐');
+    expect(v.goText.textContent, 'GO 文案应复位').toBe('GO');
+    expect(v.modeButtons.cook.classList.contains('is-active'), 'cook Tab 应激活').toBe(true);
+    expect(v.modeButtons.cook.getAttribute('aria-selected')).toBe('true');
+    expect(v.modeButtons.all.getAttribute('aria-selected'), '旧 Tab 应失活').toBe('false');
+    expect(
+      v.counters.cancel,
+      'cleanupActiveSpin 必须取消在途请求（cancelPendingWheelRequest 至少 1 次）',
+    ).toBeGreaterThanOrEqual(cancelBefore + 1);
+    expect(v.ctx.activeSpinRunId, '旧动画代次必须作废（activeSpinRunId 自增）').toBe(
+      runIdBefore + 1,
+    );
+
+    // 锁未被粘死：仍可重新上锁并完整解锁，状态位可显式翻转
+    setWheelBusy(true);
+    expect(v.goBtn.disabled).toBe(true);
+    expect(v.refreshBtn.getAttribute('aria-busy')).toBe('true');
+    setWheelBusy(false);
+    expect(v.goBtn.disabled).toBe(false);
+    expect(v.refreshBtn.getAttribute('aria-busy')).toBeNull();
+    v.ctx.wheelSpinPending = true;
+    expect(v.ctx.wheelSpinPending).toBe(true);
+    v.ctx.isSpinning = true;
+    expect(v.ctx.isSpinning).toBe(true);
+  });
+  it('源码结构：triggerSpin 的 stale 与无赢家分支都必须消费待办', () => {
+    const spinSlice = functionSlice(html, 'triggerSpin');
+    expect(spinSlice, 'triggerSpin 未落地').not.toBe('');
+    // stale 分支：同代次释放锁后必须补算
+    const staleBlockStart = spinSlice.indexOf('if (stale) {');
+    expect(staleBlockStart, 'stale 分支未落地').toBeGreaterThanOrEqual(0);
+    const staleBlock = spinSlice.slice(staleBlockStart, staleBlockStart + 320);
+    expect(staleBlock, 'stale 分支必须消费待办').toContain('flushWheelCandidateRefresh()');
+    expect(
+      staleBlock.indexOf('if (requestRunId === wheelRequestRunId)'),
+      'stale 分支必须先做同代次判定（旧代次不得消费新轮待办）',
+    ).toBeGreaterThanOrEqual(0);
+    expect(
+      staleBlock.indexOf('flushWheelCandidateRefresh()'),
+      'flush 必须在同代次判定块内（旧代次晚到不得补算）',
+    ).toBeGreaterThan(staleBlock.indexOf('if (requestRunId === wheelRequestRunId)'));
+
+    // 无赢家分支：释放锁后必须补算
+    const noWinnerStart = spinSlice.indexOf('if (!winningItem) {');
+    expect(noWinnerStart, '无赢家分支未落地').toBeGreaterThanOrEqual(0);
+    const noWinnerBlock = spinSlice.slice(noWinnerStart, noWinnerStart + 280);
+    expect(noWinnerBlock, '无赢家分支必须消费待办').toContain('flushWheelCandidateRefresh()');
+    expect(noWinnerBlock.indexOf('setWheelBusy(false)'), '无赢家分支必须先解锁再补算').toBeLessThan(
+      noWinnerBlock.indexOf('flushWheelCandidateRefresh()'),
+    );
+  });
+
+  it('收尾消费待办：cleanupActiveSpin 真实收尾自动补算（不依赖手动刷新）', () => {
+    const v = createWheelStateVm();
+    v.recipes.push(makeRecipe('r1', '红烧肉'));
+    const fn = (name: string): ((...args: unknown[]) => void) => {
+      const value = v.ctx[name];
+      expect(value, `VM 未导出函数 ${name}`).toBeTypeOf('function');
+      return value as (...args: unknown[]) => void;
+    };
+    const updateWheelCandidates = fn('updateWheelCandidates');
+
+    // 基线：候选已生成
+    updateWheelCandidates();
+    expect((v.ctx.dynamicWheelItems as unknown[]).length, '基线候选').toBe(1);
+    const renderBaseline = v.counters.renderSlices;
+
+    // 进入飞行态，并在此期间新增一条菜谱（真实 save 链路会调用 updateWheelCandidates）
+    v.ctx.isSpinning = true;
+    v.recipes.push(makeRecipe('r2', '清蒸鲈鱼'));
+    updateWheelCandidates();
+    expect(v.ctx.wheelCandidateRefreshPending, '飞行期新增必须记为待办').toBe(true);
+    expect(v.counters.renderSlices, '飞行期不得重渲染').toBe(renderBaseline);
+    expect((v.ctx.dynamicWheelItems as unknown[]).length, '飞行期候选不得被改写').toBe(1);
+
+    // 收敛到真实收尾函数：cleanupActiveSpin 必须自行消费待办
+    const cleanupActiveSpin = fn('cleanupActiveSpin');
+    cleanupActiveSpin('page_switch');
+    expect(v.ctx.isSpinning, '收尾后必须复位 isSpinning').toBe(false);
+    expect(v.ctx.wheelSpinPending, '收尾后必须复位 wheelSpinPending').toBe(false);
+    expect(v.ctx.wheelCandidateRefreshPending, '收尾必须消费待办').toBe(false);
+    expect(v.counters.renderSlices, '收尾必须补算一次候选').toBe(renderBaseline + 1);
+    expect((v.ctx.dynamicWheelItems as unknown[]).length, '补算后候选应包含新增菜谱').toBe(2);
+  });
+
+  it('收尾消费待办：转盘页收尾把指针落回本轮赢家', () => {
+    const v = createWheelStateVm();
+    v.recipes.push(makeRecipe('r1', '红烧肉'));
+    v.recipes.push(makeRecipe('r2', '清蒸鲈鱼'));
+    v.recipes.push(makeRecipe('r3', '番茄炒蛋'));
+    const fn = (name: string): ((...args: unknown[]) => void) => {
+      const value = v.ctx[name];
+      expect(value, `VM 未导出函数 ${name}`).toBeTypeOf('function');
+      return value as (...args: unknown[]) => void;
+    };
+    const updateWheelCandidates = fn('updateWheelCandidates');
+
+    // 让当前页判定为「在转盘页」：cleanupActiveSpin 会查询 #page-wheel 是否带 active
+    const wheelPage = new MiniElement('section');
+    wheelPage.id = 'page-wheel';
+    wheelPage.classList.add('active');
+    (v.ctx.document as MiniDocument).byId.set('page-wheel', wheelPage);
+
+    updateWheelCandidates();
+    const items = v.ctx.dynamicWheelItems as Array<{ id?: string }>;
+    expect(items.length, '三条候选').toBe(3);
+    const winnerIndex = items.findIndex((item) => item.id === 'r3');
+    expect(winnerIndex, '赢家应在候选池内').toBeGreaterThanOrEqual(0);
+    v.ctx.currentWheelWinnerItem = { type: 'recipe', id: 'r3', title: '番茄炒蛋' };
+    v.ctx.wheelPosition = 0;
+    v.ctx.wheelLastTickIndex = 0;
+
+    // 飞行期新增一条候选 → 收尾补算后赢家下标可能变化，指针必须跟随赢家
+    v.ctx.isSpinning = true;
+    v.recipes.unshift(makeRecipe('r0', '凉拌黄瓜'));
+    updateWheelCandidates();
+    expect(v.ctx.wheelCandidateRefreshPending, '待办已置位').toBe(true);
+
+    const cleanupActiveSpin = fn('cleanupActiveSpin');
+    cleanupActiveSpin('page_switch');
+    const refreshed = v.ctx.dynamicWheelItems as Array<{ id?: string }>;
+    const expectedIndex = refreshed.findIndex((item) => item.id === 'r3');
+    expect(expectedIndex, '赢家仍应在新候选池内').toBeGreaterThanOrEqual(0);
+    expect(v.ctx.wheelPosition, '转盘页收尾必须把指针落回赢家').toBe(expectedIndex);
+    expect(v.ctx.wheelLastTickIndex, '音效游标必须与赢家下标一致').toBe(expectedIndex);
+  });
+
+  it('收尾消费待办：settleSpin 真实收尾自动补算并打开赢家弹窗', () => {
+    const v = createWheelStateVm();
+    v.recipes.push(makeRecipe('r1', '红烧肉'));
+    v.recipes.push(makeRecipe('r2', '清蒸鲈鱼'));
+    const fn = (name: string): ((...args: unknown[]) => void) => {
+      const value = v.ctx[name];
+      expect(value, `VM 未导出函数 ${name}`).toBeTypeOf('function');
+      return value as (...args: unknown[]) => void;
+    };
+    const updateWheelCandidates = fn('updateWheelCandidates');
+    updateWheelCandidates();
+    expect((v.ctx.dynamicWheelItems as unknown[]).length, '基线候选').toBe(2);
+
+    // 旋转中到达收尾：先置飞行态，并在途中新增菜谱 → 只记账不打断
+    v.ctx.isSpinning = true;
+    v.ctx.activeSpinRunId = 7;
+    const renderBaseline = v.counters.renderSlices;
+    v.recipes.push(makeRecipe('r3', '番茄炒蛋'));
+    updateWheelCandidates();
+    expect(v.ctx.wheelCandidateRefreshPending, '飞行期新增必须记为待办').toBe(true);
+    expect(v.counters.renderSlices, '飞行期不得重渲染').toBe(renderBaseline);
+
+    // 走真实 settleSpin(runId, winningItem)
+    const winner = { type: 'recipe', id: 'r2', title: '清蒸鲈鱼' };
+    fn('settleSpin')(7, winner);
+    expect(v.ctx.isSpinning, 'settleSpin 后 must 复位 isSpinning').toBe(false);
+    expect(v.ctx.wheelSpinPending, 'settleSpin 后复位 wheelSpinPending').toBe(false);
+    expect(v.ctx.wheelCandidateRefreshPending, 'settleSpin 必须消费待办').toBe(false);
+    expect(v.counters.renderSlices, 'settleSpin 必须补算一次候选').toBe(renderBaseline + 1);
+    expect((v.ctx.dynamicWheelItems as unknown[]).length, '补算后含新增菜谱').toBe(3);
+    expect(v.counters.modalOpen, 'settleSpin 必须打开赢家弹窗').toContain('wheelWinner');
+    expect(v.ctx.currentWheelWinnerItem, '赢家快照写入').toEqual(winner);
+    for (const btn of [v.goBtn, v.bottomBtn, v.refreshBtn]) {
+      expect(btn.disabled, 'settleSpin 后三键必须解锁').toBe(false);
+      expect(btn.getAttribute('aria-busy'), 'settleSpin 后 aria-busy 必须移除').toBeNull();
+    }
+  });
+
+  it('setWheelBusy 三键同步 + 旋转/等待期 updateWheelCandidates 保护', () => {
+    const v = createWheelStateVm();
+    v.recipes.push(makeRecipe('r1', '红烧肉'));
+    const fn = (name: string): ((...args: unknown[]) => void) => {
+      const value = v.ctx[name];
+      expect(value, `VM 未导出函数 ${name}`).toBeTypeOf('function');
+      return value as (...args: unknown[]) => void;
+    };
+    const updateWheelCandidates = fn('updateWheelCandidates');
+    updateWheelCandidates();
+    const refBefore = v.ctx.dynamicWheelItems;
+    const lenBefore = (refBefore as unknown[]).length;
+    const renderBefore = v.counters.renderSlices;
+
+    // isSpinning=true：外部刷新不得覆写候选
+    v.ctx.isSpinning = true;
+    updateWheelCandidates();
+    expect(v.ctx.dynamicWheelItems, '旋转期候选数组引用不得被替换').toBe(refBefore);
+    expect((v.ctx.dynamicWheelItems as unknown[]).length).toBe(lenBefore);
+    expect(v.counters.renderSlices, '旋转期不得重渲染').toBe(renderBefore);
+
+    // wheelSpinPending=true：等待期同样被拦截，但必须记账待刷新（不得静默丢弃）
+    v.ctx.isSpinning = false;
+    v.ctx.wheelSpinPending = true;
+    updateWheelCandidates();
+    expect(v.ctx.dynamicWheelItems).toBe(refBefore);
+    expect(v.counters.renderSlices).toBe(renderBefore);
+    expect(v.ctx.wheelCandidateRefreshPending, '忙态刷新必须记为待办').toBe(true);
+
+    // 解锁后消费待办：收尾补算一次，不依赖用户手动刷新
+    v.ctx.wheelSpinPending = false;
+    const flushWheelCandidateRefresh = fn('flushWheelCandidateRefresh');
+    flushWheelCandidateRefresh();
+    expect(v.ctx.wheelCandidateRefreshPending, '收尾后待办必须清零').toBe(false);
+    expect(v.counters.renderSlices, '收尾应补算一次候选').toBe(renderBefore + 1);
+
+    // 无待办时收尾不得重复重算
+    flushWheelCandidateRefresh();
+    expect(v.counters.renderSlices, '无待办时收尾不得重算').toBe(renderBefore + 1);
+
+    // 非转盘页收尾：只补算候选，不得把指针落到赢家（避免在其它页面驱动转盘视觉）
+    v.recipes.push(makeRecipe('r2', '清蒸鲈鱼'));
+    v.ctx.wheelSpinPending = true;
+    v.ctx.currentWheelWinnerItem = { type: 'recipe', id: 'r2', title: '清蒸鲈鱼' };
+    updateWheelCandidates();
+    v.ctx.wheelSpinPending = false;
+    v.ctx.wheelPosition = 0;
+    v.ctx.wheelLastTickIndex = 0;
+    flushWheelCandidateRefresh();
+    const winnerIndexOffPage = (v.ctx.dynamicWheelItems as { id?: string }[]).findIndex(
+      (item) => item.id === 'r2',
+    );
+    expect(winnerIndexOffPage, '赢家应在新候选池中').toBeGreaterThan(0);
+    expect(v.ctx.wheelPosition, '非转盘页不得把指针落到赢家').toBe(0);
+    expect(v.ctx.wheelLastTickIndex, '非转盘页不得改写音效游标').toBe(0);
+
+    // 三键同步：busy 上锁 / 空闲解锁
+    const setWheelBusy = fn('setWheelBusy');
+    setWheelBusy(true);
+    for (const btn of [v.goBtn, v.bottomBtn, v.refreshBtn]) {
+      expect(btn.disabled).toBe(true);
+      expect(btn.getAttribute('aria-busy')).toBe('true');
+    }
+    setWheelBusy(false);
+    for (const btn of [v.goBtn, v.bottomBtn, v.refreshBtn]) {
+      expect(btn.disabled).toBe(false);
+      expect(btn.getAttribute('aria-busy')).toBeNull();
+    }
+  });
+
+  it('单道菜谱保留：cook / all 单候选不再被清空，计数显示 1', () => {
+    const v = createWheelStateVm();
+    v.recipes.push(makeRecipe('r1', '红烧肉'));
+    const fn = (name: string): ((...args: unknown[]) => void) => {
+      const value = v.ctx[name];
+      expect(value, `VM 未导出函数 ${name}`).toBeTypeOf('function');
+      return value as (...args: unknown[]) => void;
+    };
+    const setWheelCandidateMode = fn('setWheelCandidateMode');
+
+    setWheelCandidateMode('cook');
+    const cookItems = v.ctx.dynamicWheelItems as { title: string }[];
+    expect(cookItems.length, 'cook 模式单候选必须保留').toBe(1);
+    expect(cookItems[0]?.title).toBe('红烧肉');
+    expect(v.countEl.textContent, '候选计数应显示 1').toBe('1');
+
+    setWheelCandidateMode('all');
+    expect((v.ctx.dynamicWheelItems as unknown[]).length, 'all 模式单候选必须保留').toBe(1);
+    expect(v.countEl.textContent).toBe('1');
+
+    // 1 店 0 菜：all 同样保留
+    const v2 = createWheelStateVm();
+    v2.stores.push({
+      id: 's1',
+      name: '张记小馆',
+      category: '快餐',
+      price: 20,
+      supportsDineIn: true,
+      supportsTakeout: true,
+    });
+    const fn2 = (name: string): ((...args: unknown[]) => void) => {
+      const value = v2.ctx[name];
+      expect(value, `VM 未导出函数 ${name}`).toBeTypeOf('function');
+      return value as (...args: unknown[]) => void;
+    };
+    fn2('setWheelCandidateMode')('all');
+    expect((v2.ctx.dynamicWheelItems as unknown[]).length, '单店候选必须保留').toBe(1);
+    expect(v2.countEl.textContent).toBe('1');
+  });
+
+  it('源码结构：mode_switch 走 cleanupActiveSpin，旋转期守卫与遗留单道拦截清除', () => {
+    const modeSlice = functionSlice(html, 'setWheelCandidateMode');
+    expect(modeSlice, 'setWheelCandidateMode 未落地').not.toBe('');
+    expect(modeSlice, '切 Tab 必须直接调用 cleanupActiveSpin').toContain(
+      "cleanupActiveSpin('mode_switch')",
+    );
+    expect(modeSlice, '不得再手动自增 activeSpinRunId').not.toContain('activeSpinRunId++');
+    expect(modeSlice, '不得残留旧的 if (!isSpinning) 条件解锁').not.toContain('if (!isSpinning)');
+
+    const busySlice = functionSlice(html, 'setWheelBusy');
+    expect(busySlice, 'setWheelBusy 必须纳入右上角刷新按钮').toContain('wheelRefreshBtn');
+
+    const updateSlice = functionSlice(html, 'updateWheelCandidates');
+    expect(updateSlice, 'updateWheelCandidates 未落地').not.toBe('');
+    const guardAt = updateSlice.indexOf('if (isSpinning || wheelSpinPending) {');
+    expect(guardAt, 'updateWheelCandidates 缺少旋转期守卫').toBeGreaterThanOrEqual(0);
+    expect(guardAt, '守卫必须是函数体首部语句（先于候选读取）').toBeLessThan(
+      updateSlice.indexOf('BentoService'),
+    );
+    expect(updateSlice, '忙态刷新必须记账待办，不得静默丢弃').toContain(
+      'wheelCandidateRefreshPending = true;',
+    );
+    expect(updateSlice, '一期圆饼遗留的单道清空拦截必须删除').not.toContain(
+      "['all', 'cook'].includes(wheelCandidateMode)",
+    );
+  });
+});

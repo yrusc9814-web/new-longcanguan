@@ -7,6 +7,13 @@ coverage/
 # Locally exported install packages and signing material must never be committed.
 /release/
 
+*.jks
+*.keystore
+*.apk
+*.aab
+*.idsig
+credentials.json
+
 .env
 .env.*
 .dev.vars
