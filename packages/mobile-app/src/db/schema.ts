@@ -24,7 +24,7 @@
 import { BUSINESS_INDEX_DDL, BUSINESS_TABLE_DDL, RETAINED_MODELS } from '@dafan/shared/contracts';
 
 /** schema 版本，写入 PRAGMA user_version。 */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /** 27 张业务表，与 shared RETAINED_MODELS 一致。 */
 export const BUSINESS_TABLES: readonly string[] = RETAINED_MODELS;

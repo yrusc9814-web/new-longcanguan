@@ -79,7 +79,7 @@ describe('离线库 schema 终态', () => {
 
   it('user_version 等于 SCHEMA_VERSION', async () => {
     const rows = await handle.query<{ user_version: number }>('PRAGMA user_version');
-    expect(rows[0]?.user_version).toBe(3);
+    expect(rows[0]?.user_version).toBe(4);
   });
 
   it('deletedAt 覆盖全部软删实体，MealRecord 额外保留 planUncompleteProof', async () => {

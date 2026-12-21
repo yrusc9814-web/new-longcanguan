@@ -4,9 +4,11 @@ import type {
   Importance,
   Visibility,
 } from '@capacitor/local-notifications';
+import { isFreeMealPlanDate } from '@dafan/shared/contracts';
 
 export const TIMER_CHANNEL_ID = 'dafan-timer';
 export const PLAN_CHANNEL_ID = 'dafan-plan';
+const SENTINEL_TRIGGER_UTC = Date.UTC(9999, 0, 1);
 
 export interface NotificationPermissionState {
   display: 'granted' | 'denied' | 'prompt' | 'prompt-with-rationale';
@@ -94,6 +96,11 @@ export interface PlanReminderNotificationInput {
   triggerAt: number;
   title: string;
   body: string;
+  planDate?: string;
+}
+
+function isSentinelPlanReminder(input: PlanReminderNotificationInput): boolean {
+  return isFreeMealPlanDate(input.planDate) || input.triggerAt >= SENTINEL_TRIGGER_UTC;
 }
 
 export interface NotificationSchedulerDeps {
@@ -196,6 +203,7 @@ export function createNotificationScheduler(deps: NotificationSchedulerDeps): {
 
     async schedulePlanReminder(input) {
       if (input.planId === '') throw new Error('planId is required');
+      if (isSentinelPlanReminder(input)) return false;
       if (input.triggerAt <= deps.now()) return false;
       const notification: LocalNotificationSchemaInput = {
         id: planNotificationId(input.planId),
@@ -228,7 +236,9 @@ export function createNotificationScheduler(deps: NotificationSchedulerDeps): {
     },
 
     async syncPlanReminders(reminders, options) {
-      const expected = reminders.filter((reminder) => reminder.triggerAt > deps.now());
+      const expected = reminders.filter(
+        (reminder) => !isSentinelPlanReminder(reminder) && reminder.triggerAt > deps.now(),
+      );
       const expectedIds = new Set(expected.map((reminder) => reminder.planId));
 
       const staleIds = new Set<string>(recordedPlanIds);

@@ -369,11 +369,12 @@ export const REPLAY_TABLES: Readonly<Record<SyncEntityName, ReplayTableMeta>> = 
       'sortOrder',
       'notes',
       ...T,
+      'userOverride',
     ],
     versioned: false,
     hasDeletedAt: false,
     softDelete: false,
-    defaults: { completed: 0, sortOrder: 0 },
+    defaults: { completed: 0, sortOrder: 0, userOverride: 0 },
   },
   Store: {
     columns: [

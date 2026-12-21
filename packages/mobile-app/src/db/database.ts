@@ -407,6 +407,64 @@ class WriteTransactionImpl implements WriteTransaction {
   }
 }
 
+/** 剥离历史避雷/踩雷前缀后无损并入店铺备注（不截断、不改 version、不写发件箱）。 */
+function mergeAvoidDishesIntoNotes(
+  notes: string | null,
+  avoidDishes: string | null,
+): string | null {
+  if (typeof avoidDishes !== 'string') return notes;
+  const cleanedAvoid = avoidDishes
+    .trim()
+    .replace(/^(?:⚠️\s*)?(?:避雷|踩雷)\s*[:：]\s*/u, '')
+    .trim();
+  if (!cleanedAvoid) return notes;
+  const currentNotes = typeof notes === 'string' ? notes.trim() : '';
+  if (!currentNotes) return cleanedAvoid;
+  if (currentNotes.includes(cleanedAvoid)) return notes;
+  return `${currentNotes}\n${cleanedAvoid}`;
+}
+
+async function hasTableColumn(
+  tx: WriteTransaction,
+  table: string,
+  column: string,
+): Promise<boolean> {
+  const columns = await tx.query<{ name: string }>(`PRAGMA table_info("${table}")`);
+  return columns.some((entry) => entry.name === column);
+}
+
+/** v3 → v4 无损增量迁移：幂等追加 ShoppingListItem.userOverride + Store 历史数据规整。 */
+async function migrateV3ToV4(tx: WriteTransaction): Promise<void> {
+  if (!(await hasTableColumn(tx, 'ShoppingListItem', 'userOverride'))) {
+    await tx.exec(
+      `ALTER TABLE "ShoppingListItem" ADD COLUMN "userOverride" BOOLEAN NOT NULL DEFAULT false`,
+    );
+  }
+  const stores = await tx.query<{
+    id: string;
+    address: string | null;
+    supportsDineIn: number | boolean | null;
+    supportsTakeout: number | boolean | null;
+    avoidDishes: string | null;
+    notes: string | null;
+  }>(
+    `SELECT "id", "address", "supportsDineIn", "supportsTakeout", "avoidDishes", "notes" FROM "Store"`,
+  );
+  for (const store of stores) {
+    const dineIn = store.supportsDineIn === 1 || store.supportsDineIn === true;
+    const takeout = store.supportsTakeout === 1 || store.supportsTakeout === true;
+    const nextAddress = takeout && !dineIn ? null : store.address;
+    const nextNotes = mergeAvoidDishesIntoNotes(store.notes, store.avoidDishes);
+    if (nextAddress !== store.address || nextNotes !== store.notes) {
+      await tx.run(`UPDATE "Store" SET "address" = ?, "notes" = ? WHERE "id" = ?`, [
+        nextAddress,
+        nextNotes,
+        store.id,
+      ]);
+    }
+  }
+}
+
 /** 在同一个写事务内检查版本、执行 DDL 并写入初始化状态。 */
 export async function migrate(database: DatabaseClient, now = () => new Date()): Promise<void> {
   await database.withWriteTransaction(async (tx) => {
@@ -420,12 +478,19 @@ export async function migrate(database: DatabaseClient, now = () => new Date()):
       );
     }
     if (current === SCHEMA_VERSION) return;
-    if (current === 1 || current === 2) {
-      if (current === 1) {
+    if (current >= 1) {
+      if (current < 2) {
         for (const statement of MIGRATE_V1_TO_V2) await tx.exec(statement);
       }
-      await tx.exec(SYNC_INIT_DDL);
-      await tx.exec(`ALTER TABLE "${SYNC_STATE_TABLE}" ADD COLUMN "latestSafetyBackup" TEXT`);
+      if (current < 3) {
+        await tx.exec(SYNC_INIT_DDL.replace(/^CREATE TABLE\b/, 'CREATE TABLE IF NOT EXISTS'));
+        if (!(await hasTableColumn(tx, SYNC_STATE_TABLE, 'latestSafetyBackup'))) {
+          await tx.exec(`ALTER TABLE "${SYNC_STATE_TABLE}" ADD COLUMN "latestSafetyBackup" TEXT`);
+        }
+      }
+      if (current < 4) {
+        await migrateV3ToV4(tx);
+      }
       await tx.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
       return;
     }

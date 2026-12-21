@@ -35,6 +35,7 @@ export interface ShoppingListItemRow {
   readonly sourceType: ShoppingSourceType;
   readonly sourceId: string | null;
   readonly completed: number | boolean;
+  readonly userOverride?: number | boolean | null;
   readonly sortOrder: number;
   readonly notes: string | null;
   readonly createdAt: string;
@@ -69,6 +70,7 @@ export function toShoppingItemDto(row: ShoppingListItemRow): ShoppingListItemDto
     sourceType: row.sourceType,
     sourceId: row.sourceId,
     completed: row.completed === 1 || row.completed === true,
+    userOverride: row.userOverride === 1 || row.userOverride === true,
     sortOrder: row.sortOrder,
     notes: row.notes,
   };

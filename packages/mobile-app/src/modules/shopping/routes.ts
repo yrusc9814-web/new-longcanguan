@@ -58,6 +58,7 @@ function parseItemPatch(body: Record<string, unknown>): ItemWriteInput {
     amountText?: string | null;
     category?: string | null;
     completed?: boolean;
+    userOverride?: boolean;
     sortOrder?: number;
     notes?: string | null;
   } = {};
@@ -87,6 +88,10 @@ function parseItemPatch(body: Record<string, unknown>): ItemWriteInput {
   if (body.completed !== undefined) {
     if (typeof body.completed !== 'boolean') throw validationError('completed 必须是布尔值');
     patch.completed = body.completed;
+  }
+  if (body.userOverride !== undefined) {
+    if (typeof body.userOverride !== 'boolean') throw validationError('userOverride 必须是布尔值');
+    patch.userOverride = body.userOverride;
   }
   if (body.sortOrder !== undefined) {
     if (typeof body.sortOrder !== 'number' || !Number.isInteger(body.sortOrder)) {
@@ -197,6 +202,16 @@ export function registerShopping(
       sourceType: (body.sourceType ?? 'MANUAL') as ShoppingSourceType,
       sourceId: (body.sourceId ?? null) as string | null,
       completed: body.completed === true,
+      ...(body.userOverride !== undefined
+        ? {
+            userOverride: (() => {
+              if (typeof body.userOverride !== 'boolean') {
+                throw validationError('userOverride 必须是布尔值');
+              }
+              return body.userOverride;
+            })(),
+          }
+        : {}),
       notes: (body.notes ?? null) as string | null,
     });
   });
@@ -223,13 +238,28 @@ export function registerShopping(
     async ({ request, params }) => {
       const body = await readObject(request);
       const version = requireListVersion(body.version);
-      if (typeof body.recipeId !== 'string') {
+      const sourceType = body.sourceType === undefined ? 'RECIPE' : body.sourceType;
+      if (sourceType !== 'RECIPE' && sourceType !== 'PLAN') {
+        throw validationError('sourceType 仅支持 RECIPE 或 PLAN');
+      }
+      if (sourceType === 'RECIPE' && typeof body.recipeId !== 'string') {
         throw new LocalApiError(422, 'SHOPPING_RECIPE_REQUIRED', '菜谱 ID 不能为空');
+      }
+      if (
+        sourceType === 'PLAN' &&
+        typeof body.sourceId !== 'string' &&
+        typeof body.planId !== 'string' &&
+        typeof body.recipeId !== 'string'
+      ) {
+        throw new LocalApiError(422, 'SHOPPING_ITEM_INVALID', '待吃餐单 ID 不能为空');
       }
       const service = await contextFor();
       return replenishRecipe(service, requireItemId(params, '购物清单 ID 不能为空'), {
         version,
-        recipeId: body.recipeId,
+        sourceType,
+        ...(typeof body.recipeId === 'string' ? { recipeId: body.recipeId } : {}),
+        ...(typeof body.sourceId === 'string' ? { sourceId: body.sourceId } : {}),
+        ...(typeof body.planId === 'string' ? { planId: body.planId } : {}),
         items: parseReplenishItems(body.items),
       });
     },

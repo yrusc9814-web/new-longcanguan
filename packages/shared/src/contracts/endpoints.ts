@@ -247,3 +247,9 @@ export const RETIRED_ENDPOINTS = [
 export function upstreamEndpoints(): EndpointSpec[] {
   return [...RETAINED_ENDPOINTS, ...RETIRED_ENDPOINTS];
 }
+
+/** v3.0 端侧新增非退役扩展端点（独立于上游 61/30 固定基准清单）。 */
+export const V3_EXTENSION_ENDPOINTS = [
+  { method: 'POST', path: '/api/v1/recommendations/shortlist', domain: 'recommendation' },
+  { method: 'GET', path: '/api/v1/taste-stats', domain: 'statistics' },
+] as const satisfies readonly EndpointSpec[];

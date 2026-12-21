@@ -56,14 +56,19 @@ function replaceListItems(
         continue;
       }
     }
+    const existing = readRow(sql, 'ShoppingListItem', itemId);
     const values = resolveColumns(REPLAY_TABLES.ShoppingListItem, {
       ...item,
       shoppingListId: listId,
+      // 旧版客户端载荷缺省 userOverride：更新已有行时保留服务端现值，严禁重置手改锁。
+      ...(existing && item.userOverride === undefined
+        ? { userOverride: existing.userOverride }
+        : {}),
     });
     values.id = itemId;
     values.shoppingListId = listId;
     assertForeignKeys(sql, 'ShoppingListItem', values);
-    if (readRow(sql, 'ShoppingListItem', itemId)) {
+    if (existing) {
       updateRow(sql, 'ShoppingListItem', itemId, values);
     } else {
       insertRow(sql, 'ShoppingListItem', values);
@@ -85,10 +90,32 @@ function versionConflict(operationId: string, serverList: RawRow): ReplayConflic
 
 function itemFacts(items: unknown): RawRow[] {
   if (!Array.isArray(items)) return [];
-  return (items as RawRow[]).map((item) => ({
-    ...item,
-    completed: typeof item.completed === 'boolean' ? Number(item.completed) : item.completed,
-  }));
+  return (items as RawRow[]).map((item) => {
+    const next: RawRow = {
+      ...item,
+      completed: typeof item.completed === 'boolean' ? Number(item.completed) : item.completed,
+    };
+    if (item.userOverride !== undefined) {
+      next.userOverride =
+        typeof item.userOverride === 'boolean' ? Number(item.userOverride) : item.userOverride;
+    }
+    return next;
+  });
+}
+
+/** 将购物项按列顺序规整，避免键顺序或旧客户端缺省 userOverride 造成三方合并误判。 */
+function canonicalShoppingItem(row: RawRow, fallbackUserOverride: unknown): RawRow {
+  const normalized: RawRow = {};
+  for (const column of REPLAY_TABLES.ShoppingListItem.columns) {
+    let value = row[column];
+    if (column === 'completed' && typeof value === 'boolean') value = Number(value);
+    if (column === 'userOverride') {
+      if (value === undefined) value = fallbackUserOverride;
+      if (typeof value === 'boolean') value = Number(value);
+    }
+    normalized[column] = value;
+  }
+  return normalized;
 }
 
 export function upsertShoppingList(
@@ -162,9 +189,13 @@ function mergeShoppingList(
   const finalItems: RawRow[] = [];
   const ids = new Set<string>([...baseItems.keys(), ...serverById.keys(), ...clientById.keys()]);
   for (const id of ids) {
-    const base = baseItems.get(id);
-    const client = clientById.get(id);
-    const server = serverById.get(id);
+    const rawBase = baseItems.get(id);
+    const rawClient = clientById.get(id);
+    const rawServer = serverById.get(id);
+    const fallbackOverride = rawServer?.userOverride ?? rawBase?.userOverride ?? 0;
+    const base = rawBase ? canonicalShoppingItem(rawBase, fallbackOverride) : undefined;
+    const client = rawClient ? canonicalShoppingItem(rawClient, fallbackOverride) : undefined;
+    const server = rawServer ? canonicalShoppingItem(rawServer, fallbackOverride) : undefined;
     if (!client) {
       // 客户端在基线中见过该行却未再提交：视为删除；服务端并发改过的行保留服务端。
       if (!server) continue;

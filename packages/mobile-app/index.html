@@ -17663,13 +17663,15 @@
           const reminders = [];
           plans.forEach(plan => {
             if (!plan || plan.isCompleted) return;
+            const planDate = plan.date || plan.planDate || '';
+            if (planDate === '9999-12-31') return;
             let triggerAt = getScheduledTimestamp(plan);
             if (!Number.isFinite(triggerAt)) return;
             const state = states[plan.id];
             if (state && state.snoozeUntil > now) triggerAt = state.snoozeUntil;
             if (!(triggerAt > now)) return;
             const body = `${plan.title ?? ''} · ${plan.time || ''} ${plan.slot || ''}`.trim();
-            reminders.push({ planId: plan.id, triggerAt, title: '🍱 排餐提醒', body });
+            reminders.push({ planId: plan.id, planDate, triggerAt, title: '🍱 排餐提醒', body });
           });
           const result = bridge.syncPlanReminders(reminders, {
             knownPlanIds: plans.map(p => p.id)
@@ -17783,6 +17785,8 @@
         const states = this.getRemindStates();
         const overduePlans = BentoService.plans.data.filter(plan => {
           if (plan.isCompleted) return false;
+          const planDate = plan.date || plan.planDate || '';
+          if (planDate === '9999-12-31') return false;
           const ts = getScheduledTimestamp(plan);
           if (!Number.isFinite(ts) || ts > now) return false;
 

@@ -102,9 +102,18 @@ interface RecipeToolRow {
 }
 
 /** 活批次 + 关联食材的汇总字段（仅用于临期/超量评分）。 */
-interface StockRow extends AggregatableBatch {
+export interface StockRow extends AggregatableBatch {
   readonly maxStock: number | null;
   readonly totalQuantity: number;
+}
+
+export interface ExactNameStockEntry {
+  readonly ingredientId: string;
+  readonly batches: StockRow[];
+}
+
+export function normalizeStockName(name: string): string {
+  return name.trim().toLocaleLowerCase();
 }
 
 interface IngredientStockRow {
@@ -174,20 +183,51 @@ export async function readRecommendationInput(
   return parseRecommendationInput(await readObject(request));
 }
 
-/** 上游 `availableQuantity`：只累计单位可换算的批次。 */
-function availableQuantity(
+/**
+ * 上游 `availableQuantity` + v3.0 伪单位拦截：
+ * 仅累计可换算的标准单位批次；`OTHER` 绝不参与折算（含 `OTHER → OTHER`）。
+ */
+export function availableQuantity(
   batches: readonly { quantity: number; unit: QuantityUnit }[],
   requiredUnit: QuantityUnit | null,
 ): { quantity: number; convertible: boolean } {
-  if (!requiredUnit) return { quantity: 0, convertible: false };
+  if (!requiredUnit || requiredUnit === 'OTHER') return { quantity: 0, convertible: false };
   let convertible = false;
   const quantity = batches.reduce((total, batch) => {
+    if (batch.unit === 'OTHER') return total;
     const value = convertQuantity(batch.quantity, batch.unit, requiredUnit);
     if (value == null) return total;
     convertible = true;
     return total + value;
   }, 0);
   return { quantity, convertible };
+}
+
+/**
+ * 配料库存双保险解析：
+ * - 优先走显式 `ingredientId`；
+ * - 历史 `ingredientId == null` 时，仅当规范化精确同名且存在**唯一**在库活食材时兜底命中，
+ *   严禁子串匹配或同名多条猜测。
+ */
+export function resolveRecipeIngredientStock(
+  item: { readonly ingredientId: string | null; readonly ingredientNameSnapshot: string },
+  byIngredient: ReadonlyMap<string, StockRow[]>,
+  byExactName: ReadonlyMap<string, readonly ExactNameStockEntry[]>,
+): { readonly ingredientId: string | null; readonly batches: StockRow[] } {
+  if (item.ingredientId) {
+    return {
+      ingredientId: item.ingredientId,
+      batches: byIngredient.get(item.ingredientId) ?? [],
+    };
+  }
+  const key = normalizeStockName(item.ingredientNameSnapshot);
+  if (!key) return { ingredientId: null, batches: [] };
+  const matches = byExactName.get(key) ?? [];
+  if (matches.length !== 1) return { ingredientId: null, batches: [] };
+  return {
+    ingredientId: matches[0]!.ingredientId,
+    batches: matches[0]!.batches,
+  };
 }
 
 async function loadRecipeRows(database: DatabaseClient): Promise<RecipeRow[]> {
@@ -239,12 +279,13 @@ async function loadRecipeTools(database: DatabaseClient): Promise<Map<string, Re
  * 存量自愈：`quantity > 0` 却没有活批次的旧食材，按食材汇总派生等效批次参与齐备度计算。
  * 只计算不落库，避免推荐这种读操作产生写副作用。
  */
-async function loadStock(
+export async function loadStock(
   database: DatabaseClient,
   today: string,
 ): Promise<{
   batches: StockRow[];
   byIngredient: Map<string, StockRow[]>;
+  byExactName: Map<string, ExactNameStockEntry[]>;
 }> {
   const batchRows = await database.query<
     Omit<StockRow, 'maxStock' | 'totalQuantity'> & {
@@ -325,7 +366,18 @@ async function loadStock(
     stockRows.push(row);
   }
 
-  return { batches: stockRows, byIngredient };
+  const byExactName = new Map<string, ExactNameStockEntry[]>();
+  for (const ingredient of storedIngredients) {
+    const liveBatches = byIngredient.get(ingredient.id);
+    if (!liveBatches?.length) continue;
+    const key = normalizeStockName(ingredient.name);
+    if (!key) continue;
+    const entries = byExactName.get(key) ?? [];
+    entries.push({ ingredientId: ingredient.id, batches: liveBatches });
+    byExactName.set(key, entries);
+  }
+
+  return { batches: stockRows, byIngredient, byExactName };
 }
 
 async function loadForbiddenWords(
@@ -361,7 +413,7 @@ export async function recommendFromInventory(
     loadRecipeIngredients(database),
     loadRecipeTools(database),
   ]);
-  const { batches, byIngredient } = await loadStock(database, today);
+  const { batches, byIngredient, byExactName } = await loadStock(database, today);
 
   const forbiddenWords = await loadForbiddenWords(database, input.dinerIds);
   const blockedRecipeIds = new Set<string>();
@@ -405,23 +457,25 @@ export async function recommendFromInventory(
       for (const item of items) {
         if (sqlBoolean(item.optional)) continue;
         requiredCount += 1;
-        const stock = item.ingredientId ? (byIngredient.get(item.ingredientId) ?? []) : [];
+        const resolved = resolveRecipeIngredientStock(item, byIngredient, byExactName);
+        const resolvedId = resolved.ingredientId;
+        const stock = resolved.batches;
         const unit = (item.unit ?? null) as QuantityUnit | null;
         if (item.quantity != null && unit != null) structuredCount += 1;
-        if (!item.ingredientId || item.quantity == null || unit == null) {
+        if (!resolvedId || item.quantity == null || unit == null) {
           missing.push({
-            ingredientId: item.ingredientId,
+            ingredientId: resolvedId,
             name: item.ingredientNameSnapshot,
             quantity: item.quantity,
             unit,
-            reason: !item.ingredientId ? '未关联库存食材' : '缺少可计算的数量或单位',
+            reason: !resolvedId ? '未关联库存食材' : '缺少可计算的数量或单位',
           });
           continue;
         }
         const available = availableQuantity(stock, unit);
         if (!available.convertible || available.quantity < item.quantity) {
           missing.push({
-            ingredientId: item.ingredientId,
+            ingredientId: resolvedId,
             name: item.ingredientNameSnapshot,
             quantity: Math.max(0, item.quantity - available.quantity),
             unit,
@@ -430,14 +484,14 @@ export async function recommendFromInventory(
         } else {
           satisfiedCount += 1;
           existing.push({
-            ingredientId: item.ingredientId,
+            ingredientId: resolvedId,
             name: item.ingredientNameSnapshot,
             required: item.quantity,
             available: available.quantity,
             unit,
           });
         }
-        if (item.ingredientId && wasteIds.has(item.ingredientId)) {
+        if (resolvedId && wasteIds.has(resolvedId)) {
           wasteScore += 1;
           for (const batch of stock) {
             if (batch.consumePriority) wasteScore += 100;
@@ -472,7 +526,11 @@ export async function recommendFromInventory(
           : Math.round((satisfiedCount / requiredCount) * 100);
       const consumesRequested =
         requested.size === 0 ||
-        items.some((item) => item.ingredientId !== null && requested.has(item.ingredientId));
+        items.some((item) => {
+          const resolvedId = resolveRecipeIngredientStock(item, byIngredient, byExactName)
+            .ingredientId;
+          return resolvedId !== null && requested.has(resolvedId);
+        });
 
       return {
         recipe: {

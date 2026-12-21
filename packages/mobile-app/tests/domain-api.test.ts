@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto';
-import { RETAINED_ENDPOINTS, RETIRED_ENDPOINTS } from '@dafan/shared/contracts';
+import {
+  RETAINED_ENDPOINTS,
+  RETIRED_ENDPOINTS,
+  V3_EXTENSION_ENDPOINTS,
+} from '@dafan/shared/contracts';
 import type { DinerDto, IngredientDto, RecipeDto, StoreDto } from '@dafan/shared/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openDatabase, type DatabaseHandle } from '../src/db/database';
@@ -97,6 +101,12 @@ it('从生产入口注册 61 条保留路由并且无未实现占位，退役端
   }
   for (const { method, path } of RETIRED_ENDPOINTS)
     expect(router.has(method, path), `${method} ${path}`).toBe(false);
+  expect(V3_EXTENSION_ENDPOINTS).toHaveLength(2);
+  for (const { method, path } of V3_EXTENSION_ENDPOINTS) {
+    expect(router.has(method, path), `${method} ${path}`).toBe(true);
+    const response = await router.handle(new Request(`http://localhost${path}`, { method }));
+    expect(response.status, `${method} ${path}`).not.toBe(501);
+  }
 });
 
 it('真实适配器服务完成菜谱、店铺、食材、厨具 CRUD，使用各自版本载荷', async () => {

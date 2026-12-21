@@ -108,6 +108,8 @@ export interface PlanPatch {
   readonly icon?: string | null;
   readonly items?: readonly PlanItemInput[];
   readonly dinerIds?: readonly string[];
+  /** 改期到已有未完成计划的目标槽位时，true 表示原子合并双方项目并软删源计划；默认 false 返回 409。 */
+  readonly mergeConflict?: boolean;
 }
 
 export interface SqlQuery {

@@ -1,3 +1,5 @@
+import type { MealRecordSourceType, MealType } from './domain.js';
+
 /**
  * Google 2.0 统计页真实数据契约（VAN-34）。
  *
@@ -82,4 +84,109 @@ export interface StatisticsDto {
   costSummary: StatisticsCostSummary;
   /** 饱腹感达标分类：3/5 偏少、7/8 舒适、10 过饱。 */
   satietySummary: StatisticsSatietySummary;
+}
+
+/** v3.0 美味统计：周一～周日开饭节奏单日柱。 */
+export interface TasteStatsWeekBarDto {
+  date: string;
+  label: string;
+  isToday: boolean;
+  homeCount: number;
+  eatOutCount: number;
+  total: number;
+}
+
+/** v3.0 美味统计：常做菜谱 / 常吃好店排行项。 */
+export interface TasteStatsRankItemDto {
+  id: string;
+  name: string;
+  count: number;
+  imagePath: string | null;
+  favorite: boolean;
+}
+
+/** v3.0 美味统计：未拔草私房菜谱项。 */
+export interface TasteStatsUntriedRecipeDto {
+  id: string;
+  name: string;
+  imagePath: string | null;
+  cookingTimeMinutes: number | null;
+  favorite: boolean;
+}
+
+/** v3.0 美味统计：未拔草好店项。 */
+export interface TasteStatsUntriedStoreDto {
+  id: string;
+  name: string;
+  imagePath: string | null;
+  supportsDineIn: boolean;
+  supportsTakeout: boolean;
+  favorite: boolean;
+}
+
+/** v3.0 美味统计：实拍拍立得照片墙单条记录（支持 1~6 图）。 */
+export interface TasteStatsPhotoWallItemDto {
+  recordId: string;
+  recordDate: string;
+  mealType: MealType;
+  sourceType: MealRecordSourceType;
+  title: string | null;
+  notes: string | null;
+  coverPhoto: string;
+  photos: string[];
+  recipeIds: string[];
+  storeIds: string[];
+}
+
+/** v3.0 全场景美味统计（纯只读聚合，零热量 / 花费 / 饱腹感字段）。 */
+export interface TasteStatsDto {
+  weekRange: { start: string; end: string };
+  homeCookCount: number;
+  eatOutCount: number;
+  totalMeals: number;
+  triedRecipeCount: number;
+  totalRecipeCount: number;
+  triedStoreCount: number;
+  totalStoreCount: number;
+  favoriteRecipeCount: number;
+  favoriteStoreCount: number;
+  favoriteTotalCount: number;
+  photoRecordCount: number;
+  photoTotalCount: number;
+  weekBars: TasteStatsWeekBarDto[];
+  topRecipes: TasteStatsRankItemDto[];
+  topStores: TasteStatsRankItemDto[];
+  untriedRecipes: TasteStatsUntriedRecipeDto[];
+  untriedStores: TasteStatsUntriedStoreDto[];
+  photoWall: TasteStatsPhotoWallItemDto[];
+}
+
+export type RecommendationShortlistBucket = 'RECIPE' | 'TAKEOUT' | 'DINE_IN';
+
+export interface RecommendationShortlistItemDto {
+  key: string;
+  bucket: RecommendationShortlistBucket;
+  resultType: 'RECIPE' | 'STORE';
+  resultId: string;
+  title: string;
+  imagePath: string | null;
+  favorite: boolean;
+  score: number;
+  reason: string;
+  cookingTimeMinutes: number | null;
+  rating: number | null;
+  averageCost: number | null;
+  missingIngredients: string[];
+  missingTools: string[];
+  expiringIngredients: string[];
+  supportsDineIn: boolean;
+  supportsTakeout: boolean;
+}
+
+export interface RecommendationShortlistDto {
+  /** 排除 excludeKeys 之前的合格候选总数。 */
+  totalPoolCount: number;
+  /** 本次是否因 excludeKeys 耗尽候选池而自动回绕。 */
+  wrapped: boolean;
+  items: RecommendationShortlistItemDto[];
 }

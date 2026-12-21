@@ -83,7 +83,7 @@ it('v1 库迁移失败可重试，迁移后重开保留业务数据、PIN 配置
       });
       try {
         await migrate(migrated);
-        await expect(migrated.query('PRAGMA user_version')).resolves.toEqual([{ user_version: 3 }]);
+        await expect(migrated.query('PRAGMA user_version')).resolves.toEqual([{ user_version: 4 }]);
         await expect(migrated.query('SELECT * FROM "sync_outbox"')).resolves.toEqual(
           original.map((row) => ({ ...row, commandType: null, payloadHash: null })),
         );
@@ -96,6 +96,103 @@ it('v1 库迁移失败可重试，迁移后重开保留业务数据、PIN 配置
         await expect(
           migrated.query('SELECT "epoch", "last_sync_seq" FROM "sync_state"'),
         ).resolves.toEqual([{ epoch: 7, last_sync_seq: 'cursor-7' }]);
+        await expect(migrated.query('PRAGMA foreign_key_check')).resolves.toEqual([]);
+      } finally {
+        await migrated.close();
+      }
+    }
+  } finally {
+    await driver.close();
+    fixture.cleanup();
+  }
+});
+
+it('v3 → v4 迁移幂等补齐 userOverride，并无损规整 Store（纯外卖清地址、双栖保留、avoidDishes 并入 notes 且不入发件箱）', async () => {
+  const fixture = createTempDatabasePath('version-4');
+  const driver = createNodeSqliteDriver({ path: fixture.path });
+  try {
+    for (const statement of [
+      ...BUSINESS_TABLE_DDL.map((ddl) =>
+        ddl.startsWith('CREATE TABLE "ShoppingListItem"')
+          ? ddl.replace('    "userOverride" BOOLEAN NOT NULL DEFAULT false,\n', '')
+          : ddl,
+      ),
+      ...BUSINESS_INDEX_DDL,
+      ...LOCAL_TABLE_DDL,
+    ]) {
+      await driver.exec(statement);
+    }
+    await driver.exec('PRAGMA user_version = 3');
+    await driver.run(
+      `INSERT INTO "ShoppingList" ("id","name","status","version","createdAt","updatedAt")
+       VALUES ('list-1','默认清单','ACTIVE',1,?,?)`,
+      [now, now],
+    );
+    await driver.run(
+      `INSERT INTO "ShoppingListItem"
+        ("id","shoppingListId","ingredientNameSnapshot","sourceType","completed","sortOrder","createdAt","updatedAt")
+       VALUES ('item-1','list-1','番茄','MANUAL',0,0,?,?)`,
+      [now, now],
+    );
+    // 1. 纯外卖店铺：清空 address，avoidDishes 去前缀并入空 notes
+    await driver.run(
+      `INSERT INTO "Store"
+        ("id","name","address","supportsDineIn","supportsTakeout","avoidDishes","notes","version","createdAt","updatedAt")
+       VALUES ('s-takeout','纯外卖粥铺','老地址1号',0,1,'⚠️ 避雷：咸蛋黄偏咸',NULL,2,?,?)`,
+      [now, now],
+    );
+    // 2. 双栖老店铺：保留 address，avoidDishes 追加到已有 notes
+    await driver.run(
+      `INSERT INTO "Store"
+        ("id","name","address","supportsDineIn","supportsTakeout","avoidDishes","notes","version","createdAt","updatedAt")
+       VALUES ('s-both','堂食外卖小馆','中山路88号',1,1,'踩雷: 柠檬茶太甜','周末排队久',3,?,?)`,
+      [now, now],
+    );
+    // 3. 纯堂食店铺：保留 address，notes 已含该内容时不重复拼接
+    await driver.run(
+      `INSERT INTO "Store"
+        ("id","name","address","supportsDineIn","supportsTakeout","avoidDishes","notes","version","createdAt","updatedAt")
+       VALUES ('s-dinein','巷口面馆','延安路12号',1,0,'避雷：牛腩偏柴','牛腩偏柴，浇头不错',1,?,?)`,
+      [now, now],
+    );
+
+    for (let times = 0; times < 2; times += 1) {
+      const migrated = await openDatabase({
+        driver: createNodeSqliteDriver({ path: fixture.path }),
+      });
+      try {
+        await expect(migrated.query('PRAGMA user_version')).resolves.toEqual([{ user_version: 4 }]);
+        await expect(
+          migrated.query('SELECT "id", "userOverride" FROM "ShoppingListItem"'),
+        ).resolves.toEqual([{ id: 'item-1', userOverride: 0 }]);
+        await expect(
+          migrated.query(
+            'SELECT "id", "address", "avoidDishes", "notes", "version" FROM "Store" ORDER BY "id"',
+          ),
+        ).resolves.toEqual([
+          {
+            id: 's-both',
+            address: '中山路88号',
+            avoidDishes: '踩雷: 柠檬茶太甜',
+            notes: '周末排队久\n柠檬茶太甜',
+            version: 3,
+          },
+          {
+            id: 's-dinein',
+            address: '延安路12号',
+            avoidDishes: '避雷：牛腩偏柴',
+            notes: '牛腩偏柴，浇头不错',
+            version: 1,
+          },
+          {
+            id: 's-takeout',
+            address: null,
+            avoidDishes: '⚠️ 避雷：咸蛋黄偏咸',
+            notes: '咸蛋黄偏咸',
+            version: 2,
+          },
+        ]);
+        await expect(migrated.query('SELECT * FROM "sync_outbox"')).resolves.toEqual([]);
         await expect(migrated.query('PRAGMA foreign_key_check')).resolves.toEqual([]);
       } finally {
         await migrated.close();

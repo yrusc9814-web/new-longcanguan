@@ -580,21 +580,62 @@ describe('T-004 A：排餐 / 记录 / 菜谱打卡与确定性同步命令', () 
       '/api/v1/recipes/recipe-1/cook-checkin',
       body,
     );
-    expect(again.status).toBe(200);
-    expect(again.body.data).toMatchObject({ repeated: true });
-    expect((again.body.data!.record as { id: string }).id).toBe(record.id);
-    expect(await db.query('SELECT "id" FROM "MealRecord"')).toHaveLength(1);
+    expect(again.status).toBe(201);
+    expect(again.body.data).toMatchObject({ repeated: false, inventoryDeducted: false });
+    expect((again.body.data!.record as { id: string }).id).not.toBe(record.id);
+    expect(await db.query('SELECT "id" FROM "MealRecord"')).toHaveLength(2);
 
-    const mismatch = await call(router, 'POST', '/api/v1/recipes/recipe-1/cook-checkin', {
-      ...body,
-      notes: '内容不同',
+    const stamp = NOW.toISOString();
+    await db.withWriteTransaction(async (tx) => {
+      for (let i = 1; i <= 6; i += 1) {
+        await tx.run(
+          `INSERT INTO "UploadAsset" ("id","filename","storagePath","mimeType","sizeBytes","sha256","createdAt","updatedAt")
+           VALUES (?,?,?,?,?,?,?,?)`,
+          [`cook-u-${i}`, `${i}.jpg`, `${i}.jpg`, 'image/jpeg', 64, `${i}`.repeat(64), stamp, stamp],
+        );
+      }
     });
-    expect(mismatch.status).toBe(409);
-    expect(await db.query('SELECT "id" FROM "MealRecord"')).toHaveLength(1);
+
+    const thirdWithDiffNotes = await call<Record<string, unknown>>(
+      router,
+      'POST',
+      '/api/v1/recipes/recipe-1/cook-checkin',
+      {
+        ...body,
+        notes: '内容不同',
+        photos: [
+          '/uploads/1.jpg',
+          '/uploads/2.jpg',
+          '/uploads/3.jpg',
+          '/uploads/4.jpg',
+          '/uploads/5.jpg',
+          '/uploads/6.jpg',
+        ],
+      },
+    );
+    expect(thirdWithDiffNotes.status).toBe(201);
+    expect((thirdWithDiffNotes.body.data!.record as { photos: string[] }).photos).toHaveLength(6);
+    expect(await db.query('SELECT "id" FROM "MealRecord"')).toHaveLength(3);
     expect(await db.query('SELECT "id" FROM "InventoryLog"')).toEqual([]);
+
+    const tooManyPhotos = await call(router, 'POST', '/api/v1/recipes/recipe-1/cook-checkin', {
+      ...body,
+      photos: [
+        '/uploads/1.jpg',
+        '/uploads/2.jpg',
+        '/uploads/3.jpg',
+        '/uploads/4.jpg',
+        '/uploads/5.jpg',
+        '/uploads/6.jpg',
+        '/uploads/7.jpg',
+      ],
+    });
+    expect(tooManyPhotos.status).toBe(400);
 
     const rows = commandRows(await outbox(db));
     expect(rows.map((row) => [row.entity, row.commandType, row.baseVersion])).toEqual([
+      ['MealRecord', 'RECIPE_COOK_CHECKIN', null],
+      ['MealRecord', 'RECIPE_COOK_CHECKIN', null],
       ['MealRecord', 'RECIPE_COOK_CHECKIN', null],
     ]);
     const payload = JSON.parse(rows[0]!.payloadJson as string);
@@ -1165,9 +1206,10 @@ describe('T-004 A：排餐 / 记录 / 菜谱打卡与确定性同步命令', () 
       '/api/v1/recipes/recipe-1/cook-checkin',
       { recordDate: TODAY, mealType: 'DINNER', dinerIds: requested },
     );
-    expect(again.status).toBe(200);
-    expect(again.body.data).toMatchObject({ repeated: true });
-    expect(commandRows(await outbox(db))).toHaveLength(1);
+    expect(again.status).toBe(201);
+    expect(again.body.data).toMatchObject({ repeated: false });
+    expect((again.body.data!.record as { id: string }).id).not.toBe(recordId);
+    expect(commandRows(await outbox(db))).toHaveLength(2);
   });
 
   it('T-004b：四个餐饮模块的命令 opId 均为独立随机值，不消耗注入的 newId', async () => {

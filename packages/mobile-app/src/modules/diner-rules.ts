@@ -40,3 +40,42 @@ export function forbiddenWordsOf(diners: readonly DinerRestrictionTexts[]): stri
     ...tokens(diner.dislikesText),
   ]);
 }
+
+export interface DinerRestrictionTarget {
+  /** 精确命中词集合（如菜谱标签、店铺标签、过敏原标签）。 */
+  readonly tags?: readonly (string | null | undefined)[];
+  /** 单向子串匹配字段（仅允许 field.includes(word)，严禁反向 word.includes(field) 误伤单字食材）。 */
+  readonly fields?: readonly (string | null | undefined)[];
+}
+
+/**
+ * v3.0 饭友忌口全字段单向匹配：
+ * - `tags` 按词条精确匹配；
+ * - `fields` 逐字段单向包含（`field.includes(word)`），不拼接跨字段伪词且绝不反向匹配。
+ */
+export function matchesDinerRestrictions(
+  target: DinerRestrictionTarget,
+  words: readonly string[],
+): boolean {
+  if (!words.length) return false;
+  const normalizedWords = words.map((word) => word.trim().toLocaleLowerCase()).filter(Boolean);
+  if (!normalizedWords.length) return false;
+
+  if (target.tags?.length) {
+    const tagSet = new Set<string>();
+    for (const tag of target.tags) {
+      for (const token of tokens(tag)) tagSet.add(token);
+    }
+    if (normalizedWords.some((word) => tagSet.has(word))) return true;
+  }
+
+  if (target.fields?.length) {
+    for (const field of target.fields) {
+      if (!field) continue;
+      const lower = field.trim().toLocaleLowerCase();
+      if (!lower) continue;
+      if (normalizedWords.some((word) => lower.includes(word))) return true;
+    }
+  }
+  return false;
+}

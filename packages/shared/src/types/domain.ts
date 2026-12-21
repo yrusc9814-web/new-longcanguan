@@ -254,7 +254,7 @@ export interface MealRecordDto {
   status: MealRecordStatus;
   imagePath: string | null;
   /**
-   * 多图照片列表（规范化自 DB MealRecord.photosJson 的 JSON 字符串；第 1 张为封面，最多 3 张）。
+   * 多图照片列表（规范化自 DB MealRecord.photosJson 的 JSON 字符串；第 1 张为封面，最多 6 张）。
    *
    * 读取契约：photosJson 非 NULL → 解析后的有序数组；photosJson 为 NULL 且 imagePath 有值 →
    * `[imagePath]`（旧单图保真回退）；两者都为空 → null。绝不返回 `[]` 占位。
@@ -316,6 +316,7 @@ export interface ShoppingListItemDto {
   sourceType: ShoppingSourceType;
   sourceId: ID | null;
   completed: boolean;
+  userOverride: boolean;
   sortOrder: number;
   notes: string | null;
 }

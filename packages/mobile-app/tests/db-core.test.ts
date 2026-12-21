@@ -59,7 +59,7 @@ describe('只读查询入口', () => {
 });
 
 describe('新库初始化', () => {
-  it('空库一次建起 31 张表和 72 个索引，并写入 user_version=3', async () => {
+  it('空库一次建起 31 张表和 72 个索引，并写入 user_version=4', async () => {
     const handle = await freshMemoryDatabase();
     const tables = await handle.query<{ c: number }>(
       "SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
@@ -70,7 +70,7 @@ describe('新库初始化', () => {
     const version = await handle.query<{ user_version: number }>('PRAGMA user_version');
     expect(tables[0]?.c).toBe(31);
     expect(indexes[0]?.c).toBe(72);
-    expect(version[0]?.user_version).toBe(3);
+    expect(version[0]?.user_version).toBe(4);
   });
 
   it('重复打开同一文件库不会重复迁移，也不清空已有数据', async () => {

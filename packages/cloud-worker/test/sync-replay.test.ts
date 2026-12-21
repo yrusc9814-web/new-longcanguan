@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { RETAINED_MODELS } from '@dafan/shared/contracts';
+import {
+  BUSINESS_TABLE_DDL,
+  RETAINED_MODELS,
+  encodeStoreSelection,
+} from '@dafan/shared/contracts';
+import { migrateHousehold } from '../src/schema';
 import {
   SYNC_COMMAND_ENTITIES,
   type SyncEntityName,
@@ -105,6 +110,7 @@ const COLUMNS: Partial<Record<SyncEntityName, readonly string[]>> = {
     'ingredientNameSnapshot',
     'quantity',
     'completed',
+    'userOverride',
     'sortOrder',
   ],
   ShoppingCheckinOperation: ['id', 'shoppingListId', 'payloadHash', 'resultJson'],
@@ -1333,6 +1339,236 @@ describe('Settings 与 UploadAsset', () => {
           .map(({ name }) => name),
       ).not.toContain('version');
     } finally {
+      target.close();
+    }
+  });
+});
+
+describe('v3.0 M1 云端无损扩展（userOverride 防重置、存量 DO 补列与 STORE+customName 重放）', () => {
+  it('存量 DO 缺失 ShoppingListItem.userOverride 时，migrateHousehold 幂等补列', () => {
+    const target = ledger();
+    try {
+      // 模拟旧版 DO：重建不含 userOverride 列的 ShoppingListItem。
+      target.sql.exec('PRAGMA foreign_keys = OFF');
+      target.sql.exec('DROP TABLE "ShoppingListItem"');
+      const v2ShoppingDdl = BUSINESS_TABLE_DDL.find((ddl) =>
+        ddl.startsWith('CREATE TABLE "ShoppingListItem"'),
+      )!.replace('    "userOverride" BOOLEAN NOT NULL DEFAULT false,\n', '');
+      target.sql.exec(v2ShoppingDdl);
+      target.sql.exec('PRAGMA foreign_keys = ON');
+      expect(
+        target.sql
+          .exec<{ name: string }>('PRAGMA table_info("ShoppingListItem")')
+          .toArray()
+          .map((c) => c.name),
+      ).not.toContain('userOverride');
+
+      const fakeStorage = {
+        sql: target.sql,
+        transactionSync: <T>(fn: () => T) => fn(),
+      } as unknown as DurableObjectStorage;
+      migrateHousehold(fakeStorage);
+      migrateHousehold(fakeStorage);
+      expect(
+        target.sql
+          .exec<{ name: string }>('PRAGMA table_info("ShoppingListItem")')
+          .toArray()
+          .map((c) => c.name),
+      ).toContain('userOverride');
+    } finally {
+      target.close();
+    }
+  });
+
+  it('旧版 v2 客户端缺少 userOverride 的购物更新与三方合并绝不重置云端 userOverride=1', () => {
+    const target = ledger();
+    try {
+      const t1 = '2026-11-21T08:00:00.000Z';
+      const t2 = '2026-11-21T08:05:00.000Z';
+      const t3 = '2026-11-21T08:10:00.000Z';
+      const baseItem = {
+        id: 'si-1',
+        shoppingListId: 'shopping_list_active_default',
+        ingredientId: null,
+        ingredientNameSnapshot: '番茄',
+        quantity: 500,
+        unit: 'GRAM',
+        amountText: null,
+        category: '蔬菜',
+        sourceType: 'PLAN',
+        sourceId: 'plan-1',
+        completed: false,
+        sortOrder: 0,
+        notes: null,
+        createdAt: t1,
+        updatedAt: t1,
+      };
+      // 新版 v3 客户端写入 userOverride = true
+      replayOperation(target.sql, {
+        id: 'op-v3-lock',
+        entity: 'ShoppingList',
+        entityId: 'shopping_list_active_default',
+        kind: 'upsert',
+        baseVersion: 1,
+        payload: payload({
+          id: 'shopping_list_active_default',
+          name: '购物清单',
+          status: 'ACTIVE',
+          notes: null,
+          version: 2,
+          deletedAt: null,
+          createdAt: t1,
+          updatedAt: t1,
+          items: [{ ...baseItem, userOverride: true }],
+        }),
+      });
+
+      // 旧版 v2 客户端直接 upsert（不含 userOverride 键，只勾选 completed）
+      replayOperation(target.sql, {
+        id: 'op-v2-toggle',
+        entity: 'ShoppingList',
+        entityId: 'shopping_list_active_default',
+        kind: 'upsert',
+        baseVersion: 2,
+        payload: payload({
+          id: 'shopping_list_active_default',
+          name: '购物清单',
+          status: 'ACTIVE',
+          notes: null,
+          version: 3,
+          deletedAt: null,
+          createdAt: t1,
+          updatedAt: t2,
+          items: [{ ...baseItem, completed: true, updatedAt: t2 }],
+        }),
+      });
+      expect(
+        target.sql
+          .exec<{ completed: number; userOverride: number }>(
+            'SELECT "completed","userOverride" FROM "ShoppingListItem" WHERE "id" = ?',
+            'si-1',
+          )
+          .one(),
+      ).toEqual({ completed: 1, userOverride: 1 });
+
+      // 旧版 v2 客户端离线三方合并（baseVersion 落后，且 baseItems/items 均无 userOverride 键）
+      replayOperation(target.sql, {
+        id: 'op-v2-merge',
+        entity: 'ShoppingList',
+        entityId: 'shopping_list_active_default',
+        kind: 'upsert',
+        baseVersion: 2,
+        payload: payload({
+          id: 'shopping_list_active_default',
+          name: '购物清单',
+          status: 'ACTIVE',
+          notes: null,
+          version: 3,
+          deletedAt: null,
+          createdAt: t1,
+          updatedAt: t3,
+          baseItems: [baseItem],
+          items: [{ ...baseItem, notes: '挑熟透的', updatedAt: t3 }],
+        }),
+      });
+      expect(
+        target.sql
+          .exec<{ completed: number; notes: string | null; userOverride: number }>(
+            'SELECT "completed","notes","userOverride" FROM "ShoppingListItem" WHERE "id" = ?',
+            'si-1',
+          )
+          .one(),
+      ).toEqual({ completed: 1, notes: '挑熟透的', userOverride: 1 });
+    } finally {
+      target.close();
+    }
+  });
+
+  it('STORE+customName 计划项与完成记录经云端重放 100% 无损保留', async () => {
+    const target = ledger();
+    const db = await mobile();
+    try {
+      const stamp = '2026-11-21T08:00:00.000Z';
+      const customName = encodeStoreSelection({
+        channel: 'TAKEOUT',
+        pickedDishes: ['深井烧鹅', '叉烧饭'],
+      });
+      await db.withWriteTransaction(async (tx) => {
+        await tx.run(
+          `INSERT INTO "Store" ("id","name","supportsDineIn","supportsTakeout","version","createdAt","updatedAt")
+           VALUES ('s-1','烧腊店',0,1,1,?,?)`,
+          [stamp, stamp],
+        );
+      });
+      replayOperation(target.sql, {
+        id: 'op-store-1',
+        entity: 'Store',
+        entityId: 's-1',
+        kind: 'upsert',
+        baseVersion: null,
+        payload: payload({
+          id: 's-1',
+          name: '烧腊店',
+          supportsDineIn: false,
+          supportsTakeout: true,
+          version: 1,
+          createdAt: stamp,
+          updatedAt: stamp,
+          mealTypes: [],
+          menuItems: [],
+        }),
+      });
+
+      const ctx = {
+        database: db,
+        now: () => new Date(stamp),
+        newId: (() => {
+          let n = 0;
+          return () => `m1-id-${++n}`;
+        })(),
+      };
+      const plan = await createPlan(ctx, {
+        planDate: '9999-12-31',
+        mealType: 'DINNER',
+        dinerCount: 1,
+        status: 'PLANNED',
+        notes: null,
+        time: null,
+        title: null,
+        subtext: null,
+        icon: null,
+        items: [
+          {
+            itemType: 'STORE',
+            mealRole: null,
+            recipeId: null,
+            storeId: 's-1',
+            customName,
+            sortOrder: 0,
+          },
+        ],
+        dinerIds: [],
+      });
+      await completePlan(ctx, plan.id, plan.version);
+
+      const replayer = new Replayer(target);
+      await replayer.sync(db);
+      expect(
+        target.sql
+          .exec<{ storeId: string | null; customName: string | null }>(
+            'SELECT "storeId","customName" FROM "MealPlanItem"',
+          )
+          .toArray(),
+      ).toEqual([{ storeId: 's-1', customName }]);
+      expect(
+        target.sql
+          .exec<{ storeId: string | null; customName: string | null }>(
+            'SELECT "storeId","customName" FROM "MealRecordItem"',
+          )
+          .toArray(),
+      ).toEqual([{ storeId: 's-1', customName }]);
+    } finally {
+      await db.close();
       target.close();
     }
   });

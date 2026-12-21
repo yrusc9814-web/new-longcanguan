@@ -8,7 +8,6 @@ import {
   insertRecord,
   isBusinessDate,
   isMealType,
-  loadRecordDto,
   normalizePhotos,
   type MealRecordDto,
   type MealRecordItemRow,
@@ -121,15 +120,10 @@ function parseCookBody(body: Record<string, unknown>): CookCheckinInput {
   };
 }
 
-function normalizePhotosForCompare(photos: readonly string[] | null): string[] | null {
-  return photos && photos.length ? [...photos] : null;
-}
-
 /**
- * Google2 菜谱详情「🍳 打卡」：只创建一条真实烹饪记录，绝不触碰库存。
+ * 菜谱详情「记做过 / 打卡」：只创建一条真实烹饪记录，绝不触碰库存。
  *
- * - 同（菜谱, 日期, 餐次）已有未删 CONFIRMED 记录：内容一致返回既有记录（`repeated: true`），
- *   内容不同返回 409。
+ * - v3.0 解除同日同餐次 409 与隐式去重：同一菜谱同日多次打卡每次均新建独立记录（`201`, `repeated: false`）。
  * - 新建时 `RECIPE_COOK_CHECKIN` 命令载荷带上真实落库的 `record.id` 与 `itemIds`，供重放复用。
  * - 不产生 DRAFT、不写 `InventoryLog`，响应显式声明 `inventoryDeducted: false`。
  */
@@ -160,58 +154,7 @@ export async function cookCheckinRecipe(
     ]);
     if (!recipe) throw new LocalApiError(404, 'NOT_FOUND', '菜谱不存在');
 
-    const [existing] = await transaction.query<MealRecordRow>(
-      `SELECT r.* FROM "MealRecord" r
-       WHERE r."deletedAt" IS NULL AND r."status" = 'CONFIRMED'
-         AND r."recordDate" = ? AND r."mealType" = ?
-         AND EXISTS (SELECT 1 FROM "MealRecordItem" ri WHERE ri."mealRecordId" = r."id" AND ri."recipeId" = ?)
-       ORDER BY r.rowid ASC LIMIT 1`,
-      [input.recordDate, input.mealType, recipeId],
-    );
-
     const calories = input.calories ?? recipe.calories;
-    if (existing) {
-      const [existingItems, existingDinerRows] = await Promise.all([
-        transaction.query<MealRecordItemRow>(
-          `SELECT * FROM "MealRecordItem" WHERE "mealRecordId" = ? ORDER BY "sortOrder" ASC, rowid ASC`,
-          [existing.id],
-        ),
-        transaction.query<{ dinerId: string | null }>(
-          `SELECT "dinerId" FROM "MealRecordDiner" WHERE "mealRecordId" = ? ORDER BY rowid ASC`,
-          [existing.id],
-        ),
-      ]);
-      const existingDto = await loadRecordDto(transaction, existing.id);
-      if (!existingDto) throw new LocalApiError(500, 'INTERNAL_ERROR', '打卡记录读取失败');
-      const existingDiners = existingDinerRows
-        .map((row) => row.dinerId)
-        .filter((id): id is string => id !== null)
-        .sort();
-      const requestedDiners = [...input.dinerIds].sort();
-      const existingTitle = input.title === undefined ? existing.title : input.title || null;
-      const same =
-        existing.recordTime === input.recordTime &&
-        existing.sourceType === input.sourceType &&
-        existing.title === existingTitle &&
-        (existing.notes ?? null) === input.notes &&
-        existing.calories === calories &&
-        (existing.rating ?? null) === input.rating &&
-        (existing.satiety ?? null) === input.satiety &&
-        (existing.cost ?? null) === input.cost &&
-        JSON.stringify(normalizePhotosForCompare(existingDto.photos)) ===
-          JSON.stringify(normalizePhotosForCompare(input.photos)) &&
-        JSON.stringify(existingDiners) === JSON.stringify(requestedDiners) &&
-        existingItems.length === 1;
-      if (!same)
-        throw new LocalApiError(409, 'CONFLICT', '该菜谱在同一日期和餐次已有不同内容的打卡记录');
-      return {
-        record: existingDto,
-        recipe: { id: recipe.id, name: recipe.name, calories: recipe.calories ?? null },
-        inventoryDeducted: false as const,
-        inventoryDeductionPrompt: '打卡仅生成饮食记录，未扣减库存；如需扣减请走库存扣减流程',
-        repeated: true,
-      };
-    }
 
     const created = await insertRecord(
       transaction,

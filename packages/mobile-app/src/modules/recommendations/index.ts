@@ -1,10 +1,25 @@
-import type { MealType, QuantityUnit, RecommendationResultDto } from '@dafan/shared/types';
+import type {
+  MealType,
+  QuantityUnit,
+  RecommendationResultDto,
+  RecommendationShortlistBucket,
+  RecommendationShortlistDto,
+  RecommendationShortlistItemDto,
+} from '@dafan/shared/types';
 import type { DatabaseClient } from '../../db/database.js';
 import type { LocalApiRouter } from '../../local-api/router.js';
 import { localDate, readObject, sqlBoolean, validationError } from '../common.js';
-import { forbidden, forbiddenWordsOf, type DinerRestrictionTexts } from '../diner-rules.js';
+import {
+  forbiddenWordsOf,
+  matchesDinerRestrictions,
+  type DinerRestrictionTexts,
+} from '../diner-rules.js';
+import {
+  availableQuantity,
+  loadStock,
+  resolveRecipeIngredientStock,
+} from '../inventory/recommend.js';
 import { MEAL_TYPES } from '../stores/service.js';
-import { convertQuantity } from '../units.js';
 
 type Source = 'RECIPE' | 'STORE';
 type Acquisition = 'DINE_IN' | 'TAKEOUT';
@@ -70,6 +85,8 @@ function parseInput(body: Record<string, unknown>): Input {
 interface RecipeRow {
   id: string;
   name: string;
+  imagePath: string | null;
+  cookingTimeMinutes: number | null;
   ingredientsText: string | null;
   notes: string | null;
   favorite: boolean | number;
@@ -82,10 +99,22 @@ interface IngredientRow {
   unit: QuantityUnit | null;
   optional: boolean | number;
 }
-interface StockRow {
-  ingredientId: string;
-  quantity: number;
-  unit: QuantityUnit;
+interface RecipeToolRow {
+  recipeId: string;
+  toolNameSnapshot: string;
+  required: boolean | number;
+  tool_id: string | null;
+  tool_deletedAt: string | null;
+  tool_quantity: number | null;
+  tool_status: string | null;
+}
+interface RecipeTagRow {
+  recipeId: string;
+  name: string;
+}
+interface StoreMenuItemNameRow {
+  storeId: string;
+  name: string;
 }
 
 function groupBy<T>(rows: T[], keyOf: (row: T) => string) {
@@ -107,9 +136,9 @@ async function recipeCandidates(
   recent: Set<string>,
 ): Promise<Candidate[]> {
   const today = localDate(now);
-  const [rows, ingredients, stock, roles] = await Promise.all([
+  const [rows, ingredients, stock, roles, tags] = await Promise.all([
     db.query<RecipeRow>(
-      `SELECT r."id", r."name", r."ingredientsText", r."notes", r."favorite"
+      `SELECT r."id", r."name", r."imagePath", r."cookingTimeMinutes", r."ingredientsText", r."notes", r."favorite"
       FROM "Recipe" r WHERE r."deletedAt" IS NULL AND r."enabledForRecommendation" = 1
        AND (? = 0 OR r."favorite" = 1)
        AND (? IS NULL OR EXISTS (SELECT 1 FROM "RecipeMealType" mt WHERE mt."recipeId" = r."id" AND mt."mealType" = ?))
@@ -120,42 +149,45 @@ async function recipeCandidates(
     ),
     db.query<IngredientRow>(`SELECT i.* FROM "RecipeIngredient" i JOIN "Recipe" r ON r."id" = i."recipeId"
       WHERE r."deletedAt" IS NULL AND r."enabledForRecommendation" = 1 ORDER BY i."sortOrder", i.rowid`),
-    db.query<StockRow>(
-      `SELECT b."ingredientId", b."quantity", b."unit" FROM "InventoryBatch" b JOIN "Ingredient" i ON i."id" = b."ingredientId"
-      WHERE b."deletedAt" IS NULL AND i."deletedAt" IS NULL AND b."quantity" > 0 AND (b."expiryDate" IS NULL OR b."expiryDate" >= ?)
-      UNION ALL SELECT i."id", i."quantity", i."unit" FROM "Ingredient" i WHERE i."deletedAt" IS NULL AND i."quantity" > 0
-      AND (i."expiryDate" IS NULL OR i."expiryDate" >= ?) AND NOT EXISTS (
-        SELECT 1 FROM "InventoryBatch" b WHERE b."ingredientId" = i."id" AND b."deletedAt" IS NULL AND b."quantity" > 0)`,
-      [today, today],
-    ),
+    loadStock(db, today),
     db.query<{ recipeId: string; mealRole: string }>(
       'SELECT "recipeId", "mealRole" FROM "RecipeMealRole" ORDER BY rowid',
     ),
+    db.query<RecipeTagRow>(
+      `SELECT rt."recipeId", t."name" FROM "RecipeTag" rt JOIN "Tag" t ON t."id" = rt."tagId"
+       WHERE t."deletedAt" IS NULL`,
+    ),
   ]);
-  const stockByIngredient = groupBy(stock, (row) => row.ingredientId);
   const ingredientsByRecipe = groupBy(ingredients, (row) => row.recipeId);
   const rolesByRecipe = groupBy(roles, (row) => row.recipeId);
+  const tagsByRecipe = groupBy(tags, (row) => row.recipeId);
   return rows.flatMap((row) => {
-    const ingredients = ingredientsByRecipe.get(row.id) ?? [];
-    const haystack = [
-      row.name,
-      row.ingredientsText,
-      row.notes,
-      ...ingredients.map((item) => item.ingredientNameSnapshot),
-    ]
-      .filter(Boolean)
-      .join(' ');
-    if (forbidden(haystack, words)) return [];
-    const missingIngredients = ingredients
+    const recipeIngredients = ingredientsByRecipe.get(row.id) ?? [];
+    const recipeTags = (tagsByRecipe.get(row.id) ?? []).map((entry) => entry.name);
+    if (
+      matchesDinerRestrictions(
+        {
+          tags: recipeTags,
+          fields: [
+            row.name,
+            row.ingredientsText,
+            row.notes,
+            ...recipeIngredients.map((item) => item.ingredientNameSnapshot),
+          ],
+        },
+        words,
+      )
+    ) {
+      return [];
+    }
+    const missingIngredients = recipeIngredients
       .filter((item) => {
         if (sqlBoolean(item.optional)) return false;
-        const { ingredientId, quantity, unit } = item;
-        if (!ingredientId || quantity === null || unit === null) return true;
-        const available = (stockByIngredient.get(ingredientId) ?? []).reduce(
-          (sum, batch) => sum + (convertQuantity(batch.quantity, batch.unit, unit) ?? 0),
-          0,
-        );
-        return available < quantity;
+        const { quantity, unit } = item;
+        const resolved = resolveRecipeIngredientStock(item, stock.byIngredient, stock.byExactName);
+        if (!resolved.ingredientId || quantity === null || unit === null) return true;
+        const available = availableQuantity(resolved.batches, unit);
+        return !available.convertible || available.quantity < quantity;
       })
       .map((item) => item.ingredientNameSnapshot);
     if (input.inventoryOnly && missingIngredients.length) return [];
@@ -172,7 +204,7 @@ async function recipeCandidates(
           (sqlBoolean(row.favorite) ? 30 : 0) +
           (missingIngredients.length ? 0 : 25) -
           (recent.has(row.id) ? 40 : 0) +
-          (ingredients.length ? 5 : 0),
+          (recipeIngredients.length ? 5 : 0),
         mealRoles: (rolesByRecipe.get(row.id) ?? []).map((role) => role.mealRole),
       },
     ];
@@ -185,29 +217,54 @@ async function storeCandidates(
   words: string[],
   recent: Set<string>,
 ): Promise<Candidate[]> {
-  const rows = await db.query<{
-    id: string;
-    name: string;
-    haystack: string;
-    rating: number | null;
-    favorite: boolean | number;
-  }>(
-    `SELECT s."id", s."name", s."rating", s."favorite", s."name" || ' ' || COALESCE(s."cuisine", '') || ' ' ||
-     COALESCE(s."recommendedDishes", '') || ' ' || COALESCE(s."avoidDishes", '') || ' ' || COALESCE(s."tagsText", '') || ' ' || COALESCE(s."notes", '') AS haystack
-     FROM "Store" s WHERE s."deletedAt" IS NULL AND (? = 0 OR s."favorite" = 1)
-      AND (? IS NULL OR EXISTS (SELECT 1 FROM "StoreMealType" mt WHERE mt."storeId" = s."id" AND mt."mealType" = ?))
-      AND (? = 0 OR (? = 1 AND s."supportsDineIn" = 1) OR (? = 1 AND s."supportsTakeout" = 1))`,
-    [
-      input.favoriteOnly,
-      input.mealType ?? null,
-      input.mealType ?? null,
-      input.acquisitionModes.length,
-      input.acquisitionModes.includes('DINE_IN'),
-      input.acquisitionModes.includes('TAKEOUT'),
-    ],
-  );
+  const [rows, menuItems] = await Promise.all([
+    db.query<{
+      id: string;
+      name: string;
+      cuisine: string | null;
+      recommendedDishes: string | null;
+      avoidDishes: string | null;
+      tagsText: string | null;
+      notes: string | null;
+      rating: number | null;
+      favorite: boolean | number;
+    }>(
+      `SELECT s."id", s."name", s."cuisine", s."recommendedDishes", s."avoidDishes", s."tagsText", s."notes", s."rating", s."favorite"
+       FROM "Store" s WHERE s."deletedAt" IS NULL AND (? = 0 OR s."favorite" = 1)
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM "StoreMealType" mt WHERE mt."storeId" = s."id" AND mt."mealType" = ?))
+        AND (? = 0 OR (? = 1 AND s."supportsDineIn" = 1) OR (? = 1 AND s."supportsTakeout" = 1))`,
+      [
+        input.favoriteOnly,
+        input.mealType ?? null,
+        input.mealType ?? null,
+        input.acquisitionModes.length,
+        input.acquisitionModes.includes('DINE_IN'),
+        input.acquisitionModes.includes('TAKEOUT'),
+      ],
+    ),
+    db.query<StoreMenuItemNameRow>(
+      `SELECT "storeId", "name" FROM "StoreMenuItem" ORDER BY "sortOrder" ASC, rowid ASC`,
+    ),
+  ]);
+  const menuByStore = groupBy(menuItems, (row) => row.storeId);
   return rows
-    .filter((row) => !forbidden(row.haystack, words))
+    .filter(
+      (row) =>
+        !matchesDinerRestrictions(
+          {
+            tags: [row.tagsText],
+            fields: [
+              row.name,
+              row.cuisine,
+              row.recommendedDishes,
+              row.avoidDishes,
+              row.notes,
+              ...(menuByStore.get(row.id) ?? []).map((item) => item.name),
+            ],
+          },
+          words,
+        ),
+    )
     .map((row) => ({
       resultType: 'STORE',
       resultId: row.id,
@@ -275,6 +332,377 @@ async function recommend(db: DatabaseClient, input: Input, now: Date) {
   return { type: 'SINGLE', candidateCount: candidates.length, results: selected ? [selected] : [] };
 }
 
+interface ShortlistInput {
+  readonly dinerIds: string[];
+  readonly excludeKeys: string[];
+  readonly limit: number;
+  readonly favoriteOnly: boolean;
+  readonly mealType?: MealType;
+}
+
+function parseShortlistInput(body: Record<string, unknown>): ShortlistInput {
+  if (body.mealType !== undefined && !MEAL_TYPES.includes(body.mealType as MealType)) {
+    throw validationError('mealType 无效');
+  }
+  if (body.favoriteOnly !== undefined && typeof body.favoriteOnly !== 'boolean') {
+    throw validationError('favoriteOnly 必须是布尔值');
+  }
+  const limit = body.limit === undefined ? 4 : body.limit;
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > 20) {
+    throw validationError('limit 必须是 1 至 20 的整数');
+  }
+  return {
+    dinerIds: list(body.dinerIds, 'dinerIds'),
+    excludeKeys: list(body.excludeKeys, 'excludeKeys'),
+    limit,
+    favoriteOnly: body.favoriteOnly === true,
+    mealType: body.mealType as MealType | undefined,
+  };
+}
+
+function sortShortlistItems(
+  items: RecommendationShortlistItemDto[],
+): RecommendationShortlistItemDto[] {
+  return [...items].sort(
+    (left, right) =>
+      right.score - left.score ||
+      left.title.localeCompare(right.title) ||
+      left.resultId.localeCompare(right.resultId),
+  );
+}
+
+function roundRobinPick(
+  buckets: Readonly<Record<RecommendationShortlistBucket, readonly RecommendationShortlistItemDto[]>>,
+  limit: number,
+  pickedKeys: Set<string>,
+): RecommendationShortlistItemDto[] {
+  const order: readonly RecommendationShortlistBucket[] = ['RECIPE', 'TAKEOUT', 'DINE_IN'];
+  const cursors: Record<RecommendationShortlistBucket, number> = {
+    RECIPE: 0,
+    TAKEOUT: 0,
+    DINE_IN: 0,
+  };
+  const selected: RecommendationShortlistItemDto[] = [];
+  let progressed = true;
+  while (selected.length < limit && progressed) {
+    progressed = false;
+    for (const bucket of order) {
+      if (selected.length >= limit) break;
+      const pool = buckets[bucket];
+      while (cursors[bucket] < pool.length && pickedKeys.has(pool[cursors[bucket]]!.key)) {
+        cursors[bucket] += 1;
+      }
+      if (cursors[bucket] < pool.length) {
+        const next = pool[cursors[bucket]]!;
+        cursors[bucket] += 1;
+        pickedKeys.add(next.key);
+        selected.push(next);
+        progressed = true;
+      }
+    }
+  }
+  return selected;
+}
+
+/**
+ * v3.0 三足鼎立首屏混搭推荐：`POST /api/v1/recommendations/shortlist`。
+ *
+ * - 按 `{ RECIPE, TAKEOUT, DINE_IN }` 非空桶均衡混搭，双栖老店只归入 `DINE_IN` 单桶避免重复出卡；
+ * - 私房菜接入 `<= 3 天` 临期加分，并将缺失必选厨具透出至 `missingTools`（不再静默隐藏）；
+ * - `totalPoolCount` 为排除 `excludeKeys` 前的合格候选总数；`excludeKeys` 耗尽时自动回绕防死锁。
+ */
+async function shortlist(
+  db: DatabaseClient,
+  input: ShortlistInput,
+  now: Date,
+): Promise<RecommendationShortlistDto> {
+  const today = localDate(now);
+  const in24Hours = localDate(now, 1);
+  const in3Days = localDate(now, 3);
+
+  const [setting] = await db.query<{ defaultRepeatDays: number }>(
+    'SELECT "defaultRepeatDays" FROM "Settings" WHERE "id" = 1',
+  );
+  const repeatDays = setting?.defaultRepeatDays ?? 0;
+
+  const [diners, recent, recipeRows, recipeIngredients, recipeTools, recipeTags, stock, storeRows, storeMenuItems] =
+    await Promise.all([
+      input.dinerIds.length
+        ? db.query<DinerRestrictionTexts>(
+            `SELECT "allergyText", "tabooText", "dislikesText" FROM "Diner"
+             WHERE "active" = 1 AND "id" IN (SELECT value FROM json_each(?))`,
+            [JSON.stringify(input.dinerIds)],
+          )
+        : [],
+      repeatDays <= 0
+        ? []
+        : db.query<{ recipeId: string | null; storeId: string | null }>(
+            `SELECT DISTINCT i."recipeId", i."storeId"
+             FROM "MealRecordItem" i JOIN "MealRecord" m ON m."id" = i."mealRecordId"
+             WHERE m."deletedAt" IS NULL AND m."status" = 'CONFIRMED' AND m."recordDate" >= ?`,
+            [localDate(now, -repeatDays)],
+          ),
+      db.query<RecipeRow>(
+        `SELECT r."id", r."name", r."imagePath", r."cookingTimeMinutes", r."ingredientsText", r."notes", r."favorite"
+         FROM "Recipe" r
+         WHERE r."deletedAt" IS NULL AND r."enabledForRecommendation" = 1
+           AND (? = 0 OR r."favorite" = 1)
+           AND (? IS NULL OR EXISTS (SELECT 1 FROM "RecipeMealType" mt WHERE mt."recipeId" = r."id" AND mt."mealType" = ?))
+         ORDER BY r.rowid ASC`,
+        [input.favoriteOnly, input.mealType ?? null, input.mealType ?? null],
+      ),
+      db.query<IngredientRow>(
+        `SELECT i.* FROM "RecipeIngredient" i JOIN "Recipe" r ON r."id" = i."recipeId"
+         WHERE r."deletedAt" IS NULL AND r."enabledForRecommendation" = 1
+         ORDER BY i."sortOrder", i.rowid`,
+      ),
+      db.query<RecipeToolRow>(
+        `SELECT rt."recipeId", rt."toolNameSnapshot", rt."required",
+                t."id" AS "tool_id", t."deletedAt" AS "tool_deletedAt",
+                t."quantity" AS "tool_quantity", t."status" AS "tool_status"
+         FROM "RecipeTool" rt JOIN "Recipe" r ON r."id" = rt."recipeId"
+         LEFT JOIN "KitchenTool" t ON t."id" = rt."toolId"
+         WHERE r."deletedAt" IS NULL AND r."enabledForRecommendation" = 1
+         ORDER BY rt.rowid ASC`,
+      ),
+      db.query<RecipeTagRow>(
+        `SELECT rt."recipeId", t."name" FROM "RecipeTag" rt JOIN "Tag" t ON t."id" = rt."tagId"
+         WHERE t."deletedAt" IS NULL`,
+      ),
+      loadStock(db, today),
+      db.query<{
+        id: string;
+        name: string;
+        imagePath: string | null;
+        cuisine: string | null;
+        recommendedDishes: string | null;
+        avoidDishes: string | null;
+        tagsText: string | null;
+        notes: string | null;
+        rating: number | null;
+        averageCost: number | null;
+        supportsDineIn: boolean | number;
+        supportsTakeout: boolean | number;
+        favorite: boolean | number;
+      }>(
+        `SELECT s."id", s."name", s."imagePath", s."cuisine", s."recommendedDishes", s."avoidDishes",
+                s."tagsText", s."notes", s."rating", s."averageCost",
+                s."supportsDineIn", s."supportsTakeout", s."favorite"
+         FROM "Store" s
+         WHERE s."deletedAt" IS NULL AND (? = 0 OR s."favorite" = 1)
+           AND (? IS NULL OR EXISTS (SELECT 1 FROM "StoreMealType" mt WHERE mt."storeId" = s."id" AND mt."mealType" = ?))
+         ORDER BY s.rowid ASC`,
+        [input.favoriteOnly, input.mealType ?? null, input.mealType ?? null],
+      ),
+      db.query<StoreMenuItemNameRow>(
+        `SELECT "storeId", "name" FROM "StoreMenuItem" ORDER BY "sortOrder" ASC, rowid ASC`,
+      ),
+    ]);
+
+  const words = forbiddenWordsOf(diners);
+  const recentRecipeIds = new Set(recent.flatMap((row) => row.recipeId ?? []));
+  const recentStoreIds = new Set(recent.flatMap((row) => row.storeId ?? []));
+  const ingredientsByRecipe = groupBy(recipeIngredients, (row) => row.recipeId);
+  const toolsByRecipe = groupBy(recipeTools, (row) => row.recipeId);
+  const tagsByRecipe = groupBy(recipeTags, (row) => row.recipeId);
+  const menuByStore = groupBy(storeMenuItems, (row) => row.storeId);
+
+  const recipePool: RecommendationShortlistItemDto[] = [];
+  for (const row of recipeRows) {
+    const items = ingredientsByRecipe.get(row.id) ?? [];
+    const tags = (tagsByRecipe.get(row.id) ?? []).map((entry) => entry.name);
+    if (
+      matchesDinerRestrictions(
+        {
+          tags,
+          fields: [
+            row.name,
+            row.ingredientsText,
+            row.notes,
+            ...items.map((item) => item.ingredientNameSnapshot),
+          ],
+        },
+        words,
+      )
+    ) {
+      continue;
+    }
+    const missingIngredients: string[] = [];
+    const expiringIngredients: string[] = [];
+    let expiringBoost = 0;
+    let structuredCount = 0;
+    for (const item of items) {
+      if (sqlBoolean(item.optional)) continue;
+      const resolved = resolveRecipeIngredientStock(item, stock.byIngredient, stock.byExactName);
+      if (item.quantity !== null && item.unit !== null) structuredCount += 1;
+      if (!resolved.ingredientId || item.quantity === null || item.unit === null) {
+        missingIngredients.push(item.ingredientNameSnapshot);
+      } else {
+        const available = availableQuantity(resolved.batches, item.unit);
+        if (!available.convertible || available.quantity < item.quantity) {
+          missingIngredients.push(item.ingredientNameSnapshot);
+        }
+      }
+      if (resolved.batches.length > 0) {
+        let bestForItem = 0;
+        for (const batch of resolved.batches) {
+          if (batch.expiryDate && batch.expiryDate >= today && batch.expiryDate <= in24Hours) {
+            bestForItem = Math.max(bestForItem, 60);
+          } else if (batch.expiryDate && batch.expiryDate >= today && batch.expiryDate <= in3Days) {
+            bestForItem = Math.max(bestForItem, 35);
+          }
+          if (batch.consumePriority) bestForItem = Math.max(bestForItem, 40);
+        }
+        if (bestForItem > 0) {
+          expiringBoost += bestForItem;
+          if (!expiringIngredients.includes(item.ingredientNameSnapshot)) {
+            expiringIngredients.push(item.ingredientNameSnapshot);
+          }
+        }
+      }
+    }
+    const missingTools = (toolsByRecipe.get(row.id) ?? [])
+      .filter(
+        (link) =>
+          sqlBoolean(link.required) &&
+          (!link.tool_id ||
+            link.tool_deletedAt !== null ||
+            (link.tool_quantity ?? 0) <= 0 ||
+            ['BROKEN', 'MISSING', 'UNAVAILABLE'].includes((link.tool_status ?? '').toUpperCase())),
+      )
+      .map((link) => link.toolNameSnapshot);
+
+    const favorite = sqlBoolean(row.favorite);
+    const ready = structuredCount > 0 && missingIngredients.length === 0;
+    const score =
+      expiringBoost +
+      (favorite ? 20 : 0) +
+      (ready ? 25 : 0) -
+      (missingTools.length ? 10 : 0) -
+      (recentRecipeIds.has(row.id) ? 30 : 0);
+
+    const reason = expiringIngredients.length
+      ? `优先消耗临期：${expiringIngredients.slice(0, 2).join('、')}`
+      : missingTools.length
+        ? `缺少厨具：${missingTools.slice(0, 2).join('、')}`
+        : ready
+          ? '冰箱现成食材即可完成'
+          : missingIngredients.length
+            ? `还缺 ${missingIngredients.length} 种食材`
+            : '私房好味推荐';
+
+    recipePool.push({
+      key: `RECIPE:${row.id}`,
+      bucket: 'RECIPE',
+      resultType: 'RECIPE',
+      resultId: row.id,
+      title: row.name,
+      imagePath: row.imagePath,
+      favorite,
+      score,
+      reason,
+      cookingTimeMinutes: row.cookingTimeMinutes,
+      rating: null,
+      averageCost: null,
+      missingIngredients,
+      missingTools,
+      expiringIngredients,
+      supportsDineIn: false,
+      supportsTakeout: false,
+    });
+  }
+
+  const takeoutPool: RecommendationShortlistItemDto[] = [];
+  const dineInPool: RecommendationShortlistItemDto[] = [];
+  for (const row of storeRows) {
+    const menuNames = (menuByStore.get(row.id) ?? []).map((item) => item.name);
+    if (
+      matchesDinerRestrictions(
+        {
+          tags: [row.tagsText],
+          fields: [
+            row.name,
+            row.cuisine,
+            row.recommendedDishes,
+            row.avoidDishes,
+            row.notes,
+            ...menuNames,
+          ],
+        },
+        words,
+      )
+    ) {
+      continue;
+    }
+    const supportsDineIn = sqlBoolean(row.supportsDineIn);
+    const supportsTakeout = sqlBoolean(row.supportsTakeout);
+    // 双栖老店统一归入 DINE_IN 单桶，防止同一店铺重复出卡。
+    const bucket: RecommendationShortlistBucket = supportsDineIn
+      ? 'DINE_IN'
+      : supportsTakeout
+        ? 'TAKEOUT'
+        : 'DINE_IN';
+    const favorite = sqlBoolean(row.favorite);
+    const score =
+      (favorite ? 20 : 0) + (row.rating ?? 0) * 5 - (recentStoreIds.has(row.id) ? 30 : 0);
+    const item: RecommendationShortlistItemDto = {
+      key: `STORE:${row.id}`,
+      bucket,
+      resultType: 'STORE',
+      resultId: row.id,
+      title: row.name,
+      imagePath: row.imagePath,
+      favorite,
+      score,
+      reason:
+        row.rating != null
+          ? `${bucket === 'TAKEOUT' ? '外卖好店' : '堂食餐厅'} · 评分 ${row.rating}`
+          : bucket === 'TAKEOUT'
+            ? '省心外卖推荐'
+            : '堂食探店推荐',
+      cookingTimeMinutes: null,
+      rating: row.rating,
+      averageCost: row.averageCost,
+      missingIngredients: [],
+      missingTools: [],
+      expiringIngredients: [],
+      supportsDineIn,
+      supportsTakeout,
+    };
+    if (bucket === 'TAKEOUT') takeoutPool.push(item);
+    else dineInPool.push(item);
+  }
+
+  const allBuckets: Record<RecommendationShortlistBucket, RecommendationShortlistItemDto[]> = {
+    RECIPE: sortShortlistItems(recipePool),
+    TAKEOUT: sortShortlistItems(takeoutPool),
+    DINE_IN: sortShortlistItems(dineInPool),
+  };
+  const totalPoolCount =
+    allBuckets.RECIPE.length + allBuckets.TAKEOUT.length + allBuckets.DINE_IN.length;
+  if (totalPoolCount === 0) {
+    return { totalPoolCount: 0, wrapped: false, items: [] };
+  }
+
+  const excludeSet = new Set(input.excludeKeys);
+  const filteredBuckets: Record<RecommendationShortlistBucket, RecommendationShortlistItemDto[]> = {
+    RECIPE: allBuckets.RECIPE.filter((item) => !excludeSet.has(item.key)),
+    TAKEOUT: allBuckets.TAKEOUT.filter((item) => !excludeSet.has(item.key)),
+    DINE_IN: allBuckets.DINE_IN.filter((item) => !excludeSet.has(item.key)),
+  };
+
+  const targetCount = Math.min(input.limit, totalPoolCount);
+  const pickedKeys = new Set<string>();
+  const items = roundRobinPick(filteredBuckets, targetCount, pickedKeys);
+  let wrapped = false;
+  if (items.length < targetCount) {
+    wrapped = true;
+    const extra = roundRobinPick(allBuckets, targetCount - items.length, pickedKeys);
+    items.push(...extra);
+  }
+  return { totalPoolCount, wrapped, items };
+}
+
 export function registerRecommendations(
   router: LocalApiRouter,
   getDatabase: () => Promise<DatabaseClient>,
@@ -283,5 +711,9 @@ export function registerRecommendations(
   router.register('POST', '/api/v1/recommendations/random', async ({ request }) => {
     const input = parseInput(await readObject(request, true));
     return recommend(await getDatabase(), input, now());
+  });
+  router.register('POST', '/api/v1/recommendations/shortlist', async ({ request }) => {
+    const input = parseShortlistInput(await readObject(request, true));
+    return shortlist(await getDatabase(), input, now());
   });
 }

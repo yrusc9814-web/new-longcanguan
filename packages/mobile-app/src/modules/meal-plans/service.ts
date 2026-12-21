@@ -1,3 +1,4 @@
+import { mergeStoreSelectionCustomNames, STORE_SELECTION_MAX_LENGTH } from '@dafan/shared/contracts';
 import type { DatabaseClient, WriteTransaction } from '../../db/database.js';
 import { VersionConflictError } from '../../db/errors.js';
 import type { SqlValue } from '../../db/types.js';
@@ -260,12 +261,16 @@ function parseItems(raw: unknown): PlanItemInput[] {
           : (() => {
               throw validationError('sortOrder 必须是整数');
             })();
+    const customName = text(item.customName, 'customName');
+    if (customName && customName.length > STORE_SELECTION_MAX_LENGTH) {
+      throw validationError(`customName 不能超过 ${STORE_SELECTION_MAX_LENGTH} 个字符`);
+    }
     return {
       itemType: item.itemType,
       mealRole: (item.mealRole as MealRole | null | undefined) ?? null,
       recipeId: text(item.recipeId, 'recipeId'),
       storeId: text(item.storeId, 'storeId'),
-      customName: text(item.customName, 'customName'),
+      customName,
       sortOrder,
     };
   });
@@ -283,16 +288,21 @@ function validatePlan(input: {
   if (!Number.isInteger(input.dinerCount) || input.dinerCount < 0)
     throw validationError('食用人数必须是非负整数');
   for (const item of input.items) {
-    const links =
-      Number(Boolean(item.recipeId)) +
-      Number(Boolean(item.storeId)) +
-      Number(Boolean(item.customName?.trim()));
+    const hasRecipe = Boolean(item.recipeId);
+    const hasStore = Boolean(item.storeId);
+    const hasCustom = Boolean(item.customName?.trim());
+    if (item.customName && item.customName.length > STORE_SELECTION_MAX_LENGTH) {
+      throw validationError(`customName 不能超过 ${STORE_SELECTION_MAX_LENGTH} 个字符`);
+    }
+    if (item.itemType === 'STORE') {
+      if (!hasStore || hasRecipe) {
+        throw validationError('店铺类型计划项目必须关联店铺且不能同时关联菜谱');
+      }
+      continue;
+    }
+    const links = Number(hasRecipe) + Number(hasStore) + Number(hasCustom);
     if (links !== 1) throw validationError('每个计划项目必须且只能关联菜谱、店铺或自定义名称之一');
-    if (
-      (item.itemType === 'RECIPE') !== Boolean(item.recipeId) ||
-      (item.itemType === 'STORE') !== Boolean(item.storeId) ||
-      (item.itemType === 'CUSTOM') !== Boolean(item.customName?.trim())
-    )
+    if ((item.itemType === 'RECIPE') !== hasRecipe || (item.itemType === 'CUSTOM') !== hasCustom)
       throw validationError('计划项目类型与关联内容不一致');
   }
 }
@@ -335,7 +345,7 @@ async function assertPlanTargets(
 export function parsePlanBody(
   body: Record<string, unknown>,
   options: { readonly forUpdate: boolean },
-): { readonly input: Partial<PlanInput>; readonly version?: number } {
+): { readonly input: PlanPatch; readonly version?: number } {
   const fields = [
     'planDate',
     'mealType',
@@ -349,7 +359,10 @@ export function parsePlanBody(
     'items',
     'dinerIds',
   ] as const;
-  const allowed = new Set<string>([...fields, ...(options.forUpdate ? ['version'] : [])]);
+  const allowed = new Set<string>([
+    ...fields,
+    ...(options.forUpdate ? ['version', 'mergeConflict'] : []),
+  ]);
   const unknown = Object.keys(body).filter((key) => !allowed.has(key));
   if (unknown.length) throw validationError(`请求包含未支持的字段：${unknown.join(', ')}`);
 
@@ -387,9 +400,15 @@ export function parsePlanBody(
   if (options.forUpdate) {
     if (typeof body.version !== 'number' || !Number.isSafeInteger(body.version) || body.version < 1)
       throw validationError('version 必须为正整数');
+    if ('mergeConflict' in body) {
+      if (typeof body.mergeConflict !== 'boolean') {
+        throw validationError('mergeConflict 必须是布尔值');
+      }
+      input.mergeConflict = body.mergeConflict;
+    }
   }
   return {
-    input: input as Partial<PlanInput>,
+    input: input as Partial<PlanPatch>,
     ...(options.forUpdate ? { version: body.version as number } : {}),
   };
 }
@@ -530,6 +549,168 @@ export async function createPlan(
   });
 }
 
+function mergePlanItemKey(item: PlanItemInput): string {
+  if (item.itemType === 'RECIPE') return `RECIPE:${item.recipeId ?? ''}`;
+  if (item.itemType === 'STORE') return `STORE:${item.storeId ?? ''}`;
+  return `CUSTOM:${(item.customName ?? '').trim().toLocaleLowerCase()}`;
+}
+
+function mergeDistinctNotes(targetNotes: string | null, sourceNotes: string | null): string | null {
+  const left = targetNotes?.trim() || null;
+  const right = sourceNotes?.trim() || null;
+  if (!left) return right;
+  if (!right) return left;
+  if (left.includes(right)) return targetNotes;
+  const combined = `${left}\n${right}`;
+  return combined.length <= 2_000 ? combined : combined.slice(0, 2_000);
+}
+
+/**
+ * 冲突安全合并（单事务原子完成）：
+ * 把源计划的 items/diners/notes 合并入目标未完成计划，按稳定去重键去重并重排 sortOrder，
+ * 同店铺合并 pickedDishes 并集；同时软删源计划并按顺序入队目标 upsert + 源 delete。
+ */
+async function mergePlanIntoTarget(
+  transaction: WriteTransaction,
+  context: MealPlanServiceContext,
+  args: {
+    readonly source: MealPlanRow;
+    readonly sourceVersion: number;
+    readonly target: MealPlanRow;
+    readonly patch: PlanPatch;
+    readonly merged: {
+      readonly dinerCount: number;
+      readonly status: MealPlanStatus;
+      readonly notes: string | null;
+      readonly time: string | null;
+      readonly title: string | null;
+      readonly subtext: string | null;
+      readonly icon: string | null;
+    };
+    readonly timestamp: string;
+  },
+): Promise<MealPlanDto> {
+  const { source, sourceVersion, target, patch, merged, timestamp } = args;
+  const [sourceDto, targetDto] = await Promise.all([
+    loadPlanDto(transaction, source.id),
+    loadPlanDto(transaction, target.id),
+  ]);
+  if (!sourceDto || !targetDto) throw notFound();
+
+  const incomingItems: PlanItemInput[] = patch.items
+    ? [...patch.items]
+    : sourceDto.items.map((item) => ({
+        itemType: item.itemType,
+        mealRole: item.mealRole,
+        recipeId: item.recipeId,
+        storeId: item.storeId,
+        customName: item.customName,
+        sortOrder: item.sortOrder,
+      }));
+  const incomingDinerIds = patch.dinerIds
+    ? [...patch.dinerIds]
+    : sourceDto.diners.map((diner) => diner.id);
+  if (patch.items || patch.dinerIds) {
+    await assertPlanTargets(transaction, patch.items ?? [], patch.dinerIds ?? []);
+  }
+
+  const combinedItems: PlanItemInput[] = [];
+  const indexByKey = new Map<string, number>();
+  const targetItems: PlanItemInput[] = targetDto.items.map((item) => ({
+    itemType: item.itemType,
+    mealRole: item.mealRole,
+    recipeId: item.recipeId,
+    storeId: item.storeId,
+    customName: item.customName,
+    sortOrder: item.sortOrder,
+  }));
+
+  for (const item of [...targetItems, ...incomingItems]) {
+    const key = mergePlanItemKey(item);
+    const existingIndex = indexByKey.get(key);
+    if (existingIndex === undefined) {
+      indexByKey.set(key, combinedItems.length);
+      combinedItems.push({ ...item, sortOrder: combinedItems.length });
+      continue;
+    }
+    if (item.itemType === 'STORE') {
+      const prev = combinedItems[existingIndex]!;
+      combinedItems[existingIndex] = {
+        ...prev,
+        customName: mergeStoreSelectionCustomNames(prev.customName, item.customName),
+      };
+    }
+  }
+
+  const reindexedItems = combinedItems.map((item, index) => ({ ...item, sortOrder: index }));
+  const mergedDinerIds = [
+    ...new Set([...targetDto.diners.map((diner) => diner.id), ...incomingDinerIds]),
+  ];
+  const mergedDinerCount = Math.max(target.dinerCount, merged.dinerCount, mergedDinerIds.length);
+  const mergedStatus: MealPlanStatus =
+    target.status === 'PLANNED' || merged.status === 'PLANNED' ? 'PLANNED' : target.status;
+  const mergedTime = patch.time !== undefined ? patch.time : (target.time ?? source.time);
+  const mergedNotes = mergeDistinctNotes(target.notes, merged.notes);
+  const mergedTitle = target.title ?? merged.title;
+  const mergedSubtext = target.subtext ?? merged.subtext;
+  const mergedIcon = target.icon ?? merged.icon;
+
+  await transaction.run(`DELETE FROM "MealPlanItem" WHERE "mealPlanId" = ?`, [target.id]);
+  await transaction.run(`DELETE FROM "MealPlanDiner" WHERE "mealPlanId" = ?`, [target.id]);
+  const updatedTarget = await transaction.run(
+    `UPDATE "MealPlan" SET
+       "dinerCount" = ?, "status" = ?, "notes" = ?, "time" = ?,
+       "title" = ?, "subtext" = ?, "icon" = ?, "version" = "version" + 1, "updatedAt" = ?
+     WHERE "id" = ? AND "version" = ? AND "deletedAt" IS NULL`,
+    [
+      mergedDinerCount,
+      mergedStatus,
+      mergedNotes,
+      mergedTime,
+      mergedTitle,
+      mergedSubtext,
+      mergedIcon,
+      timestamp,
+      target.id,
+      target.version,
+    ],
+  );
+  if (updatedTarget.changes !== 1) {
+    throw new VersionConflictError('MealPlan', target.id, target.version, target.version + 1);
+  }
+  await replacePlanItems(transaction, target.id, reindexedItems, timestamp, context.newId);
+  await replacePlanDiners(transaction, target.id, mergedDinerIds, timestamp);
+
+  const deletedSource = await transaction.run(
+    `UPDATE "MealPlan" SET "deletedAt" = ?, "version" = "version" + 1, "updatedAt" = ?
+     WHERE "id" = ? AND "version" = ? AND "deletedAt" IS NULL`,
+    [timestamp, timestamp, source.id, sourceVersion],
+  );
+  if (deletedSource.changes !== 1) {
+    throw new VersionConflictError('MealPlan', source.id, sourceVersion, source.version + 1);
+  }
+
+  const finalTarget = await loadPlanDto(transaction, target.id);
+  if (!finalTarget) throw notFound();
+  await transaction.enqueue({
+    opId: newLocalId(),
+    entity: 'MealPlan',
+    entityId: target.id,
+    kind: 'upsert',
+    baseVersion: target.version,
+    payload: finalTarget as unknown as Record<string, unknown>,
+  });
+  await transaction.enqueue({
+    opId: newLocalId(),
+    entity: 'MealPlan',
+    entityId: source.id,
+    kind: 'delete',
+    baseVersion: sourceVersion,
+    payload: { deletedAt: timestamp },
+  });
+  return finalTarget;
+}
+
 /** 更新计划：状态迁移约束与上游一致，冲突检测只拦活跃计划。 */
 export async function updatePlan(
   context: MealPlanServiceContext,
@@ -573,11 +754,24 @@ export async function updatePlan(
       items: merged.items ?? [],
     });
     if (merged.planDate !== current.planDate || merged.mealType !== current.mealType) {
-      const [clashing] = await transaction.query<{ id: string }>(
-        `SELECT "id" FROM "MealPlan" WHERE "planDate" = ? AND "mealType" = ? AND "deletedAt" IS NULL`,
+      const [clashing] = await transaction.query<MealPlanRow>(
+        `SELECT * FROM "MealPlan" WHERE "planDate" = ? AND "mealType" = ? AND "deletedAt" IS NULL`,
         [merged.planDate, merged.mealType],
       );
-      if (clashing && clashing.id !== id) throw conflict('该日期和餐次已存在计划');
+      if (clashing && clashing.id !== id) {
+        if (!patch.mergeConflict) throw conflict('该日期和餐次已存在计划');
+        if (clashing.status === 'COMPLETED') {
+          throw conflict('目标日期和餐次的计划已完成，不能合并');
+        }
+        return mergePlanIntoTarget(transaction, context, {
+          source: current,
+          sourceVersion: version,
+          target: clashing,
+          patch,
+          merged,
+          timestamp,
+        });
+      }
     }
     if (patch.items) {
       await assertPlanTargets(transaction, patch.items, patch.dinerIds ?? []);

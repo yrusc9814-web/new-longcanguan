@@ -149,6 +149,14 @@ export function migrateHousehold(storage: DurableObjectStorage): void {
   const { sql } = storage;
   storage.transactionSync(() => {
     for (const ddl of HOUSEHOLD_SCHEMA_DDL) sql.exec(withIfNotExists(ddl));
+    const shoppingColumns = sql
+      .exec<{ name: string }>(`PRAGMA table_info("ShoppingListItem")`)
+      .toArray();
+    if (!shoppingColumns.some((column) => column.name === 'userOverride')) {
+      sql.exec(
+        `ALTER TABLE "ShoppingListItem" ADD COLUMN "userOverride" BOOLEAN NOT NULL DEFAULT false`,
+      );
+    }
     migrateSyncStorage(sql);
     const created = sql.exec(
       `INSERT INTO household_meta (id, household_id, created_at, updated_at)

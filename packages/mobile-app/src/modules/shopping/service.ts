@@ -149,6 +149,7 @@ function toItemFact(row: ShoppingListItemRow): ShoppingListItemFactPayload {
     notes: row.notes,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
+    userOverride: row.userOverride === 1 || row.userOverride === true,
   };
 }
 
@@ -358,6 +359,7 @@ export interface ItemWriteInput {
   readonly sourceType?: ShoppingSourceType;
   readonly sourceId?: string | null;
   readonly completed?: boolean;
+  readonly userOverride?: boolean;
   readonly sortOrder?: number;
   readonly notes?: string | null;
 }
@@ -408,8 +410,8 @@ export async function addShoppingItem(
     await tx.run(
       `INSERT INTO "ShoppingListItem"
         ("id", "shoppingListId", "ingredientId", "ingredientNameSnapshot", "quantity", "unit", "amountText",
-         "category", "sourceType", "sourceId", "completed", "sortOrder", "notes", "createdAt", "updatedAt")
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         "category", "sourceType", "sourceId", "completed", "sortOrder", "notes", "createdAt", "updatedAt", "userOverride")
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id,
         listId,
@@ -426,6 +428,7 @@ export async function addShoppingItem(
         input.notes ?? null,
         timestamp,
         timestamp,
+        input.userOverride ? 1 : 0,
       ],
     );
     const next = await bumpListVersion(tx, listId, input.version, timestamp);
@@ -463,29 +466,35 @@ export async function updateShoppingItem(
 
     const assignments: string[] = [];
     const values: SqlValue[] = [];
+    let contentChanged = false;
     if (input.ingredientName !== undefined) {
       const name = (input.ingredientName ?? '').trim();
       if (!name) throw itemInvalid('采购物品名称不能为空');
       assignments.push('"ingredientNameSnapshot" = ?');
       values.push(name);
+      contentChanged = true;
     }
     if (input.quantity !== undefined || input.unit !== undefined) {
       const structured = resolveStructured(input.quantity, input.unit);
       assignments.push('"quantity" = ?', '"unit" = ?');
       values.push(structured.quantity, structured.unit);
       if (input.amountText === undefined) assignments.push('"amountText" = NULL');
+      contentChanged = true;
     }
     if (input.amountText !== undefined) {
       assignments.push('"amountText" = ?');
       values.push(input.amountText);
+      contentChanged = true;
     }
     if (input.category !== undefined) {
       assignments.push('"category" = ?');
       values.push(input.category);
+      contentChanged = true;
     }
     if (input.ingredientId !== undefined) {
       assignments.push('"ingredientId" = ?');
       values.push(input.ingredientId);
+      contentChanged = true;
     }
     if (input.completed !== undefined) {
       assignments.push('"completed" = ?');
@@ -499,6 +508,15 @@ export async function updateShoppingItem(
     if (input.notes !== undefined) {
       assignments.push('"notes" = ?');
       values.push(input.notes);
+      contentChanged = true;
+    }
+    // 勾选已买（completed）或重排（sortOrder）不自动置锁；仅内容字段修改时自动置 userOverride = 1。
+    if (input.userOverride !== undefined) {
+      assignments.push('"userOverride" = ?');
+      values.push(input.userOverride ? 1 : 0);
+    } else if (contentChanged) {
+      assignments.push('"userOverride" = ?');
+      values.push(1);
     }
     if (!assignments.length) throw itemInvalid('没有需要更新的字段');
 
@@ -578,25 +596,41 @@ export interface ReplenishItemInput {
 
 export interface ReplenishInput {
   readonly version: number;
-  readonly recipeId: string;
+  readonly recipeId?: string;
+  readonly sourceType?: 'RECIPE' | 'PLAN';
+  readonly sourceId?: string;
+  readonly planId?: string;
   readonly items: readonly ReplenishItemInput[];
 }
 
 /**
- * `POST /shopping-lists/:id/replenish-recipe`：菜谱缺料批量补齐。
+ * `POST /shopping-lists/:id/replenish-recipe`：菜谱/待吃餐单缺料批量补齐。
  *
- * 对齐规则（D5）：
- * - 同菜谱（sourceId = recipeId）同食材的行视为同一需求，更新为最新差额，不新增重复行；
- * - 跨菜谱与手工项（不同 sourceId / 不同来源）保持独立行，绝不被覆盖；
- * - 整批只推进一次清单版本，只写一条清单 upsert。
+ * 对齐规则（D5 + v3.0 userOverride）：
+ * - 同来源（`sourceType = 'RECIPE' | 'PLAN'` + `sourceId`）同食材的行视为同一需求，
+ *   仅更新未完成且 `userOverride !== true` 的自动缺料行，绝不覆盖用户手改项；
+ * - 跨来源与手工项保持独立行，绝不被覆盖；
+ * - 整批全部被手改锁跳过时不推进版本、不写无效发件箱；有变更时整批只推进一次清单版本。
  */
 export async function replenishRecipe(
   ctx: ShoppingServiceContext,
   listId: string,
   input: ReplenishInput,
 ): Promise<ReturnType<typeof toShoppingListDto>> {
-  const recipeId = (input.recipeId ?? '').trim();
-  if (!recipeId) throw new LocalApiError(422, 'SHOPPING_RECIPE_REQUIRED', '菜谱 ID 不能为空');
+  const sourceType = input.sourceType ?? 'RECIPE';
+  if (sourceType !== 'RECIPE' && sourceType !== 'PLAN') {
+    throw itemInvalid('补货来源类型仅支持 RECIPE 或 PLAN');
+  }
+  const sourceId =
+    sourceType === 'RECIPE'
+      ? (input.recipeId ?? input.sourceId ?? '').trim()
+      : (input.sourceId ?? input.planId ?? input.recipeId ?? '').trim();
+  if (!sourceId) {
+    if (sourceType === 'RECIPE') {
+      throw new LocalApiError(422, 'SHOPPING_RECIPE_REQUIRED', '菜谱 ID 不能为空');
+    }
+    throw itemInvalid('待吃餐单 ID 不能为空');
+  }
   if (!Array.isArray(input.items) || input.items.length === 0) {
     throw itemInvalid('补货项目不能为空');
   }
@@ -639,15 +673,18 @@ export async function replenishRecipe(
       byKey.set(keyFor(ingredientId, item.name), { ...item, ingredientId });
     }
     const rows = await tx.query<ShoppingListItemRow>(
-      `SELECT * FROM "ShoppingListItem" WHERE "shoppingListId" = ? AND "sourceType" = 'RECIPE'
+      `SELECT * FROM "ShoppingListItem" WHERE "shoppingListId" = ? AND "sourceType" = ?
        AND "sourceId" = ? AND "completed" = 0 ORDER BY ${ITEM_ORDER}`,
-      [listId, recipeId],
+      [listId, sourceType, sourceId],
     );
+    let mutated = false;
     for (const [key, item] of byKey) {
       const existing = rows.find(
         (row) => keyFor(row.ingredientId, row.ingredientNameSnapshot) === key,
       );
       if (existing) {
+        // 用户已手改过该行：跳过自动覆盖，保护手填的数量/单位/分类/备注。
+        if (existing.userOverride === 1 || existing.userOverride === true) continue;
         await tx.run(
           `UPDATE "ShoppingListItem" SET
              "ingredientId" = ?, "ingredientNameSnapshot" = ?, "quantity" = ?, "unit" = ?,
@@ -665,14 +702,14 @@ export async function replenishRecipe(
             existing.id,
           ],
         );
+        mutated = true;
         continue;
       }
       await tx.run(
         `INSERT INTO "ShoppingListItem"
           ("id", "shoppingListId", "ingredientId", "ingredientNameSnapshot", "quantity", "unit", "amountText",
-           "category", "sourceType", "sourceId", "completed", "sortOrder", "notes", "createdAt", "updatedAt")
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RECIPE', ?, 0, ?, ?, ?, ?)`,
-
+           "category", "sourceType", "sourceId", "completed", "sortOrder", "notes", "createdAt", "updatedAt", "userOverride")
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0)`,
         [
           nextId(),
           listId,
@@ -682,7 +719,8 @@ export async function replenishRecipe(
           item.unit,
           item.amountText,
           item.category,
-          recipeId,
+          sourceType,
+          sourceId,
           sortOrder,
           item.notes,
           timestamp,
@@ -690,7 +728,9 @@ export async function replenishRecipe(
         ],
       );
       sortOrder += 1;
+      mutated = true;
     }
+    if (!mutated) return readListDto(tx, list);
     const next = await bumpListVersion(tx, listId, input.version, timestamp);
     await enqueueListUpsert(tx, next, input.version, baseItems);
     return readListDto(tx, next);

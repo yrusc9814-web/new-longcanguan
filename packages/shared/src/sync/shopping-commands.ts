@@ -54,6 +54,7 @@ export interface ShoppingCheckinItemFactPayload {
   readonly sourceType: ShoppingSourceType;
   readonly sourceId: string | null;
   readonly completed: boolean;
+  readonly userOverride?: boolean;
   readonly sortOrder: number;
   readonly notes: string | null;
   readonly createdAt: string;
@@ -128,6 +129,7 @@ export interface ShoppingListItemFactPayload {
   readonly sourceType: ShoppingSourceType;
   readonly sourceId: string | null;
   readonly completed: boolean;
+  readonly userOverride?: boolean;
   readonly sortOrder: number;
   readonly notes: string | null;
   readonly createdAt: string;

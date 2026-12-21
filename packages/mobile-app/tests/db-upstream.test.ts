@@ -20,6 +20,7 @@ const MOVED_TO_LOCAL: Record<string, string[]> = {
 };
 const EXTRA_COLUMNS: Record<string, string[]> = {
   MealRecord: ['planUncompleteProof'],
+  ShoppingListItem: ['userOverride'],
 };
 
 let db: DatabaseSync;

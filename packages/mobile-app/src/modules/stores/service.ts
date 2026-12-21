@@ -809,15 +809,18 @@ export async function createStore(
   const id = newStoreId();
 
   return database.withWriteTransaction(async (transaction) => {
+    const supportsDineIn = (parsed.values.supportsDineIn as number | undefined) ?? 0;
+    const supportsTakeout = (parsed.values.supportsTakeout as number | undefined) ?? 0;
+    const isPureTakeout = Boolean(supportsTakeout) && !supportsDineIn;
     const values: Record<string, SqlValue> = {
       name: parsed.values.name as string,
       imagePath: parsed.values.imagePath ?? null,
-      address: parsed.values.address ?? null,
+      address: isPureTakeout ? null : (parsed.values.address ?? null),
       storeType: parsed.values.storeType ?? null,
       cuisine: parsed.values.cuisine ?? null,
       averageCost: parsed.values.averageCost ?? null,
-      supportsDineIn: (parsed.values.supportsDineIn as number | undefined) ?? 0,
-      supportsTakeout: (parsed.values.supportsTakeout as number | undefined) ?? 0,
+      supportsDineIn,
+      supportsTakeout,
       contact: parsed.values.contact ?? null,
       businessHours: parsed.values.businessHours ?? null,
       rating: parsed.values.rating ?? null,
@@ -865,6 +868,26 @@ export async function updateStore(
 
   return database.withWriteTransaction(async (transaction) => {
     const values: Record<string, SqlValue | undefined> = { ...parsed.values };
+    const [currentStore] = await transaction.query<{
+      supportsDineIn: number | boolean | null;
+      supportsTakeout: number | boolean | null;
+    }>(
+      `SELECT "supportsDineIn", "supportsTakeout" FROM "Store" WHERE "id" = ? AND "deletedAt" IS NULL`,
+      [id],
+    );
+    if (currentStore) {
+      const finalDineIn =
+        values.supportsDineIn !== undefined
+          ? Boolean(values.supportsDineIn)
+          : sqlBoolean(currentStore.supportsDineIn ?? 0);
+      const finalTakeout =
+        values.supportsTakeout !== undefined
+          ? Boolean(values.supportsTakeout)
+          : sqlBoolean(currentStore.supportsTakeout ?? 0);
+      if (finalTakeout && !finalDineIn) {
+        values.address = null;
+      }
+    }
     try {
       await transaction.updateVersioned({
         table: 'Store',

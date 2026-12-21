@@ -1,3 +1,4 @@
+import { STORE_SELECTION_MAX_LENGTH } from '@dafan/shared/contracts';
 import type { DatabaseClient, WriteTransaction } from '../../db/database.js';
 import { VersionConflictError } from '../../db/errors.js';
 import type { SqlValue } from '../../db/types.js';
@@ -30,7 +31,7 @@ import type { MealRole, MealType } from './types.js';
 const RECORD_TITLE_LIMIT = 200;
 const RECORD_NOTES_LIMIT = 2_000;
 const RECORD_COST_MAX = 9999;
-const PHOTOS_MAX = 3;
+const PHOTOS_MAX = 6;
 const UPLOAD_PATH_PATTERN = /^\/uploads\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
 
 export interface MealRecordItemInput {
@@ -457,16 +458,21 @@ async function assertUploadedPhotos(
 
 function validateItems(items: readonly MealRecordItemInput[]): void {
   for (const item of items) {
-    const links =
-      Number(Boolean(item.recipeId)) +
-      Number(Boolean(item.storeId)) +
-      Number(Boolean(item.customName?.trim()));
+    const hasRecipe = Boolean(item.recipeId);
+    const hasStore = Boolean(item.storeId);
+    const hasCustom = Boolean(item.customName?.trim());
+    if (item.customName && item.customName.length > STORE_SELECTION_MAX_LENGTH) {
+      throw validationError(`customName 不能超过 ${STORE_SELECTION_MAX_LENGTH} 个字符`);
+    }
+    if (item.itemType === 'STORE') {
+      if (!hasStore || hasRecipe) {
+        throw validationError('店铺类型记录项目必须关联店铺且不能同时关联菜谱');
+      }
+      continue;
+    }
+    const links = Number(hasRecipe) + Number(hasStore) + Number(hasCustom);
     if (links !== 1) throw validationError('每个记录项目必须且只能关联菜谱、店铺或自定义名称之一');
-    if (
-      (item.itemType === 'RECIPE') !== Boolean(item.recipeId) ||
-      (item.itemType === 'STORE') !== Boolean(item.storeId) ||
-      (item.itemType === 'CUSTOM') !== Boolean(item.customName?.trim())
-    )
+    if ((item.itemType === 'RECIPE') !== hasRecipe || (item.itemType === 'CUSTOM') !== hasCustom)
       throw validationError('记录项目类型与关联内容不一致');
   }
 }
@@ -592,12 +598,16 @@ export function parseRecordBody(
                   : (() => {
                       throw validationError('sortOrder 必须是整数');
                     })();
+            const customName = text(item.customName, 'customName');
+            if (customName && customName.length > STORE_SELECTION_MAX_LENGTH) {
+              throw validationError(`customName 不能超过 ${STORE_SELECTION_MAX_LENGTH} 个字符`);
+            }
             return {
               itemType: item.itemType,
               mealRole: (item.mealRole as MealRole | null | undefined) ?? null,
               recipeId: text(item.recipeId, 'recipeId'),
               storeId: text(item.storeId, 'storeId'),
-              customName: text(item.customName, 'customName'),
+              customName,
               sortOrder,
             };
           })
