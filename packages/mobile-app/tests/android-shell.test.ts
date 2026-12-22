@@ -149,9 +149,9 @@ describe('splash images', () => {
 });
 
 describe('brand colors and splash theme', () => {
-  it('ic_launcher_background is brand warm white', () => {
+  it('ic_launcher_background is v3 chef-bear deep moss green', () => {
     const xml = readFileSync(join(resDir, 'values', 'ic_launcher_background.xml'), 'utf8');
-    expect(xml).toContain('#FCFAF7');
+    expect(xml).toContain('#24503F');
   });
 
   it('colors.xml defines splash_background and theme colors', () => {

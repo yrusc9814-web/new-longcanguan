@@ -16,11 +16,20 @@ const AUDIO_ASSETS = [
   'assets/audio/wheel_winner.m4a',
 ] as const;
 
+const IMAGE_ASSETS = [
+  'assets/images/app-logo-chef-bear.webp',
+  'assets/images/app-logo-chef-bear.jpg',
+  'assets/images/mascot-sprout-bear.webp',
+  'assets/images/mascot-sprout-bear.jpg',
+  'assets/images/favicon.png',
+] as const;
+
 const copiedAssets = [
   'index.html',
   'public/google2-adapter.js',
   'public/assets/tailwind/tailwindcss-3.4.17.browser.min.js',
   ...AUDIO_ASSETS.map((path) => `public/${path}`),
+  ...IMAGE_ASSETS.map((path) => `public/${path}`),
   'resources/brand-logo.png',
   'resources/home-hero.png',
 ] as const;
@@ -30,7 +39,11 @@ const ICONS_PATH = 'public/assets/icons/dafan-icons.js';
 
 /** WOFF2 头部长度固定 48 字节，后接目录与 Brotli 压缩的字体表数据。 */
 const WOFF2_HEADER_BYTES = 48;
-const WOFF2_MAX_BYTES = 80 * 1024;
+const WOFF2_LATIN_MAX_BYTES = 80 * 1024;
+const WOFF2_CJK_MAX_BYTES = 1600 * 1024;
+const LATIN_SERIF_FONTS = ['eb-garamond-700-italic.woff2', 'eb-garamond-700.woff2'] as const;
+const CJK_ROUNDED_FONTS = ['rhr-sc-500.woff2', 'rhr-sc-700.woff2'] as const;
+const REQUIRED_CJK_CODE_POINTS = [...'搭饭小馆吃点菜厨房备料'].map((ch) => ch.codePointAt(0)!);
 
 /** WOFF2 规范 6.1 节的 known table tags 顺序，用于解析目录项。 */
 const WOFF2_TAGS = [
@@ -344,6 +357,27 @@ const DAFAN_ICON_KEYS = [
   'info',
   'check-circle',
   'sparkles',
+  // v3.0 扩展线性图标
+  'wheel-dial',
+  'eye',
+  'eye-off',
+  'menu-drawer',
+  'bar-chart',
+  'user-ban',
+  'sun-moon',
+  'lock-open',
+  'fork-spoon',
+  'menu-book',
+  'fridge-pot',
+  'basket-check',
+  'pot-pan',
+  'air-fryer',
+  'oven',
+  'rice-cooker',
+  'steamer',
+  'cast-iron',
+  'wifi-sync',
+  'navigation',
 ] as const;
 
 const DAFAN_ILLUSTRATION_KEYS = [
@@ -444,15 +478,21 @@ describe('离线资产迁移完整性', () => {
 });
 
 describe('Vite 构建产物', () => {
-  it('dist 内保留 index.html、适配器、Tailwind 与三份音频', () => {
+  it('dist 内保留 index.html、适配器、Tailwind、三份音频与双小熊图', () => {
     const expected = [
       'index.html',
       'google2-adapter.js',
       'assets/tailwind/tailwindcss-3.4.17.browser.min.js',
       ...AUDIO_ASSETS,
+      ...IMAGE_ASSETS,
     ];
     for (const asset of expected) {
       expect(existsSync(resolve(dist, asset)), asset).toBe(true);
+    }
+    for (const image of IMAGE_ASSETS) {
+      const source = readFileSync(resolve(root, 'public', image));
+      const built = readFileSync(resolve(dist, image));
+      expect(built.equals(source), image).toBe(true);
     }
   });
 
@@ -499,24 +539,31 @@ describe('离线字体与图标引擎（M0 底座）', () => {
     }
   });
 
-  it('字体目录只放 WOFF2 子集，总体积不超过 80KB 且每个文件非空', () => {
+  it('字体目录只放真 WOFF2 子集，拉丁衬线 ≤80KB 且双字重圆体在 CJK 离线预算内', () => {
     const files = listFiles(resolve(root, FONT_DIR), '.woff2');
-    expect(files.length, '至少需要一份离线衬线子集').toBeGreaterThan(0);
-    let total = 0;
-    for (const name of files) {
+    expect(files).toEqual([...LATIN_SERIF_FONTS, ...CJK_ROUNDED_FONTS].sort());
+    let latinTotal = 0;
+    for (const name of LATIN_SERIF_FONTS) {
       const bytes = statSync(resolve(root, FONT_DIR, name)).size;
       expect(bytes, name).toBeGreaterThan(0);
-      total += bytes;
+      latinTotal += bytes;
     }
-    expect(total, `字体总体积 ${total}`).toBeLessThanOrEqual(WOFF2_MAX_BYTES);
+    expect(latinTotal, `拉丁衬线总体积 ${latinTotal}`).toBeLessThanOrEqual(WOFF2_LATIN_MAX_BYTES);
+
+    let cjkTotal = 0;
+    for (const name of CJK_ROUNDED_FONTS) {
+      const bytes = statSync(resolve(root, FONT_DIR, name)).size;
+      expect(bytes, name).toBeGreaterThan(0);
+      cjkTotal += bytes;
+    }
+    expect(cjkTotal, `源泉圆体双字重总体积 ${cjkTotal}`).toBeLessThanOrEqual(WOFF2_CJK_MAX_BYTES);
     // 目录内不得夹带原始 TTF/OTF 源文件。
     expect(listFiles(resolve(root, FONT_DIR), '.ttf')).toEqual([]);
     expect(listFiles(resolve(root, FONT_DIR), '.otf')).toEqual([]);
   });
 
-  it('WOFF2 子集保留 tnum 等宽数字与餐饮度量符号', () => {
-    const files = listFiles(resolve(root, FONT_DIR), '.woff2');
-    for (const name of files) {
+  it('拉丁衬线保留 tnum 等宽数字与度量符号，源泉圆体双字重为真 WOFF2 并覆盖中文 UI 字符', () => {
+    for (const name of LATIN_SERIF_FONTS) {
       const font = parseWoff2(resolve(root, FONT_DIR, name));
       expect(font.tags, `${name} GSUB 特性`).toContain('tnum');
       expect(font.hasGlyf, `${name} 缺少 glyf`).toBe(true);
@@ -530,21 +577,37 @@ describe('离线字体与图标引擎（M0 底座）', () => {
         ).toBe(true);
       }
     }
+    for (const name of CJK_ROUNDED_FONTS) {
+      const font = parseWoff2(resolve(root, FONT_DIR, name));
+      expect(font.hasGlyf, `${name} 缺少 glyf`).toBe(true);
+      expect(font.numGlyphs, `${name} 字形数`).toBeGreaterThan(4000);
+      expect(font.unitsPerEm, `${name} upem`).toBeGreaterThanOrEqual(1000);
+      for (const codePoint of REQUIRED_CJK_CODE_POINTS) {
+        expect(
+          cmapHasCodePoint(font.tables.cmap, codePoint),
+          `${name} 缺少 U+${codePoint.toString(16).toUpperCase()}`,
+        ).toBe(true);
+      }
+    }
   });
 
   it('字体同时进入 dist 且与 public 字节一致，@font-face 引用可解析', () => {
     const html = read('index.html');
     const faces = [...html.matchAll(/@font-face\s*\{[^}]*\}/g)].map((match) => match[0]);
-    expect(faces.length, '@font-face 数量').toBeGreaterThan(0);
-    const referenced: string[] = [];
+    expect(faces.length, '@font-face 数量').toBe(5);
+    const referenced = new Set<string>();
     for (const face of faces) {
       expect(face).toContain('font-display: swap');
-      expect(face).toMatch(/font-family:\s*"Dafan Serif Display"/);
+      expect(face).toMatch(
+        /font-family:\s*"(?:Dafan Serif Display|Dafan Serif Num|ResourceHanRoundedSC)"/,
+      );
       const url = face.match(/src:\s*url\('(\/assets\/fonts\/[^']+\.woff2)'\)\s*format\('woff2'\)/);
       expect(url, `@font-face 缺少 WOFF2 地址：${face.slice(0, 80)}`).toBeTruthy();
-      referenced.push((url as RegExpMatchArray)[1]);
+      referenced.add((url as RegExpMatchArray)[1]);
     }
-    expect(referenced.length).toBe(listFiles(resolve(root, FONT_DIR), '.woff2').length);
+    expect([...referenced].sort()).toEqual(
+      listFiles(resolve(root, FONT_DIR), '.woff2').map((name) => `/assets/fonts/${name}`),
+    );
     for (const reference of referenced) {
       const relative = reference.replace(/^\//, '');
       expect(existsSync(resolve(root, 'public', relative)), relative).toBe(true);
@@ -559,7 +622,8 @@ describe('离线字体与图标引擎（M0 底座）', () => {
     const html = read('index.html');
     const style = html.slice(html.indexOf('<style>'), html.indexOf('</style>'));
     expect(style).toContain('--font-serif-display');
-    expect(style).toContain('--font-sans-ui: "PingFang SC"');
+    expect(style).toContain('--font-sans-ui: "Dafan Serif Num", "ResourceHanRoundedSC"');
+    expect(style).toContain('"PingFang SC"');
     expect(style).toContain('"HarmonyOS Sans SC"');
     expect(style).toContain('"MiSans"');
     expect(style).toContain('"Noto Sans CJK SC"');

@@ -218,6 +218,69 @@
       '<path d="M12 3.2l1.9 5 5 1.9-5 1.9-1.9 5-1.9-5-5-1.9 5-1.9z"/>' +
       '<path d="M18.8 15.2l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>' +
       '<path d="M5.4 15.6l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6z"/>',
+
+    // v3.0 新增图标（6 瓣指针转盘、密钥显隐、4-Tab / 6 项画廊抽屉与厨具线稿）
+    'wheel-dial':
+      '<circle cx="12" cy="13" r="8"/>' +
+      '<circle cx="12" cy="13" r="2"/>' +
+      '<path d="M12 5v6M12 15v6M5.1 9l5.2 3M13.7 14l5.2 3M18.9 9l-5.2 3M10.3 14l-5.2 3"/>' +
+      '<path d="M9.8 2.2h4.4L12 5.4z" fill="currentColor" stroke="none"/>',
+    eye:
+      '<path d="M3.5 12C5.8 8.6 8.6 6.5 12 6.5s6.2 2.1 8.5 5.5c-2.3 3.4-5.1 5.5-8.5 5.5S5.8 15.4 3.5 12z"/>' +
+      '<circle cx="12" cy="12" r="2.6"/>',
+    'eye-off':
+      '<path d="M3.5 12C5.8 8.6 8.6 6.5 12 6.5s6.2 2.1 8.5 5.5c-2.3 3.4-5.1 5.5-8.5 5.5S5.8 15.4 3.5 12z"/>' +
+      '<circle cx="12" cy="12" r="2.6"/>' +
+      '<path d="M4.5 4.5l15 15"/>',
+    'menu-drawer': '<path d="M4 7h16"/><path d="M4 12h11"/><path d="M4 17h16"/>',
+    'bar-chart': '<path d="M5 19V11"/><path d="M12 19V5"/><path d="M19 19v-8"/>',
+    'user-ban':
+      '<circle cx="10" cy="8" r="3.5"/>' +
+      '<path d="M4 19c0-3.2 2.7-5.5 6-5.5"/>' +
+      '<circle cx="17.5" cy="16.5" r="3.5"/>' +
+      '<path d="M15.1 14.1l4.8 4.8"/>',
+    'sun-moon': '<path d="M12 4a8 8 0 1 0 8 8 6 6 0 0 1-8-8z"/>',
+    'lock-open':
+      '<rect x="5" y="11" width="14" height="9" rx="2.5"/>' +
+      '<path d="M8 11V7.5a4 4 0 0 1 7.5-1.8"/>',
+    'fork-spoon':
+      '<path d="M7 4v6a2.5 2.5 0 0 0 5 0V4"/>' +
+      '<path d="M9.5 4v16"/>' +
+      '<path d="M16.5 4c1.7 0 3 1.6 3 3.8 0 1.9-1.1 3.4-2.5 3.7V20"/>',
+    'menu-book':
+      '<path d="M5 4.5h11a3 3 0 0 1 3 3v12H8a3 3 0 0 1-3-3v-12z"/>' +
+      '<path d="M9 9h6"/><path d="M9 13h4"/>',
+    'fridge-pot':
+      '<rect x="5" y="3.5" width="14" height="17" rx="2.5"/>' +
+      '<path d="M5 10.5h14"/><path d="M8.5 6.8v1.6"/><path d="M8.5 13.5v3"/>',
+    'basket-check':
+      '<path d="M4 10h16l-1.6 8.5a2 2 0 0 1-2 1.5H7.6a2 2 0 0 1-2-1.5L4 10z"/>' +
+      '<path d="M8.5 10L11 4.5"/><path d="M15.5 10L13 4.5"/>' +
+      '<path d="M9.5 14.5l2 2 3.5-3.5"/>',
+    'pot-pan':
+      '<path d="M4 10h13v5.5a3.5 3.5 0 0 1-3.5 3.5h-6A3.5 3.5 0 0 1 4 15.5V10z"/>' +
+      '<path d="M17 11.5h3.5"/><path d="M7 7h7"/>',
+    'air-fryer':
+      '<rect x="6" y="3.5" width="12" height="17" rx="3.5"/>' +
+      '<path d="M6 11h12"/><circle cx="12" cy="15" r="1.8"/>',
+    oven:
+      '<rect x="4" y="5" width="16" height="14" rx="2.5"/>' +
+      '<path d="M4 9h16"/><circle cx="8" cy="7" r="0.6" fill="currentColor" stroke="none"/>' +
+      '<circle cx="12" cy="7" r="0.6" fill="currentColor" stroke="none"/>' +
+      '<rect x="7.5" y="11.5" width="9" height="4.8" rx="1"/>',
+    'rice-cooker':
+      '<path d="M5 11h14v5a3.5 3.5 0 0 1-3.5 3.5h-7A3.5 3.5 0 0 1 5 16v-5z"/>' +
+      '<path d="M6.5 11a5.5 5.5 0 0 1 11 0"/><path d="M10 6h4"/>',
+    steamer:
+      '<ellipse cx="12" cy="8.5" rx="7" ry="2.5"/>' +
+      '<path d="M5 8.5v4c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-4"/>' +
+      '<path d="M5 12.5v4c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-4"/>',
+    'cast-iron':
+      '<circle cx="11" cy="12" r="6.5"/><path d="M17.5 12h4"/><path d="M4.5 12h-2"/>',
+    'wifi-sync':
+      '<path d="M5 10a10 10 0 0 1 14 0"/><path d="M8 13.2a6 6 0 0 1 8 0"/>' +
+      '<circle cx="12" cy="16.8" r="1.3" fill="currentColor" stroke="none"/>',
+    navigation: '<polygon points="3 11 21 3 13 21 11 13 3 11"/>',
   };
 
   var ILLUSTRATIONS = {

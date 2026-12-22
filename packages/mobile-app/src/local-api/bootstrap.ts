@@ -12,7 +12,9 @@ import type {
 import { openCapacitorDatabase } from '../db/index.js';
 import { recoverBackupFiles } from '../modules/backup/service.js';
 import { createSettingsService } from '../modules/settings/service.js';
+import { aiStream, type AiStreamClientBridge } from '../native/ai-stream.js';
 import { appSecurity, type NativeMemberRemovedNotice } from '../native/app-security.js';
+import { mapNavigation, type MapNavigationController } from '../native/map-navigation.js';
 import {
   decideBackAction,
   installAndroidBackButton,
@@ -71,6 +73,40 @@ interface DafanNativeWindow {
     cancelPlanReminder(planId: string): Promise<void>;
   };
   DafanBackupShare?: { exportBlob(blob: Blob): Promise<'shared' | 'downloaded'> };
+  DafanMapNavigation?: MapNavigationController;
+  DafanAiStream?: AiStreamClientBridge;
+}
+
+export const AI_CHAT_DB_NAME = 'dafan_v3_ai_chat_db';
+export const BEFORE_WIPE_EVENT = 'dafan:before-wipe';
+
+/**
+ * 显式删除厨房小搭 IndexedDB 对话库，避免运行中 WebView 仅靠异步 WebStorage 清理遗留历史记录。
+ * 宿主无 IndexedDB（如 Node 单测）时直接视作已完成；若被活跃连接阻塞则按超时兜底不永久挂起。
+ */
+export async function deleteIndexedDbDatabase(name: string, timeoutMs = 1500): Promise<boolean> {
+  const factory = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
+  if (!factory || typeof factory.deleteDatabase !== 'function') return true;
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      globalThis.clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = globalThis.setTimeout(() => finish(false), timeoutMs);
+    try {
+      const request = factory.deleteDatabase(name);
+      request.onsuccess = () => finish(true);
+      request.onerror = () => finish(false);
+      request.onblocked = () => {
+        // 等待已收到 BEFORE_WIPE_EVENT 的连接释放；超期则由 timer 兜底返回。
+      };
+    } catch {
+      finish(false);
+    }
+  });
 }
 
 function nativeWindow(): DafanNativeWindow | undefined {
@@ -134,13 +170,19 @@ export async function consumeMemberRemovedNotice(): Promise<MemberRemovedNotice 
   return memberRemovedNoticeFromNative(notice);
 }
 
-/** 主线程清理在跑 WebView 的 localStorage/cookie/缓存；失败即保持清退锁定。 */
+/** 主线程清理在跑 WebView 的 localStorage/cookie/缓存与 AI 对话 IndexedDB；失败即保持清退锁定。 */
 async function clearWebViewData(): Promise<boolean> {
+  await aiStream.abortAll().catch(() => 0);
   const { cleared } = await appSecurity.clearWebViewData();
   if (!cleared) return false;
-  globalThis.localStorage?.clear();
-  globalThis.sessionStorage?.clear();
-  return true;
+  try {
+    globalThis.localStorage?.clear();
+    globalThis.sessionStorage?.clear();
+  } catch {
+    return false;
+  }
+  const aiDbDeleted = await deleteIndexedDbDatabase(AI_CHAT_DB_NAME);
+  return aiDbDeleted;
 }
 
 async function closeDatabase(): Promise<void> {
@@ -155,10 +197,18 @@ export const memberRevocationWipe: MemberRevocationWipe = createMemberRevocation
   readGateState: () => appSecurity.getGateState(),
   applyGateState: (update) => appSecurity.setGateState(update),
   clearMemberToken: () => appSecurity.clearMemberToken(),
-  stopBackground: () => {
+  stopBackground: async () => {
     const stop = stopSyncRuntime;
     stopSyncRuntime = undefined;
     stop?.();
+    try {
+      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(new CustomEvent(BEFORE_WIPE_EVENT));
+      }
+    } catch {
+      // 受限宿主忽略事件派发异常。
+    }
+    await aiStream.abortAll().catch(() => 0);
   },
   closeDatabase,
   purgeLocalData: () => appSecurity.purgeLocalData(),
@@ -470,6 +520,11 @@ if (householdSyncHost && typeof window !== 'undefined') {
 }
 
 registerDomainRoutes(localApi, getDatabase, settings, householdSync);
+const hostWindow = nativeWindow();
+if (hostWindow) {
+  hostWindow.DafanMapNavigation = mapNavigation;
+  hostWindow.DafanAiStream = aiStream;
+}
 if (isAndroid && typeof window !== 'undefined') {
   installSyncCacheRefresh(window);
   installNativeRuntime();
@@ -486,4 +541,5 @@ void initializeGate()
   })
   .catch(() => undefined);
 globalThis.fetch = createLocalApiFetch({ router: localApi, nativeFetch });
+export { aiStream, mapNavigation };
 export type { NativeMemberRemovedNotice };

@@ -28,12 +28,35 @@
       unicode-range: U+0020-007E, U+00A5, U+00B0, U+00B7, U+00D7, U+00F7, U+2013-2014,
         U+2018-201D, U+2022, U+2026, U+2030, U+20AC, U+2103;
     }
+    @font-face {
+      font-family: "Dafan Serif Num";
+      src: url('/assets/fonts/eb-garamond-700.woff2') format('woff2');
+      font-weight: 400 700;
+      font-style: normal;
+      font-display: swap;
+      unicode-range: U+0030-0039, U+00A5, U+FFE5;
+    }
+    @font-face {
+      font-family: "ResourceHanRoundedSC";
+      src: url('/assets/fonts/rhr-sc-500.woff2') format('woff2');
+      font-weight: 400 500;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "ResourceHanRoundedSC";
+      src: url('/assets/fonts/rhr-sc-700.woff2') format('woff2');
+      font-weight: 600 700;
+      font-style: normal;
+      font-display: swap;
+    }
 
     :root {
       --font-serif-display: "Dafan Serif Display", "EB Garamond", Georgia, "Times New Roman",
         var(--font-sans-ui);
-      --font-sans-ui: "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Noto Sans CJK SC",
-        "Source Han Sans SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-sans-ui: "Dafan Serif Num", "ResourceHanRoundedSC", "SF Pro Rounded", "PingFang SC",
+        "HarmonyOS Sans SC", "MiSans", "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei",
+        system-ui, -apple-system, sans-serif;
       --font-weight-title: 700;
       --font-weight-action: 600;
       --font-weight-body: 500;

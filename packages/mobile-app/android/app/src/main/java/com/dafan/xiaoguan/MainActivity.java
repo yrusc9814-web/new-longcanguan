@@ -11,6 +11,8 @@ import android.webkit.WebResourceResponse;
 
 import androidx.annotation.Nullable;
 
+import com.dafan.xiaoguan.ai.AiStreamPlugin;
+import com.dafan.xiaoguan.navigation.MapNavigationPlugin;
 import com.dafan.xiaoguan.security.AppSecurityPlugin;
 import com.dafan.xiaoguan.security.SecurityRuntime;
 import com.dafan.xiaoguan.uploads.AppOrigin;
@@ -45,6 +47,8 @@ public class MainActivity extends BridgeActivity {
         // would see an "AppSecurity not implemented" plugin.
         registerPlugin(AppSecurityPlugin.class);
         registerPlugin(UploadsFilesPlugin.class);
+        registerPlugin(MapNavigationPlugin.class);
+        registerPlugin(AiStreamPlugin.class);
         super.onCreate(savedInstanceState);
     }
 
