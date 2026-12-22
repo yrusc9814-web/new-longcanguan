@@ -262,6 +262,7 @@ export function createAiChatStorage() {
       };
       req.onsuccess = () => {
         openDb = req.result;
+        openDb.onversionchange = () => closeOpenDb();
         resolve(req.result);
       };
       req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
