@@ -1,10 +1,6 @@
 import { makeAiId } from './ai-cards.js';
 import type { KitchenAiClient } from './ai-client.js';
-import {
-  AI_CHAT_DB_NAME,
-  createAiChatStorage,
-  sanitizeChatThumb,
-} from './ai-chat-storage.js';
+import { AI_CHAT_DB_NAME, createAiChatStorage, sanitizeChatThumb } from './ai-chat-storage.js';
 import { createAiConfigModalController } from './ai-config-modal.js';
 import {
   commitActionCardToLocalApi,
@@ -59,7 +55,11 @@ function mergePartialText(existing: string, incoming: string): string {
   return a + b;
 }
 
-function formatAmount(item: { qty: number | null; unit: string | null; amountText: string | null }): string {
+function formatAmount(item: {
+  qty: number | null;
+  unit: string | null;
+  amountText: string | null;
+}): string {
   if (item.qty !== null && item.unit) return `${item.qty}${item.unit}`;
   return item.amountText || item.unit || '适量';
 }
@@ -388,18 +388,26 @@ export function createAiChatViewController(client: KitchenAiClient) {
       );
       addLine(
         `步骤：${card.steps
-          .map((s, idx) => `${idx + 1}. ${s.text}${s.timerMinutes !== null ? `（${s.timerMinutes}分钟）` : ''}`)
+          .map(
+            (s, idx) =>
+              `${idx + 1}. ${s.text}${s.timerMinutes !== null ? `（${s.timerMinutes}分钟）` : ''}`,
+          )
           .join(' ')}`,
       );
       if (card.toolIds.length) addLine(`厨具：${toolNamesText(card.toolIds)}`);
     } else if (card.kind === 'STORE') {
       const isTakeout = card.storeType === 'TAKEOUT';
-      addLine(`人均 ¥${card.avgPrice}${isTakeout && card.meta ? ` · ${card.meta}` : ''}`, 'ai-card-meta');
+      addLine(
+        `人均 ¥${card.avgPrice}${isTakeout && card.meta ? ` · ${card.meta}` : ''}`,
+        'ai-card-meta',
+      );
       if (!isTakeout && card.address) addLine(`地址：${card.address}`);
       addLine(
         `招牌菜：${
           card.dishes.length
-            ? card.dishes.map((d) => `${d.name}${d.price !== null ? ` ¥${d.price}` : ''}`).join(' / ')
+            ? card.dishes
+                .map((d) => `${d.name}${d.price !== null ? ` ¥${d.price}` : ''}`)
+                .join(' / ')
             : '待补充'
         }`,
       );
@@ -459,9 +467,9 @@ export function createAiChatViewController(client: KitchenAiClient) {
         btn.type = 'button';
         btn.className = 'lip-btn-primary ai-card-btn';
         commitBtnRef = btn;
-        const selectedCount = (committed ? card.committedSelection ?? selection : selection).filter(
-          Boolean,
-        ).length;
+        const selectedCount = (
+          committed ? (card.committedSelection ?? selection) : selection
+        ).filter(Boolean).length;
         if (committed) {
           btn.disabled = true;
           btn.textContent = `✓ 已存入 (${selectedCount})`;
@@ -592,7 +600,11 @@ export function createAiChatViewController(client: KitchenAiClient) {
     const dots = document.createElement('div');
     dots.className = 'ai-typing-dots';
     dots.setAttribute('aria-hidden', 'true');
-    dots.append(document.createElement('span'), document.createElement('span'), document.createElement('span'));
+    dots.append(
+      document.createElement('span'),
+      document.createElement('span'),
+      document.createElement('span'),
+    );
     bubble.append(dots);
     row.append(avatar, bubble);
     return row;
@@ -880,7 +892,11 @@ export function createAiChatViewController(client: KitchenAiClient) {
       void compressChatImageFile(file)
         .then((res) => {
           if (seq !== imageSeq) return;
-          pendingImage = { dataUrl: res.dataUrl, thumbDataUrl: res.thumbDataUrl, name: file.name || 'image' };
+          pendingImage = {
+            dataUrl: res.dataUrl,
+            thumbDataUrl: res.thumbDataUrl,
+            name: file.name || 'image',
+          };
           renderPendingRow();
           updateSendButton();
         })
@@ -914,9 +930,9 @@ export function createAiChatViewController(client: KitchenAiClient) {
     wire();
     const page = el('page-ai');
     if (page) {
-      (window as unknown as { DafanIcons?: { mount?: (root?: Element) => void } }).DafanIcons?.mount?.(
-        page,
-      );
+      (
+        window as unknown as { DafanIcons?: { mount?: (root?: Element) => void } }
+      ).DafanIcons?.mount?.(page);
     }
     refreshKeyIndicators();
     restoreInputState();

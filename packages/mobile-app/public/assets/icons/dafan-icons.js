@@ -275,8 +275,7 @@
       '<ellipse cx="12" cy="8.5" rx="7" ry="2.5"/>' +
       '<path d="M5 8.5v4c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-4"/>' +
       '<path d="M5 12.5v4c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-4"/>',
-    'cast-iron':
-      '<circle cx="11" cy="12" r="6.5"/><path d="M17.5 12h4"/><path d="M4.5 12h-2"/>',
+    'cast-iron': '<circle cx="11" cy="12" r="6.5"/><path d="M17.5 12h4"/><path d="M4.5 12h-2"/>',
     'wifi-sync':
       '<path d="M5 10a10 10 0 0 1 14 0"/><path d="M8 13.2a6 6 0 0 1 8 0"/>' +
       '<circle cx="12" cy="16.8" r="1.3" fill="currentColor" stroke="none"/>',

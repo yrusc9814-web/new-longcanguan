@@ -67,9 +67,13 @@ function localDateOffset(days: number): string {
 
 export function readLiveKitchenContext(): KitchenContext {
   const w = runtimeWin();
-  const pantryRaw = Array.isArray(w.BentoService?.pantry?.data) ? w.BentoService!.pantry!.data! : [];
+  const pantryRaw = Array.isArray(w.BentoService?.pantry?.data)
+    ? w.BentoService!.pantry!.data!
+    : [];
   const toolsRaw = Array.isArray(w.BentoService?.tools?.data) ? w.BentoService!.tools!.data! : [];
-  const storesRaw = Array.isArray(w.BentoService?.stores?.data) ? w.BentoService!.stores!.data! : [];
+  const storesRaw = Array.isArray(w.BentoService?.stores?.data)
+    ? w.BentoService!.stores!.data!
+    : [];
   const dinersRaw =
     w.DafanDinerAdapter?.activeDiners?.() ??
     w.DafanDinerAdapter?.listAllDiners?.()?.filter((d) => d.active !== false) ??
@@ -93,7 +97,9 @@ export function readLiveKitchenContext(): KitchenContext {
   });
 
   const inStock = ingredients.filter((x) => x.qty > 0);
-  const expiring = inStock.filter((x) => x.daysLeft !== null && x.daysLeft !== undefined && x.daysLeft <= 3);
+  const expiring = inStock.filter(
+    (x) => x.daysLeft !== null && x.daysLeft !== undefined && x.daysLeft <= 3,
+  );
 
   const tools: KitchenToolContext[] = toolsRaw.map((t) => ({
     id: String(t.id || ''),
@@ -134,7 +140,12 @@ export function readLiveKitchenContext(): KitchenContext {
       name: String(s.name || ''),
       type: isTakeout ? 'TAKEOUT' : 'DINE_IN',
       fav: Boolean(s.favorite),
-      avgPrice: typeof s.price === 'number' ? s.price : typeof s.averageCost === 'number' ? s.averageCost : null,
+      avgPrice:
+        typeof s.price === 'number'
+          ? s.price
+          : typeof s.averageCost === 'number'
+            ? s.averageCost
+            : null,
       notes: typeof s.notes === 'string' ? s.notes : null,
       allergens: splitTokens(s.tagsText),
       dishes: menuItems,
@@ -179,7 +190,9 @@ async function apiJson<T>(
     message?: string;
   } | null;
   if (!res.ok) {
-    throw new Error(payload?.error?.message || payload?.message || `保存失败（HTTP ${res.status}）`);
+    throw new Error(
+      payload?.error?.message || payload?.message || `保存失败（HTTP ${res.status}）`,
+    );
   }
   return (payload && 'data' in payload ? payload.data : payload) as T;
 }
@@ -200,7 +213,7 @@ export async function commitActionCardToLocalApi(
   if (card.kind === 'RECIPE') {
     const ingredients = card.ingredients.map((i) => {
       const free = isFreeUnit(i.unit) || isFreeUnit(i.amountText) || i.qty === null || !i.unit;
-      const backendUnit = free ? null : toBackendUnitEnum(i.unit) ?? 'PORTION';
+      const backendUnit = free ? null : (toBackendUnitEnum(i.unit) ?? 'PORTION');
       return {
         ingredientId: i.ingredientId || null,
         name: i.name,
@@ -209,14 +222,14 @@ export async function commitActionCardToLocalApi(
         amountText: free ? (i.amountText === '少许' ? '少许' : '适量') : null,
       };
     });
-    const steps = (card.steps.length ? card.steps : [{ text: '按步骤烹调出锅。', timerMinutes: null }]).map(
-      (s) => ({
-        content: s.text,
-        title: null,
-        timerMinutes: s.timerMinutes ?? null,
-        imagePath: null,
-      }),
-    );
+    const steps = (
+      card.steps.length ? card.steps : [{ text: '按步骤烹调出锅。', timerMinutes: null }]
+    ).map((s) => ({
+      content: s.text,
+      title: null,
+      timerMinutes: s.timerMinutes ?? null,
+      imagePath: null,
+    }));
     await apiJson(fetchImpl, '/recipes', 'POST', {
       name: card.name,
       category: '快手家常',
@@ -371,7 +384,11 @@ export function openActionCardInForm(card: AiActionCard): void {
         return {
           name: i.name,
           qty: free ? '' : String(i.qty),
-          unit: free ? (i.amountText === '少许' ? '少许' : '适量') : toBackendUnitEnum(i.unit) ?? 'GRAM',
+          unit: free
+            ? i.amountText === '少许'
+              ? '少许'
+              : '适量'
+            : (toBackendUnitEnum(i.unit) ?? 'GRAM'),
           ingredientId: i.ingredientId || '',
         };
       }),

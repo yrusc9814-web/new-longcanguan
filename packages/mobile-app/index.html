@@ -12188,9 +12188,9 @@
 
         if (formName === 'recordForm') {
           // 照片由 adapter 接管（recordPhotoSlots 不再回写 currentRecordPhotos）：
-          // 以三槽 DOM 中的真实 img[src] 为准，兼容仅传图/删图的操作同样受脏检查保护。
+          // 以 6 槽 DOM 中的真实 img[src] 为准，兼容仅传图/删图的操作同样受脏检查保护。
           state['__photos'] = JSON.stringify(
-            [0, 1, 2].map(
+            [0, 1, 2, 3, 4, 5].map(
               (i) =>
                 document.getElementById('photoSlotView-' + i)?.querySelector('img')?.getAttribute('src') ||
                 (typeof currentRecordPhotos !== 'undefined' ? currentRecordPhotos[i] : null) ||
@@ -17841,8 +17841,8 @@
         try {
           const prepared = window.DafanImagePrep?.prepareImageForUpload
             ? await window.DafanImagePrep.prepareImageForUpload(rawFile)
-            : { file: rawFile };
-          const uploadFile = prepared?.file || rawFile;
+            : rawFile;
+          const uploadFile = prepared instanceof Blob ? prepared : (prepared?.file || rawFile);
           const previewUrl = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
             ? URL.createObjectURL(uploadFile)
             : await compressImage(uploadFile, 1280, 0.85);
@@ -22194,12 +22194,20 @@
     let currentUploadSlot = 0;
 
     function syncRecordPhotoMeta() {
-      const filled = currentRecordPhotos.filter(Boolean).length;
+      let filled = 0;
+      for (let i = 0; i < MAX_RECORD_PHOTO_SLOTS; i += 1) {
+        const hasImg = Boolean(
+          document.getElementById(`photoSlotView-${i}`)?.querySelector('img')?.getAttribute('src') ||
+            currentRecordPhotos[i]
+        );
+        if (hasImg) filled += 1;
+      }
       const hint = document.getElementById('recordPhotoCountHint');
       if (hint) hint.textContent = `${filled} / ${MAX_RECORD_PHOTO_SLOTS}`;
       const clearBtn = document.getElementById('btnClearRecordPhotos');
       if (clearBtn) clearBtn.classList.toggle('hidden', filled === 0);
     }
+    window.syncRecordPhotoMeta = syncRecordPhotoMeta;
 
     function getRecordGalleryPhotos() {
       const out = [];
@@ -22236,8 +22244,8 @@
           const rawFile = files[idx];
           const prepared = window.DafanImagePrep?.prepareImageForUpload
             ? await window.DafanImagePrep.prepareImageForUpload(rawFile)
-            : { file: rawFile };
-          const uploadFile = prepared?.file || rawFile;
+            : rawFile;
+          const uploadFile = prepared instanceof Blob ? prepared : (prepared?.file || rawFile);
           if (window.DafanUploadAdapter?.uploadStandaloneImageFile) {
             const uploadedPath = await window.DafanUploadAdapter.uploadStandaloneImageFile(uploadFile);
             currentRecordPhotos[slot] = uploadedPath;
@@ -22283,7 +22291,12 @@
     }
 
     function promoteRecordPhotoCover(slot) {
-      if (slot <= 0 || slot >= MAX_RECORD_PHOTO_SLOTS || !currentRecordPhotos[slot]) return;
+      if (slot <= 0 || slot >= MAX_RECORD_PHOTO_SLOTS) return;
+      for (let i = 0; i < MAX_RECORD_PHOTO_SLOTS; i += 1) {
+        const domSrc = document.getElementById(`photoSlotView-${i}`)?.querySelector('img')?.getAttribute('src') || '';
+        if (domSrc && !currentRecordPhotos[i]) currentRecordPhotos[i] = domSrc;
+      }
+      if (!currentRecordPhotos[slot]) return;
       const tmp = currentRecordPhotos[0];
       currentRecordPhotos[0] = currentRecordPhotos[slot];
       currentRecordPhotos[slot] = tmp;

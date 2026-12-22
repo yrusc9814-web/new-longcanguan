@@ -53,7 +53,14 @@ const SAMPLE_CONTEXT: KitchenContext = {
   tools: [{ id: 'tool-1', name: '雪平锅', owned: true }],
   diners: [{ id: 'd-1', name: '阿泽', active: true, avoid: ['香菜', '花生'] }],
   stores: [
-    { id: 'st-1', name: '深井烧鹅档', type: 'TAKEOUT', fav: true, avgPrice: 48, dishes: [{ name: '烧鹅饭', price: 38 }] },
+    {
+      id: 'st-1',
+      name: '深井烧鹅档',
+      type: 'TAKEOUT',
+      fav: true,
+      avgPrice: 48,
+      dishes: [{ name: '烧鹅饭', price: 38 }],
+    },
   ],
 };
 
@@ -374,11 +381,17 @@ describe('M5 全链路真实 SQLite 集成：四类动作卡入库、美味统�
     expect(fRes.selectedNames).toEqual(['西兰花']);
     expect(shRes.selectedNames).toEqual(['土豆', '小葱']);
 
-    const recipes = await db.query<{ name: string }>('SELECT "name" FROM "Recipe" WHERE "deletedAt" IS NULL');
-    const stores = await db.query<{ name: string; address: string | null; supportsTakeout: number }>(
-      'SELECT "name", "address", "supportsTakeout" FROM "Store" WHERE "deletedAt" IS NULL',
+    const recipes = await db.query<{ name: string }>(
+      'SELECT "name" FROM "Recipe" WHERE "deletedAt" IS NULL',
     );
-    const ings = await db.query<{ name: string }>('SELECT "name" FROM "Ingredient" WHERE "deletedAt" IS NULL');
+    const stores = await db.query<{
+      name: string;
+      address: string | null;
+      supportsTakeout: number;
+    }>('SELECT "name", "address", "supportsTakeout" FROM "Store" WHERE "deletedAt" IS NULL');
+    const ings = await db.query<{ name: string }>(
+      'SELECT "name" FROM "Ingredient" WHERE "deletedAt" IS NULL',
+    );
     const shopItems = await db.query<{ ingredientNameSnapshot: string; amountText: string | null }>(
       'SELECT "ingredientNameSnapshot", "amountText" FROM "ShoppingListItem"',
     );
@@ -410,7 +423,9 @@ describe('M5 全链路真实 SQLite 集成：四类动作卡入库、美味统�
         title: 't',
         createdAt: 1,
         updatedAt: 2,
-        messages: [{ id: 'm1', role: 'assistant' as const, text: '', ts: 2, cards: [reloadedCard] }],
+        messages: [
+          { id: 'm1', role: 'assistant' as const, text: '', ts: 2, cards: [reloadedCard] },
+        ],
       },
     ];
     applyCommittedTombstones(reloadedConvs);
@@ -439,7 +454,12 @@ describe('M5 全链路真实 SQLite 集成：四类动作卡入库、美味统�
         await apiFetch('/api/v1/stores', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ name: '广式烧腊铺', supportsTakeout: true, supportsDineIn: false, favorite: true }),
+          body: JSON.stringify({
+            name: '广式烧腊铺',
+            supportsTakeout: true,
+            supportsDineIn: false,
+            favorite: true,
+          }),
         })
       ).json()
     ).data;
@@ -571,7 +591,9 @@ describe('M5 全链路真实 SQLite 集成：四类动作卡入库、美味统�
     const renderStats = windowStub.renderStatistics as () => Promise<unknown>;
     await renderStats();
 
-    expect(doc.getElementById('tasteStatsSummary')?.textContent).toBe('在家下厨 1 次，外卖探店 1 次');
+    expect(doc.getElementById('tasteStatsSummary')?.textContent).toBe(
+      '在家下厨 1 次，外卖探店 1 次',
+    );
     expect(doc.getElementById('tasteStatsTriedBadge')?.textContent).toBe('已拔草 2 样美味');
     expect(doc.getElementById('tasteStatsTotalFigure')?.textContent).toBe('2');
     expect(doc.getElementById('tasteStatsWeekTotal')?.textContent).toBe('共 2 餐');
@@ -589,13 +611,21 @@ describe('M5 全链路真实 SQLite 集成：四类动作卡入库、美味统�
 
     // 饭友 CRUD：新增 -> 切换未上桌 -> 停用移出（全程不触碰退役 DELETE 端点）
     const dinerApi = windowStub.DafanDinerAdapter as {
-      saveDiner: (input: Record<string, unknown>) => Promise<{ id: string; active: boolean; version: number }>;
+      saveDiner: (
+        input: Record<string, unknown>,
+      ) => Promise<{ id: string; active: boolean; version: number }>;
       toggleDinerActive: (id: string) => Promise<{ id: string; active: boolean; version: number }>;
-      deactivateDiner: (id: string) => Promise<{ id: string; active: boolean; tabooText: string | null }>;
+      deactivateDiner: (
+        id: string,
+      ) => Promise<{ id: string; active: boolean; tabooText: string | null }>;
       dinerIds: () => string[];
       allows: (item: Record<string, unknown>) => boolean;
     };
-    const created = await dinerApi.saveDiner({ name: '阿泽', tabooText: '香菜、花生', active: true });
+    const created = await dinerApi.saveDiner({
+      name: '阿泽',
+      tabooText: '香菜、花生',
+      active: true,
+    });
     expect(dinerApi.dinerIds()).toContain(created.id);
     expect(dinerApi.allows({ name: '香菜牛肉' })).toBe(false);
     expect(dinerApi.allows({ name: '番茄炒蛋' })).toBe(true);

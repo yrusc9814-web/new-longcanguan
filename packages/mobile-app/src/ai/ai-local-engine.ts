@@ -1,10 +1,4 @@
-import {
-  ACTION_CLOSE,
-  ACTION_OPEN,
-  cleanText,
-  isStandardUnit,
-  normalizeCard,
-} from './ai-cards.js';
+import { ACTION_CLOSE, ACTION_OPEN, cleanText, isStandardUnit, normalizeCard } from './ai-cards.js';
 import {
   parseBatchItems,
   parseRecipeFromText,
@@ -146,7 +140,9 @@ export function buildLocalReply(opts: {
       } else if (!expSafe.length) {
         reply = `3 天内临期有 ${ctx.expiring.length} 样，不过都碰到了同餐忌口，先不推荐啦；可以换在库的其他食材做一道。`;
       } else {
-        const card = normalizeCard(buildContextRecipe(ctx, { pool: expSafe }), { context: cardCtx });
+        const card = normalizeCard(buildContextRecipe(ctx, { pool: expSafe }), {
+          context: cardCtx,
+        });
         if (card) cards.push(card);
         reply = `3 天内临期有 ${expSafe.length} 样：${expList.slice(0, 6).join('、')}。${avoidNote}建议先做「${card && card.kind === 'RECIPE' ? card.name : '临期清冰箱快手菜'}」，把快过期的先消耗掉不浪费，核对后可以一键存入菜谱。`;
       }
@@ -157,9 +153,12 @@ export function buildLocalReply(opts: {
       } else if (!safeStock.length) {
         reply = '冰箱里的在库食材碰到了同餐忌口，换几样不冲突的食材，我再帮你配一道现成能做的菜。';
       } else {
-        const card = normalizeCard(buildContextRecipe(ctx, { pool: safeStock, prefix: '冰箱现成' }), {
-          context: cardCtx,
-        });
+        const card = normalizeCard(
+          buildContextRecipe(ctx, { pool: safeStock, prefix: '冰箱现成' }),
+          {
+            context: cardCtx,
+          },
+        );
         if (card) cards.push(card);
         const toolText = ctx.ownedTools.length
           ? `用家里已备的${ctx.ownedTools
@@ -178,7 +177,8 @@ export function buildLocalReply(opts: {
       const storeHitsAvoid = (s: KitchenContext['stores'][number]) => {
         if (!avoid.length) return false;
         const allergens = Array.isArray(s.allergens) ? s.allergens : [];
-        if (allergens.some((a) => avoid.some((w) => a.toLowerCase() === w.toLowerCase()))) return true;
+        if (allergens.some((a) => avoid.some((w) => a.toLowerCase() === w.toLowerCase())))
+          return true;
         if (isAvoidedName(s.name, avoid)) return true;
         return (s.dishes || []).some((d) => d && isAvoidedName(d.name, avoid));
       };
@@ -189,12 +189,17 @@ export function buildLocalReply(opts: {
       const parts: string[] = [];
       const safeStock = ctx.inStock.filter((x) => x && !isAvoidedName(x.name, avoid));
       if (safeStock.length) {
-        const card = normalizeCard(buildContextRecipe(ctx, { pool: safeStock, prefix: '今晚快手' }), {
-          context: cardCtx,
-        });
+        const card = normalizeCard(
+          buildContextRecipe(ctx, { pool: safeStock, prefix: '今晚快手' }),
+          {
+            context: cardCtx,
+          },
+        );
         if (card && card.kind === 'RECIPE') {
           cards.push(card);
-          parts.push(`在家吃的话，冰箱里能凑一道「${card.name}」，${card.minutes} 分钟左右就能上桌`);
+          parts.push(
+            `在家吃的话，冰箱里能凑一道「${card.name}」，${card.minutes} 分钟左右就能上桌`,
+          );
         }
       } else {
         parts.push('在家吃的话，冰箱里食材还不多，简单煮碗面或清炒一道时蔬也很省事');
@@ -213,14 +218,21 @@ export function buildLocalReply(opts: {
   } else if (hasBatchHint) {
     const fridgeItems = parseBatchItems(text, 'FRIDGE_BATCH', cardCtx);
     const shoppingItems = parseBatchItems(text, 'SHOPPING_BATCH', cardCtx);
-    const wantFridge = /冰箱|食材|入库|放进冰箱|放入冰箱|加入冰箱/.test(text) || !/待买|备料/.test(text);
+    const wantFridge =
+      /冰箱|食材|入库|放进冰箱|放入冰箱|加入冰箱/.test(text) || !/待买|备料/.test(text);
     const wantShopping = /待买|备料/.test(text);
     if (wantFridge && fridgeItems.length) {
-      const card = normalizeCard({ kind: 'FRIDGE_BATCH', title: '冰箱食材批量', items: fridgeItems }, { context: cardCtx });
+      const card = normalizeCard(
+        { kind: 'FRIDGE_BATCH', title: '冰箱食材批量', items: fridgeItems },
+        { context: cardCtx },
+      );
       if (card && card.kind === 'FRIDGE_BATCH' && card.items.length) cards.push(card);
     }
     if (wantShopping && shoppingItems.length) {
-      const card = normalizeCard({ kind: 'SHOPPING_BATCH', title: '待买备料批量', items: shoppingItems }, { context: cardCtx });
+      const card = normalizeCard(
+        { kind: 'SHOPPING_BATCH', title: '待买备料批量', items: shoppingItems },
+        { context: cardCtx },
+      );
       if (card && card.kind === 'SHOPPING_BATCH' && card.items.length) cards.push(card);
     }
     reply = cards.length
@@ -230,7 +242,8 @@ export function buildLocalReply(opts: {
     const stockCount = ctx.inStock.length;
     const expCount = ctx.expiring.length;
     if (!stockCount) {
-      reply = '我在呢～冰箱里还没有在库食材，记上几样后我就能帮你配菜啦。也可以让我帮你整理菜谱或待买清单。';
+      reply =
+        '我在呢～冰箱里还没有在库食材，记上几样后我就能帮你配菜啦。也可以让我帮你整理菜谱或待买清单。';
     } else if (expCount) {
       reply = `我在呢～冰箱里有 ${stockCount} 样食材，其中 ${expCount} 样快到期了，先吃快过期的更不浪费；想做的话我可以帮你配一道。`;
     } else {
@@ -247,28 +260,45 @@ export function buildLocalReply(opts: {
   const cardPart = cards
     .map((c) => {
       if (c.kind === 'RECIPE') {
-        return ACTION_OPEN + JSON.stringify({
-          kind: 'RECIPE',
-          name: c.name,
-          minutes: c.minutes,
-          ingredients: c.ingredients.map((i) => ({ name: i.name, qty: i.qty, unit: i.unit, amountText: i.amountText })),
-          steps: c.steps,
-          toolIds: c.toolIds,
-        }) + ACTION_CLOSE;
+        return (
+          ACTION_OPEN +
+          JSON.stringify({
+            kind: 'RECIPE',
+            name: c.name,
+            minutes: c.minutes,
+            ingredients: c.ingredients.map((i) => ({
+              name: i.name,
+              qty: i.qty,
+              unit: i.unit,
+              amountText: i.amountText,
+            })),
+            steps: c.steps,
+            toolIds: c.toolIds,
+          }) +
+          ACTION_CLOSE
+        );
       }
       if (c.kind === 'STORE') {
-        return ACTION_OPEN + JSON.stringify({
-          kind: 'STORE',
-          storeType: c.storeType,
-          name: c.name,
-          avgPrice: c.avgPrice,
-          meta: c.meta,
-          address: c.address,
-          notes: c.notes,
-          dishes: c.dishes,
-        }) + ACTION_CLOSE;
+        return (
+          ACTION_OPEN +
+          JSON.stringify({
+            kind: 'STORE',
+            storeType: c.storeType,
+            name: c.name,
+            avgPrice: c.avgPrice,
+            meta: c.meta,
+            address: c.address,
+            notes: c.notes,
+            dishes: c.dishes,
+          }) +
+          ACTION_CLOSE
+        );
       }
-      return ACTION_OPEN + JSON.stringify({ kind: c.kind, title: c.title, items: c.items }) + ACTION_CLOSE;
+      return (
+        ACTION_OPEN +
+        JSON.stringify({ kind: c.kind, title: c.title, items: c.items }) +
+        ACTION_CLOSE
+      );
     })
     .join('');
 

@@ -46,7 +46,9 @@ export function readCommittedTombstones(): Record<string, CommittedTombstone> {
     const raw = storage.getItem(AI_CHAT_COMMITTED_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, CommittedTombstone>) : {};
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, CommittedTombstone>)
+      : {};
   } catch {
     return {};
   }
@@ -62,7 +64,10 @@ export function applyCommittedTombstones(conversations: AiChatConversation[]): v
         if (!rec) continue;
         card.committed = true;
         if (rec.summary !== undefined) card.committedSummary = String(rec.summary);
-        if (Array.isArray(rec.selection) && (card.kind === 'FRIDGE_BATCH' || card.kind === 'SHOPPING_BATCH')) {
+        if (
+          Array.isArray(rec.selection) &&
+          (card.kind === 'FRIDGE_BATCH' || card.kind === 'SHOPPING_BATCH')
+        ) {
           card.committedSelection = rec.selection.map(Boolean);
           card.selected = rec.selection.map(Boolean);
         }
@@ -83,8 +88,12 @@ export function rememberCommittedCard(
     const map = readCommittedTombstones();
     map[card.id] = {
       summary: card.committedSummary || '',
-      selection: Array.isArray(card.committedSelection) ? card.committedSelection.map(Boolean) : undefined,
-      itemNames: Array.isArray(card.committedItemNames) ? card.committedItemNames.slice() : undefined,
+      selection: Array.isArray(card.committedSelection)
+        ? card.committedSelection.map(Boolean)
+        : undefined,
+      itemNames: Array.isArray(card.committedItemNames)
+        ? card.committedItemNames.slice()
+        : undefined,
       ts: Date.now(),
     };
     const validIds = new Set<string>();
@@ -128,7 +137,10 @@ function normalizeStoredMessage(raw: unknown, ctx?: CardNormalizeContext): AiCha
         if (rco && rco.committed === true) {
           c.committed = true;
           c.committedSummary = String(rco.committedSummary || '');
-          if (Array.isArray(rco.committedSelection) && (c.kind === 'FRIDGE_BATCH' || c.kind === 'SHOPPING_BATCH')) {
+          if (
+            Array.isArray(rco.committedSelection) &&
+            (c.kind === 'FRIDGE_BATCH' || c.kind === 'SHOPPING_BATCH')
+          ) {
             c.committedSelection = rco.committedSelection.map(Boolean);
             c.selected = rco.committedSelection.map(Boolean);
           }
@@ -191,7 +203,10 @@ export function createAiChatStorage() {
   let openDb: IDBDatabase | null = null;
 
   try {
-    storageGen = Math.max(0, Math.floor(Number(getStorage()?.getItem(AI_CHAT_CLEARED_KEY) || 0) || 0));
+    storageGen = Math.max(
+      0,
+      Math.floor(Number(getStorage()?.getItem(AI_CHAT_CLEARED_KEY) || 0) || 0),
+    );
   } catch {
     storageGen = 0;
   }
@@ -421,7 +436,8 @@ export function createAiChatStorage() {
     if (clearedAt) {
       const convs = Array.isArray(obj.conversations) ? obj.conversations : [];
       const latest = convs.reduce((m: number, c: unknown) => {
-        const u = c && typeof c === 'object' ? Number((c as { updatedAt?: unknown }).updatedAt) || 0 : 0;
+        const u =
+          c && typeof c === 'object' ? Number((c as { updatedAt?: unknown }).updatedAt) || 0 : 0;
         return Math.max(m, u);
       }, 0);
       if (latest <= clearedAt) return false;
@@ -430,7 +446,10 @@ export function createAiChatStorage() {
   }
 
   function snapshotRank(raw: StoredChatSnapshot): number {
-    const latest = (raw.conversations || []).reduce((m, c) => Math.max(m, Number(c.updatedAt) || 0), 0);
+    const latest = (raw.conversations || []).reduce(
+      (m, c) => Math.max(m, Number(c.updatedAt) || 0),
+      0,
+    );
     return Math.max(Number(raw.rev) || 0, latest);
   }
 

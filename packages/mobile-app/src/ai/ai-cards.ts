@@ -82,7 +82,9 @@ export function makeAiId(prefix: string): string {
 }
 
 export function cleanText(v: unknown): string {
-  return String(v ?? '').replace(/\r\n/g, '\n').trim();
+  return String(v ?? '')
+    .replace(/\r\n/g, '\n')
+    .trim();
 }
 
 export function cleanLine(v: unknown): string {
@@ -136,7 +138,9 @@ export function validDishPrice(raw: unknown): number | null {
 }
 
 export function cleanNotes(raw: unknown): string {
-  return cleanText(raw).replace(/^(?:避雷|踩雷|避坑)[：:\s]*/i, '').trim();
+  return cleanText(raw)
+    .replace(/^(?:避雷|踩雷|避坑)[：:\s]*/i, '')
+    .trim();
 }
 
 export function guessShopCategory(name: string): string {
@@ -178,13 +182,31 @@ export function parseIngredientToken(
     const ingredientId = matchStockId(name, ctx?.ingredients);
     if (isFreeUnit(freeNorm) || isFreeUnit(unitNorm)) {
       const word = isFreeUnit(freeNorm) ? freeNorm : unitNorm;
-      return { name, qty: null, unit: null, amountText: word === '少许' ? '少许' : '适量', ingredientId };
+      return {
+        name,
+        qty: null,
+        unit: null,
+        amountText: word === '少许' ? '少许' : '适量',
+        ingredientId,
+      };
     }
     if (isStandardUnit(unitNorm) && qtyNum !== null && qtyNum > 0) {
-      return { name, qty: Math.round(qtyNum * 100) / 100, unit: unitNorm, amountText: null, ingredientId };
+      return {
+        name,
+        qty: Math.round(qtyNum * 100) / 100,
+        unit: unitNorm,
+        amountText: null,
+        ingredientId,
+      };
     }
     if (qtyNum !== null && qtyNum > 0) {
-      return { name, qty: Math.round(qtyNum * 100) / 100, unit: '份', amountText: null, ingredientId };
+      return {
+        name,
+        qty: Math.round(qtyNum * 100) / 100,
+        unit: '份',
+        amountText: null,
+        ingredientId,
+      };
     }
     return { name, qty: null, unit: null, amountText: '适量', ingredientId };
   }
@@ -209,19 +231,40 @@ export function parseIngredientToken(
     const unitNorm = normalizeUnit(m[3]);
     const ingredientId = matchStockId(name, ctx?.ingredients);
     if (isFreeUnit(unitNorm)) {
-      return { name, qty: null, unit: null, amountText: unitNorm === '少许' ? '少许' : '适量', ingredientId };
+      return {
+        name,
+        qty: null,
+        unit: null,
+        amountText: unitNorm === '少许' ? '少许' : '适量',
+        ingredientId,
+      };
     }
     if (isStandardUnit(unitNorm) && Number.isFinite(qty) && qty > 0) {
-      return { name, qty: Math.round(qty * 100) / 100, unit: unitNorm, amountText: null, ingredientId };
+      return {
+        name,
+        qty: Math.round(qty * 100) / 100,
+        unit: unitNorm,
+        amountText: null,
+        ingredientId,
+      };
     }
     if (Number.isFinite(qty) && qty > 0) {
       return { name, qty: Math.round(qty * 100) / 100, unit: '份', amountText: null, ingredientId };
     }
   }
-  return { name: s, qty: null, unit: null, amountText: '适量', ingredientId: matchStockId(s, ctx?.ingredients) };
+  return {
+    name: s,
+    qty: null,
+    unit: null,
+    amountText: '适量',
+    ingredientId: matchStockId(s, ctx?.ingredients),
+  };
 }
 
-export function normalizeIngredients(list: unknown, ctx?: CardNormalizeContext): AiRecipeIngredient[] {
+export function normalizeIngredients(
+  list: unknown,
+  ctx?: CardNormalizeContext,
+): AiRecipeIngredient[] {
   const arr = Array.isArray(list) ? list : list ? [list] : [];
   return arr
     .map((item) => parseIngredientToken(item, ctx))
@@ -241,7 +284,8 @@ export function normalizeSteps(list: unknown): AiRecipeStep[] {
         timer = normalizeTimerMinutes(rec.timerMinutes);
       } else if (rec.sec !== null && rec.sec !== undefined && rec.sec !== '') {
         const sec = Number(rec.sec);
-        if (Number.isFinite(sec) && sec > 0) timer = Math.min(180, Math.max(1, Math.round(sec / 60)));
+        if (Number.isFinite(sec) && sec > 0)
+          timer = Math.min(180, Math.max(1, Math.round(sec / 60)));
       }
     } else {
       text = cleanText(raw).replace(/^\s*(?:[-*•]|\d+[.、)])\s*/, '');
@@ -335,7 +379,10 @@ export function normalizeFridgeItems(list: unknown, ctx?: CardNormalizeContext):
   return out;
 }
 
-export function normalizeShoppingItems(list: unknown, ctx?: CardNormalizeContext): AiShoppingItem[] {
+export function normalizeShoppingItems(
+  list: unknown,
+  ctx?: CardNormalizeContext,
+): AiShoppingItem[] {
   const arr = Array.isArray(list) ? list : list ? [list] : [];
   const out: AiShoppingItem[] = [];
   for (const raw of arr) {
@@ -382,8 +429,14 @@ export function normalizeCard(
   }
   if (kindRaw === '菜谱' || kindRaw === '私房菜谱' || kindRaw === '食谱') kindRaw = 'RECIPE';
   else if (kindRaw === '好店' || kindRaw === '店铺' || kindRaw === '餐厅') kindRaw = 'STORE';
-  else if (kindRaw === 'FRIDGE' || kindRaw === '冰箱' || kindRaw === '食材') kindRaw = 'FRIDGE_BATCH';
-  else if (kindRaw === 'SHOPPING' || kindRaw === '待买' || kindRaw === '备料' || kindRaw === '购物') {
+  else if (kindRaw === 'FRIDGE' || kindRaw === '冰箱' || kindRaw === '食材')
+    kindRaw = 'FRIDGE_BATCH';
+  else if (
+    kindRaw === 'SHOPPING' ||
+    kindRaw === '待买' ||
+    kindRaw === '备料' ||
+    kindRaw === '购物'
+  ) {
     kindRaw = 'SHOPPING_BATCH';
   }
 

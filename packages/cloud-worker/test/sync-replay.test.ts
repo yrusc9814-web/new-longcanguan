@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import {
-  BUSINESS_TABLE_DDL,
-  RETAINED_MODELS,
-  encodeStoreSelection,
-} from '@dafan/shared/contracts';
+import { BUSINESS_TABLE_DDL, RETAINED_MODELS, encodeStoreSelection } from '@dafan/shared/contracts';
 import { migrateHousehold } from '../src/schema';
 import {
   SYNC_COMMAND_ENTITIES,

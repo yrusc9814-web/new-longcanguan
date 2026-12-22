@@ -591,7 +591,16 @@ describe('T-004 A：排餐 / 记录 / 菜谱打卡与确定性同步命令', () 
         await tx.run(
           `INSERT INTO "UploadAsset" ("id","filename","storagePath","mimeType","sizeBytes","sha256","createdAt","updatedAt")
            VALUES (?,?,?,?,?,?,?,?)`,
-          [`cook-u-${i}`, `${i}.jpg`, `${i}.jpg`, 'image/jpeg', 64, `${i}`.repeat(64), stamp, stamp],
+          [
+            `cook-u-${i}`,
+            `${i}.jpg`,
+            `${i}.jpg`,
+            'image/jpeg',
+            64,
+            `${i}`.repeat(64),
+            stamp,
+            stamp,
+          ],
         );
       }
     });

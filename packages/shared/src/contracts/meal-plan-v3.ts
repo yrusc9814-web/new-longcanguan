@@ -68,9 +68,7 @@ export function encodeStoreSelection(input: {
 }
 
 /** 解码 `STORE` 项的 `customName`；非 versioned JSON 历史文本按纯文本优雅回退，绝不抛错。 */
-export function decodeStoreSelection(
-  customName: string | null | undefined,
-): DecodedStoreSelection {
+export function decodeStoreSelection(customName: string | null | undefined): DecodedStoreSelection {
   if (typeof customName !== 'string') {
     return { channel: null, pickedDishes: [], rawText: null };
   }
@@ -81,7 +79,12 @@ export function decodeStoreSelection(
   if (trimmed.startsWith('{')) {
     try {
       const parsed = JSON.parse(trimmed) as Partial<StoreSelectionPayload> | null;
-      if (parsed && typeof parsed === 'object' && parsed.v === 1 && Array.isArray(parsed.pickedDishes)) {
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        parsed.v === 1 &&
+        Array.isArray(parsed.pickedDishes)
+      ) {
         const channel = isStoreSelectionChannel(parsed.channel) ? parsed.channel : null;
         const pickedDishes = normalizePickedDishes(
           parsed.pickedDishes.filter((entry): entry is string => typeof entry === 'string'),

@@ -372,7 +372,9 @@ function sortShortlistItems(
 }
 
 function roundRobinPick(
-  buckets: Readonly<Record<RecommendationShortlistBucket, readonly RecommendationShortlistItemDto[]>>,
+  buckets: Readonly<
+    Record<RecommendationShortlistBucket, readonly RecommendationShortlistItemDto[]>
+  >,
   limit: number,
   pickedKeys: Set<string>,
 ): RecommendationShortlistItemDto[] {
@@ -425,79 +427,88 @@ async function shortlist(
   );
   const repeatDays = setting?.defaultRepeatDays ?? 0;
 
-  const [diners, recent, recipeRows, recipeIngredients, recipeTools, recipeTags, stock, storeRows, storeMenuItems] =
-    await Promise.all([
-      input.dinerIds.length
-        ? db.query<DinerRestrictionTexts>(
-            `SELECT "allergyText", "tabooText", "dislikesText" FROM "Diner"
+  const [
+    diners,
+    recent,
+    recipeRows,
+    recipeIngredients,
+    recipeTools,
+    recipeTags,
+    stock,
+    storeRows,
+    storeMenuItems,
+  ] = await Promise.all([
+    input.dinerIds.length
+      ? db.query<DinerRestrictionTexts>(
+          `SELECT "allergyText", "tabooText", "dislikesText" FROM "Diner"
              WHERE "active" = 1 AND "id" IN (SELECT value FROM json_each(?))`,
-            [JSON.stringify(input.dinerIds)],
-          )
-        : [],
-      repeatDays <= 0
-        ? []
-        : db.query<{ recipeId: string | null; storeId: string | null }>(
-            `SELECT DISTINCT i."recipeId", i."storeId"
+          [JSON.stringify(input.dinerIds)],
+        )
+      : [],
+    repeatDays <= 0
+      ? []
+      : db.query<{ recipeId: string | null; storeId: string | null }>(
+          `SELECT DISTINCT i."recipeId", i."storeId"
              FROM "MealRecordItem" i JOIN "MealRecord" m ON m."id" = i."mealRecordId"
              WHERE m."deletedAt" IS NULL AND m."status" = 'CONFIRMED' AND m."recordDate" >= ?`,
-            [localDate(now, -repeatDays)],
-          ),
-      db.query<RecipeRow>(
-        `SELECT r."id", r."name", r."imagePath", r."cookingTimeMinutes", r."ingredientsText", r."notes", r."favorite"
+          [localDate(now, -repeatDays)],
+        ),
+    db.query<RecipeRow>(
+      `SELECT r."id", r."name", r."imagePath", r."cookingTimeMinutes", r."ingredientsText", r."notes", r."favorite"
          FROM "Recipe" r
          WHERE r."deletedAt" IS NULL AND r."enabledForRecommendation" = 1
            AND (? = 0 OR r."favorite" = 1)
            AND (? IS NULL OR EXISTS (SELECT 1 FROM "RecipeMealType" mt WHERE mt."recipeId" = r."id" AND mt."mealType" = ?))
          ORDER BY r.rowid ASC`,
-        [input.favoriteOnly, input.mealType ?? null, input.mealType ?? null],
-      ),
-      db.query<IngredientRow>(
-        `SELECT i.* FROM "RecipeIngredient" i JOIN "Recipe" r ON r."id" = i."recipeId"
+      [input.favoriteOnly, input.mealType ?? null, input.mealType ?? null],
+    ),
+    db.query<IngredientRow>(
+      `SELECT i.* FROM "RecipeIngredient" i JOIN "Recipe" r ON r."id" = i."recipeId"
          WHERE r."deletedAt" IS NULL AND r."enabledForRecommendation" = 1
          ORDER BY i."sortOrder", i.rowid`,
-      ),
-      db.query<RecipeToolRow>(
-        `SELECT rt."recipeId", rt."toolNameSnapshot", rt."required",
+    ),
+    db.query<RecipeToolRow>(
+      `SELECT rt."recipeId", rt."toolNameSnapshot", rt."required",
                 t."id" AS "tool_id", t."deletedAt" AS "tool_deletedAt",
                 t."quantity" AS "tool_quantity", t."status" AS "tool_status"
          FROM "RecipeTool" rt JOIN "Recipe" r ON r."id" = rt."recipeId"
          LEFT JOIN "KitchenTool" t ON t."id" = rt."toolId"
          WHERE r."deletedAt" IS NULL AND r."enabledForRecommendation" = 1
          ORDER BY rt.rowid ASC`,
-      ),
-      db.query<RecipeTagRow>(
-        `SELECT rt."recipeId", t."name" FROM "RecipeTag" rt JOIN "Tag" t ON t."id" = rt."tagId"
+    ),
+    db.query<RecipeTagRow>(
+      `SELECT rt."recipeId", t."name" FROM "RecipeTag" rt JOIN "Tag" t ON t."id" = rt."tagId"
          WHERE t."deletedAt" IS NULL`,
-      ),
-      loadStock(db, today),
-      db.query<{
-        id: string;
-        name: string;
-        imagePath: string | null;
-        cuisine: string | null;
-        recommendedDishes: string | null;
-        avoidDishes: string | null;
-        tagsText: string | null;
-        notes: string | null;
-        rating: number | null;
-        averageCost: number | null;
-        supportsDineIn: boolean | number;
-        supportsTakeout: boolean | number;
-        favorite: boolean | number;
-      }>(
-        `SELECT s."id", s."name", s."imagePath", s."cuisine", s."recommendedDishes", s."avoidDishes",
+    ),
+    loadStock(db, today),
+    db.query<{
+      id: string;
+      name: string;
+      imagePath: string | null;
+      cuisine: string | null;
+      recommendedDishes: string | null;
+      avoidDishes: string | null;
+      tagsText: string | null;
+      notes: string | null;
+      rating: number | null;
+      averageCost: number | null;
+      supportsDineIn: boolean | number;
+      supportsTakeout: boolean | number;
+      favorite: boolean | number;
+    }>(
+      `SELECT s."id", s."name", s."imagePath", s."cuisine", s."recommendedDishes", s."avoidDishes",
                 s."tagsText", s."notes", s."rating", s."averageCost",
                 s."supportsDineIn", s."supportsTakeout", s."favorite"
          FROM "Store" s
          WHERE s."deletedAt" IS NULL AND (? = 0 OR s."favorite" = 1)
            AND (? IS NULL OR EXISTS (SELECT 1 FROM "StoreMealType" mt WHERE mt."storeId" = s."id" AND mt."mealType" = ?))
          ORDER BY s.rowid ASC`,
-        [input.favoriteOnly, input.mealType ?? null, input.mealType ?? null],
-      ),
-      db.query<StoreMenuItemNameRow>(
-        `SELECT "storeId", "name" FROM "StoreMenuItem" ORDER BY "sortOrder" ASC, rowid ASC`,
-      ),
-    ]);
+      [input.favoriteOnly, input.mealType ?? null, input.mealType ?? null],
+    ),
+    db.query<StoreMenuItemNameRow>(
+      `SELECT "storeId", "name" FROM "StoreMenuItem" ORDER BY "sortOrder" ASC, rowid ASC`,
+    ),
+  ]);
 
   const words = forbiddenWordsOf(diners);
   const recentRecipeIds = new Set(recent.flatMap((row) => row.recipeId ?? []));

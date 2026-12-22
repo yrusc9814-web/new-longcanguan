@@ -31,7 +31,11 @@ export interface MapNavigationNativeBridge {
 
 const nativePlugin = registerPlugin<MapNavigationNativeBridge>('MapNavigation');
 
-export function buildMapWebUrl(address: string, name?: string, provider: MapProvider = 'amap'): string {
+export function buildMapWebUrl(
+  address: string,
+  name?: string,
+  provider: MapProvider = 'amap',
+): string {
   const cleanAddress = address.replace(/[\r\n]+/g, ' ').trim();
   const cleanName = (name ?? '').replace(/[\r\n]+/g, ' ').trim();
   const keyword =
@@ -59,7 +63,11 @@ export async function copyAddressText(text: string): Promise<boolean> {
     // Fall through to legacy textarea copy.
   }
   try {
-    if (typeof document !== 'undefined' && document.body && typeof document.execCommand === 'function') {
+    if (
+      typeof document !== 'undefined' &&
+      document.body &&
+      typeof document.execCommand === 'function'
+    ) {
       const textarea = document.createElement('textarea');
       textarea.value = value;
       textarea.setAttribute('readonly', 'true');
@@ -120,7 +128,10 @@ export function createMapNavigationController(deps: MapNavigationDeps): MapNavig
     },
 
     async openMap(options) {
-      if (typeof options.storeType === 'string' && options.storeType.trim().toUpperCase() === 'TAKEOUT') {
+      if (
+        typeof options.storeType === 'string' &&
+        options.storeType.trim().toUpperCase() === 'TAKEOUT'
+      ) {
         throw new Error('外卖店铺不支持地图导航');
       }
       const address = (options.address ?? '').replace(/[\r\n]+/g, ' ').trim();
@@ -145,7 +156,13 @@ export function createMapNavigationController(deps: MapNavigationDeps): MapNavig
       }
 
       if (openExternalWeb(webUrl)) {
-        return { opened: true, mode: 'web', provider: provider === 'auto' ? 'amap' : provider, uri: webUrl, webUrl };
+        return {
+          opened: true,
+          mode: 'web',
+          provider: provider === 'auto' ? 'amap' : provider,
+          uri: webUrl,
+          webUrl,
+        };
       }
       if (await copyText(address)) {
         return { opened: false, mode: 'copied', provider: 'clipboard', webUrl };

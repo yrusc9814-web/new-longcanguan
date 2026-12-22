@@ -48,7 +48,11 @@ beforeEach(async () => {
   const millis = () => NOW.getTime();
   const security = createMemoryAppSecurity(millis);
   const session = createPinSession(security, millis);
-  const settings = createSettingsService(async () => db, session, () => NOW);
+  const settings = createSettingsService(
+    async () => db,
+    session,
+    () => NOW,
+  );
   await settings.initialize();
   router = createLocalApiRouter({
     now: () => NOW,
@@ -175,7 +179,10 @@ describe('M1 契约：店铺纯外卖清地址、STORE+customName、哨兵提醒
 
   it('PUT /plans/:id mergeConflict 合并 RECIPE/STORE(并集招牌菜)/不同 CUSTOM 且不丢项，已完成目标仍 409', async () => {
     const recipe = await api<{ id: string }>('POST', '/recipes', { name: '番茄炒蛋' });
-    const store = await api<{ id: string }>('POST', '/stores', { name: '烤鸭店', supportsDineIn: true });
+    const store = await api<{ id: string }>('POST', '/stores', {
+      name: '烤鸭店',
+      supportsDineIn: true,
+    });
     const d1 = await api<{ id: string }>('POST', '/diners', { name: '小甲' });
     const d2 = await api<{ id: string }>('POST', '/diners', { name: '小乙' });
 
@@ -186,7 +193,11 @@ describe('M1 契约：店铺纯外卖清地址、STORE+customName、哨兵提醒
       notes: '目标备注',
       dinerIds: [d1.data!.id],
       items: [
-        { itemType: 'STORE', storeId: store.data!.id, customName: encodeStoreSelection({ channel: 'DINE_IN', pickedDishes: ['烤鸭'] }) },
+        {
+          itemType: 'STORE',
+          storeId: store.data!.id,
+          customName: encodeStoreSelection({ channel: 'DINE_IN', pickedDishes: ['烤鸭'] }),
+        },
         { itemType: 'CUSTOM', customName: '自煮阳春面' },
       ],
     });
@@ -198,7 +209,14 @@ describe('M1 契约：店铺纯外卖清地址、STORE+customName、哨兵提醒
       dinerIds: [d2.data!.id],
       items: [
         { itemType: 'RECIPE', recipeId: recipe.data!.id },
-        { itemType: 'STORE', storeId: store.data!.id, customName: encodeStoreSelection({ channel: 'DINE_IN', pickedDishes: ['烤鸭', '鸭架汤'] }) },
+        {
+          itemType: 'STORE',
+          storeId: store.data!.id,
+          customName: encodeStoreSelection({
+            channel: 'DINE_IN',
+            pickedDishes: ['烤鸭', '鸭架汤'],
+          }),
+        },
         { itemType: 'CUSTOM', customName: '楼下煎饼' },
       ],
     });
@@ -241,7 +259,9 @@ describe('M1 契约：店铺纯外卖清地址、STORE+customName、哨兵提醒
     const storeItem = merged.data!.items.find((item) => item.itemType === 'STORE')!;
     expect(decodeStoreSelection(storeItem.customName).pickedDishes).toEqual(['烤鸭', '鸭架汤']);
     expect(
-      merged.data!.items.filter((item) => item.itemType === 'CUSTOM').map((item) => item.customName),
+      merged
+        .data!.items.filter((item) => item.itemType === 'CUSTOM')
+        .map((item) => item.customName),
     ).toEqual(['自煮阳春面', '楼下煎饼']);
 
     // 已完成目标仍拒绝合并（409）。
@@ -308,11 +328,25 @@ describe('M1 契约：店铺纯外卖清地址、STORE+customName、哨兵提醒
 
     // 先设真实时间，后切回哨兵：syncPlanReminders 自动撤销旧通知。
     await scheduler.syncPlanReminders([
-      { planId: 'p-real', planDate: '2026-11-26', triggerAt: NOW.getTime() + 3600_000, title: '提醒', body: '明天吃' },
+      {
+        planId: 'p-real',
+        planDate: '2026-11-26',
+        triggerAt: NOW.getTime() + 3600_000,
+        title: '提醒',
+        body: '明天吃',
+      },
     ]);
     expect(scheduled).toHaveLength(1);
     await scheduler.syncPlanReminders(
-      [{ planId: 'p-real', planDate: FREE_MEAL_PLAN_DATE, triggerAt: NOW.getTime() + 3600_000, title: '提醒', body: '自由池' }],
+      [
+        {
+          planId: 'p-real',
+          planDate: FREE_MEAL_PLAN_DATE,
+          triggerAt: NOW.getTime() + 3600_000,
+          title: '提醒',
+          body: '自由池',
+        },
+      ],
       { knownPlanIds: ['p-real'] },
     );
     expect(cancelled).toHaveLength(1);
@@ -340,7 +374,11 @@ describe('M1 契约：备料 userOverride、库存兜底、混搭推荐、美味
     version = r1.data!.version;
     const tomato = r1.data!.items.find((i) => i.ingredientName === '番茄')!;
     const egg = r1.data!.items.find((i) => i.ingredientName === '鸡蛋')!;
-    expect(tomato).toMatchObject({ sourceType: 'PLAN', sourceId: 'plan-free-1', userOverride: false });
+    expect(tomato).toMatchObject({
+      sourceType: 'PLAN',
+      sourceId: 'plan-free-1',
+      userOverride: false,
+    });
 
     // 2. 单独勾选 completed 与改 sortOrder 不自动锁 userOverride
     const toggled = await api<ShoppingListDto>('PUT', `/shopping-list-items/${egg.id}`, {
@@ -455,7 +493,11 @@ describe('M1 契约：备料 userOverride、库存兜底、混搭推荐、美味
     });
 
     const rec = await api<{
-      items: Array<{ recipe: { id: string }; completion: number; missingIngredients: Array<{ reason: string }> }>;
+      items: Array<{
+        recipe: { id: string };
+        completion: number;
+        missingIngredients: Array<{ reason: string }>;
+      }>;
     }>('POST', '/kitchen/recommend', { mode: 'ALLOW_PURCHASE' });
     expect(rec.status).toBe(200);
     const byId = new Map(rec.data!.items.map((item) => [item.recipe.id, item]));
@@ -466,7 +508,9 @@ describe('M1 契约：备料 userOverride、库存兜底、混搭推荐、美味
     expect(byId.get(rOther.data!.id)?.completion).toBe(0);
     expect(byId.get(rOther.data!.id)?.missingIngredients[0]?.reason).toBe('库存单位不可换算');
     expect(byId.get(rUnitMismatch.data!.id)?.completion).toBe(0);
-    expect(byId.get(rUnitMismatch.data!.id)?.missingIngredients[0]?.reason).toBe('库存单位不可换算');
+    expect(byId.get(rUnitMismatch.data!.id)?.missingIngredients[0]?.reason).toBe(
+      '库存单位不可换算',
+    );
   });
 
   it('全字段单向忌口 + POST /recommendations/shortlist（三桶均衡、双栖不重、透出 missingTools、轮换回绕）', async () => {
@@ -478,7 +522,10 @@ describe('M1 契约：备料 userOverride、库存兜底、混搭推荐、美味
       name: '不吃烧鹅和牛腩',
       tabooText: '烧鹅、牛腩',
     });
-    const brokenTool = await api<{ id: string }>('POST', '/tools', { name: '空气炸锅', status: 'MISSING' });
+    const brokenTool = await api<{ id: string }>('POST', '/tools', {
+      name: '空气炸锅',
+      status: 'MISSING',
+    });
     const expiringIng = await api<{ id: string }>('POST', '/ingredients', {
       name: '牛',
       unit: 'GRAM',
@@ -488,7 +535,9 @@ describe('M1 契约：备料 userOverride、库存兜底、混搭推荐、美味
     // 1. 短名食材「牛」不被「牛腩」反向误伤；缺厨具菜谱不被隐藏而是透出 missingTools
     const rOk = await api<{ id: string }>('POST', '/recipes', {
       name: '香煎牛肉',
-      ingredients: [{ ingredientId: expiringIng.data!.id, name: '牛', quantity: 200, unit: 'GRAM' }],
+      ingredients: [
+        { ingredientId: expiringIng.data!.id, name: '牛', quantity: 200, unit: 'GRAM' },
+      ],
       toolIds: [{ toolId: brokenTool.data!.id, name: '空气炸锅', required: true }],
     });
     await api('POST', '/recipes', {
@@ -545,10 +594,22 @@ describe('M1 契约：备料 userOverride、库存兜底、混搭推荐、美味
   });
 
   it('GET /taste-stats 真实聚合本周周一～周日、排行、未尝清单与 1~6 图照片墙，零热量/花费/饱腹感', async () => {
-    const rTried = await api<{ id: string }>('POST', '/recipes', { name: '番茄炒蛋', favorite: true });
-    const rUntried = await api<{ id: string }>('POST', '/recipes', { name: '糖醋排骨', favorite: true });
-    const sTried = await api<{ id: string }>('POST', '/stores', { name: '巷口面馆', supportsDineIn: true });
-    const sUntried = await api<{ id: string }>('POST', '/stores', { name: '外卖炸鸡', supportsTakeout: true });
+    const rTried = await api<{ id: string }>('POST', '/recipes', {
+      name: '番茄炒蛋',
+      favorite: true,
+    });
+    const rUntried = await api<{ id: string }>('POST', '/recipes', {
+      name: '糖醋排骨',
+      favorite: true,
+    });
+    const sTried = await api<{ id: string }>('POST', '/stores', {
+      name: '巷口面馆',
+      supportsDineIn: true,
+    });
+    const sUntried = await api<{ id: string }>('POST', '/stores', {
+      name: '外卖炸鸡',
+      supportsTakeout: true,
+    });
 
     // 注册 4 张上传图片并写入 1 条多图 CONFIRMED 打卡 + 1 条探店记录 + 1 条 DRAFT（不应计入）
     const stamp = NOW.toISOString();
@@ -558,7 +619,16 @@ describe('M1 契约：备料 userOverride、库存兜底、混搭推荐、美味
         await tx.run(
           `INSERT INTO "UploadAsset" ("id","filename","storagePath","mimeType","sizeBytes","sha256","createdAt","updatedAt")
            VALUES (?,?,?,?,?,?,?,?)`,
-          [`u${i}`, `p${i + 1}.webp`, `p${i + 1}.webp`, 'image/webp', 100, `${i}`.repeat(64), stamp, stamp],
+          [
+            `u${i}`,
+            `p${i + 1}.webp`,
+            `p${i + 1}.webp`,
+            'image/webp',
+            100,
+            `${i}`.repeat(64),
+            stamp,
+            stamp,
+          ],
         );
       }
     });
@@ -607,8 +677,19 @@ describe('M1 契约：备料 userOverride、库存兜底、混搭推荐、美味
     expect(stats.untriedRecipes.map((r) => r.id)).toEqual([rUntried.data!.id]);
     expect(stats.untriedStores.map((s) => s.id)).toEqual([sUntried.data!.id]);
     expect(stats.weekBars).toHaveLength(7);
-    expect(stats.weekBars[0]).toMatchObject({ date: '2026-11-23', label: '周一', eatOutCount: 1, total: 1 });
-    expect(stats.weekBars[2]).toMatchObject({ date: TODAY, label: '周三', isToday: true, homeCount: 1, total: 1 });
+    expect(stats.weekBars[0]).toMatchObject({
+      date: '2026-11-23',
+      label: '周一',
+      eatOutCount: 1,
+      total: 1,
+    });
+    expect(stats.weekBars[2]).toMatchObject({
+      date: TODAY,
+      label: '周三',
+      isToday: true,
+      homeCount: 1,
+      total: 1,
+    });
     expect(stats.photoRecordCount).toBe(1);
     expect(stats.photoTotalCount).toBe(4);
     expect(stats.photoWall).toHaveLength(1);
@@ -668,7 +749,10 @@ describe('M1 契约：备料 userOverride、库存兜底、混搭推荐、美味
     // 1. v3 导出 → 恢复到全新 v3 库：保留 userOverride = 1 与 6 图
     const exported = await exportBackup(db, { now: () => NOW, files });
     const v3Bytes = new Uint8Array(await exported.blob.arrayBuffer());
-    const db2 = await openDatabase({ driver: createNodeSqliteDriver({ path: ':memory:' }), now: () => NOW });
+    const db2 = await openDatabase({
+      driver: createNodeSqliteDriver({ path: ':memory:' }),
+      now: () => NOW,
+    });
     const files2 = createMemoryUploadsFiles();
     try {
       await restoreBackup(
@@ -677,11 +761,14 @@ describe('M1 契约：备料 userOverride、库存兜底、混搭推荐、美味
         { consumeHighRiskToken: () => undefined, lockPin: async () => undefined },
         { files: files2 },
       );
-      const restoredItems = await db2.query<{ ingredientNameSnapshot: string; userOverride: number }>(
-        'SELECT "ingredientNameSnapshot","userOverride" FROM "ShoppingListItem"',
-      );
+      const restoredItems = await db2.query<{
+        ingredientNameSnapshot: string;
+        userOverride: number;
+      }>('SELECT "ingredientNameSnapshot","userOverride" FROM "ShoppingListItem"');
       expect(restoredItems).toEqual([{ ingredientNameSnapshot: '土豆', userOverride: 1 }]);
-      const restoredPhotos = await db2.query<{ photosJson: string }>('SELECT "photosJson" FROM "MealRecord"');
+      const restoredPhotos = await db2.query<{ photosJson: string }>(
+        'SELECT "photosJson" FROM "MealRecord"',
+      );
       expect(JSON.parse(restoredPhotos[0]!.photosJson)).toEqual(sixPhotos);
     } finally {
       await db2.close();
@@ -690,14 +777,18 @@ describe('M1 契约：备料 userOverride、库存兜底、混搭推荐、美味
     // 2. 构造 v2 备份 ZIP（剥离 ShoppingListItem.userOverride 列并重算 manifest sha256）→ 导入 v3 库默认 userOverride = 0
     const unpacked = unzipSync(v3Bytes);
     const itemsKey = 'db/ShoppingListItem.json';
-    const rawItems = JSON.parse(new TextDecoder().decode(unpacked[itemsKey]!)) as Array<Record<string, unknown>>;
+    const rawItems = JSON.parse(new TextDecoder().decode(unpacked[itemsKey]!)) as Array<
+      Record<string, unknown>
+    >;
     const v2Items = rawItems.map((row) => {
       const copy = { ...row };
       delete copy.userOverride;
       return copy;
     });
     const v2ItemsBytes = strToU8(JSON.stringify(v2Items));
-    const manifest = JSON.parse(new TextDecoder().decode(unpacked['manifest.json']!)) as BackupManifest;
+    const manifest = JSON.parse(
+      new TextDecoder().decode(unpacked['manifest.json']!),
+    ) as BackupManifest;
     const v2Manifest: BackupManifest = {
       ...manifest,
       files: {
@@ -713,7 +804,10 @@ describe('M1 契约：备料 userOverride、库存兜底、混搭推荐、美味
       [itemsKey]: v2ItemsBytes,
       'manifest.json': strToU8(JSON.stringify(v2Manifest)),
     });
-    const db3 = await openDatabase({ driver: createNodeSqliteDriver({ path: ':memory:' }), now: () => NOW });
+    const db3 = await openDatabase({
+      driver: createNodeSqliteDriver({ path: ':memory:' }),
+      now: () => NOW,
+    });
     const files3 = createMemoryUploadsFiles();
     try {
       await restoreBackup(
@@ -722,9 +816,10 @@ describe('M1 契约：备料 userOverride、库存兜底、混搭推荐、美味
         { consumeHighRiskToken: () => undefined, lockPin: async () => undefined },
         { files: files3 },
       );
-      const restoredItems = await db3.query<{ ingredientNameSnapshot: string; userOverride: number }>(
-        'SELECT "ingredientNameSnapshot","userOverride" FROM "ShoppingListItem"',
-      );
+      const restoredItems = await db3.query<{
+        ingredientNameSnapshot: string;
+        userOverride: number;
+      }>('SELECT "ingredientNameSnapshot","userOverride" FROM "ShoppingListItem"');
       expect(restoredItems).toEqual([{ ingredientNameSnapshot: '土豆', userOverride: 0 }]);
     } finally {
       await db3.close();

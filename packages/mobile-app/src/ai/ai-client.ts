@@ -158,13 +158,17 @@ export function buildMessages(opts: {
   ];
   for (const m of opts.history ?? []) {
     if (!m || (m.role !== 'user' && m.role !== 'assistant')) continue;
-    let text = String(m.text ?? '').replace(/\r\n/g, '\n').trim();
+    let text = String(m.text ?? '')
+      .replace(/\r\n/g, '\n')
+      .trim();
     const hadImage = m.role === 'user' && Boolean(m.hasImage || m.imageThumb);
     if (hadImage) text = `[曾附图]${text ? ` ${text}` : ''}`;
     if (!text) continue;
     out.push({ role: m.role, content: text });
   }
-  const currentText = String(opts.currentText ?? '').replace(/\r\n/g, '\n').trim();
+  const currentText = String(opts.currentText ?? '')
+    .replace(/\r\n/g, '\n')
+    .trim();
   const imageUrl =
     typeof opts.currentImageDataUrl === 'string' &&
     /^data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]+$/i.test(opts.currentImageDataUrl)
@@ -253,13 +257,35 @@ export function createKitchenAiClient(deps: KitchenAiClientDeps) {
     const rawBase = typeof merged.baseUrl === 'string' ? merged.baseUrl.trim() : '';
     const config = sanitizeConfig(merged);
     if (!isValidBaseUrl(rawBase) || !isValidBaseUrl(config.baseUrl)) {
-      return { ok: false, models: [], total: 0, filtered: false, ms: 0, message: '请先填写正确的 Base URL' };
+      return {
+        ok: false,
+        models: [],
+        total: 0,
+        filtered: false,
+        ms: 0,
+        message: '请先填写正确的 Base URL',
+      };
     }
     if (!config.apiKey) {
-      return { ok: false, models: [], total: 0, filtered: false, ms: 0, message: '请先填写 API Key' };
+      return {
+        ok: false,
+        models: [],
+        total: 0,
+        filtered: false,
+        ms: 0,
+        message: '请先填写 API Key',
+      };
     }
     if (opts?.signal?.aborted) {
-      return { ok: false, aborted: true, models: [], total: 0, filtered: false, ms: 0, message: '已取消' };
+      return {
+        ok: false,
+        aborted: true,
+        models: [],
+        total: 0,
+        filtered: false,
+        ms: 0,
+        message: '已取消',
+      };
     }
     const started = nowMs();
     const fail = (message: string, aborted = false): FetchModelsResult => ({
@@ -288,7 +314,9 @@ export function createKitchenAiClient(deps: KitchenAiClientDeps) {
           return fail('当前网关未开放模型列表，可直接在输入框手输模型名称');
         }
         const detail = extractErrorDetail(res.body);
-        return fail(`获取模型失败（HTTP ${res.status}${detail ? ` · ${detail}` : ''}），可直接手输模型名称`);
+        return fail(
+          `获取模型失败（HTTP ${res.status}${detail ? ` · ${detail}` : ''}），可直接手输模型名称`,
+        );
       }
       let payload: unknown;
       try {
@@ -305,7 +333,14 @@ export function createKitchenAiClient(deps: KitchenAiClientDeps) {
         }
       }
       const ms = Math.max(1, Math.round(nowMs() - started));
-      return { ok: true, models, total: models.length, filtered, ms, message: `获取到 ${models.length} 个模型` };
+      return {
+        ok: true,
+        models,
+        total: models.length,
+        filtered,
+        ms,
+        message: `获取到 ${models.length} 个模型`,
+      };
     } catch (err) {
       if (isAbortError(err, opts?.signal)) return fail('已取消', true);
       return fail('获取模型失败，可直接手输模型名称');
@@ -330,7 +365,13 @@ export function createKitchenAiClient(deps: KitchenAiClientDeps) {
         signal: opts?.signal,
       });
       const ms = Math.max(1, Math.round(nowMs() - started));
-      return { ok: true, status: 200, ms, message: `连接成功 · ${ms} ms`, sample: sample.slice(0, 40) };
+      return {
+        ok: true,
+        status: 200,
+        ms,
+        message: `连接成功 · ${ms} ms`,
+        sample: sample.slice(0, 40),
+      };
     } catch (err) {
       const ms = Math.max(1, Math.round(nowMs() - started));
       if (isAbortError(err, opts?.signal)) {

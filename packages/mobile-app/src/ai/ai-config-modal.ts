@@ -304,9 +304,9 @@ export function createAiConfigModalController(deps: AiConfigModalDeps) {
       }
       deps.client.saveConfig({ baseUrl, apiKey, model, fetchedModels: fetchedModels.slice() });
       abortRequests();
-      (window as unknown as { BentoModal?: { close?: (force?: boolean) => void } }).BentoModal?.close?.(
-        true,
-      );
+      (
+        window as unknown as { BentoModal?: { close?: (force?: boolean) => void } }
+      ).BentoModal?.close?.(true);
       deps.onConfigChanged();
       deps.toast('已保存 AI 接口配置', 'success');
     });

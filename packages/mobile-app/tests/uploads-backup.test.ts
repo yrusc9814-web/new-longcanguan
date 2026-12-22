@@ -16,6 +16,8 @@ import { BUSINESS_TABLES, SYNC_OUTBOX_TABLE } from '../src/db/schema.js';
 import { createLocalApiRouter, type LocalApiRouter } from '../src/local-api/index.js';
 import { registerBackups } from '../src/modules/backup/index.js';
 import { BACKUP_SCHEMA_VERSION, type BackupManifest } from '../src/modules/backup/service.js';
+import { registerRecipes } from '../src/modules/recipes/index.js';
+import { registerRecipeCookCheckin } from '../src/modules/recipes/cook-checkin.js';
 import { registerSettings } from '../src/modules/settings/index.js';
 import { createSettingsService } from '../src/modules/settings/service.js';
 import { registerUploads } from '../src/modules/uploads/index.js';
@@ -78,6 +80,8 @@ function registerRoutes(
     },
     files,
   });
+  registerRecipes(router, async () => db);
+  registerRecipeCookCheckin(router, async () => db);
   registerSettings(router, settings);
 }
 
@@ -406,5 +410,136 @@ describe('POST /backups/restore：隔离校验与原子恢复', () => {
       'SELECT COUNT(*) AS count FROM "InventoryBatch"',
     );
     expect(row.count).toBe(0); // 原库本表为空且未被污染
+  });
+
+  it('v3.0 M6：6 图真实上传 + 同日多次 cook-checkin（第 7 图拦截）→ ZIP 备份导出 → 全新库无损恢复', async () => {
+    const createdRecipe = await call('/recipes', 'POST', {
+      name: '家常红烧肉',
+      category: '肉禽鲜香',
+    });
+    expect(createdRecipe.status).toBe(201);
+    const recipeId = ((await createdRecipe.json()) as { data: { id: string } }).data.id;
+
+    // 真实走 /uploads/images 上传 6 张图片并记录所有主图与缩略图路径
+    const uploadedUrls: string[] = [];
+    const uploadedPaths: string[] = [];
+    for (let i = 1; i <= 6; i += 1) {
+      const form = new FormData();
+      form.append(
+        'file',
+        new Blob([`cook-photo-payload-${i}-${'x'.repeat(i * 17)}`], { type: 'image/jpeg' }),
+        `dish-${i}.jpg`,
+      );
+      const up = await call('/uploads/images', 'POST', form);
+      expect(up.status).toBe(201);
+      const asset = ((await up.json()) as { data: { url: string; thumbnailUrl: string } }).data;
+      uploadedUrls.push(asset.url);
+      uploadedPaths.push(
+        asset.url.slice('/uploads/'.length),
+        asset.thumbnailUrl.slice('/uploads/'.length),
+      );
+    }
+
+    // 同日两次 cook-checkin：两次均 201 独立记录，第二次携带 6 张完整照片
+    const checkin1 = await call(`/recipes/${recipeId}/cook-checkin`, 'POST', {
+      recordDate: '2026-11-21',
+      mealType: 'LUNCH',
+      notes: '午饭试做',
+      photos: uploadedUrls.slice(0, 2),
+    });
+    expect(checkin1.status).toBe(201);
+
+    const checkin2 = await call(`/recipes/${recipeId}/cook-checkin`, 'POST', {
+      recordDate: '2026-11-21',
+      mealType: 'DINNER',
+      notes: '晚宴六图收尾',
+      photos: uploadedUrls,
+    });
+    expect(checkin2.status).toBe(201);
+    const checkin2Body = (await checkin2.json()) as {
+      data: { record: { id: string; photos: string[] } };
+    };
+    expect(checkin2Body.data.record.photos).toEqual(uploadedUrls);
+
+    // 超过 6 张必须 400 拦截
+    const overLimit = await call(`/recipes/${recipeId}/cook-checkin`, 'POST', {
+      recordDate: '2026-11-21',
+      mealType: 'DINNER',
+      photos: [...uploadedUrls, uploadedUrls[0]!],
+    });
+    expect(overLimit.status).toBe(400);
+
+    // 导出脱敏 ZIP 并恢复到全新的独立 DB + 独立文件目录
+    const zip = await exportZip();
+    const freshDb = await openDatabase({
+      driver: createNodeSqliteDriver({ path: ':memory:' }),
+      now: () => NOW,
+    });
+    const freshFiles = createMemoryUploadsFiles();
+    const freshSecurity = createMemoryAppSecurity(() => NOW.getTime());
+    const freshSession = createPinSession(freshSecurity, () => NOW.getTime());
+    const freshRouter = createLocalApiRouter({
+      readGateState: () =>
+        freshSecurity.getGateState().then((s) => ({
+          pendingWipe: s.lockedPendingWipe,
+          pinRequired: s.pinRequired,
+        })),
+      isPinTokenValid: freshSession.isValid,
+      now: () => NOW,
+    });
+    const freshHarness: Harness = { db: freshDb, router: freshRouter, files: freshFiles };
+    registerRoutes(freshHarness, freshSession);
+    try {
+      const auth1 = await freshRouter.handle(
+        new Request(`${ORIGIN}/api/v1/settings/high-risk/authorize`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ action: 'RESTORE' }),
+        }),
+      );
+      const auth1Body = (await auth1.json()) as { data: { token?: string; challenge?: string } };
+      let token = auth1Body.data.token;
+      if (!token) {
+        const auth2 = await freshRouter.handle(
+          new Request(`${ORIGIN}/api/v1/settings/high-risk/authorize`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              action: 'RESTORE',
+              challenge: auth1Body.data.challenge,
+              confirmation: 'RESTORE_LOCAL_DATA',
+            }),
+          }),
+        );
+        token = ((await auth2.json()) as { data: { token: string } }).data.token;
+      }
+
+      const restored = await freshRouter.handle(
+        new Request(`${ORIGIN}/api/v1/backups/restore`, {
+          method: 'POST',
+          headers: { 'X-High-Risk-Token': token },
+          body: restoreForm(zip),
+        }),
+      );
+      expect(restored.status).toBe(200);
+
+      const records = await freshDb.query<{
+        id: string;
+        notes: string | null;
+        photosJson: string | null;
+      }>('SELECT "id","notes","photosJson" FROM "MealRecord" ORDER BY "mealType"');
+      expect(records).toHaveLength(2);
+      const dinner = records.find((r) => r.id === checkin2Body.data.record.id)!;
+      expect(JSON.parse(dinner.photosJson ?? '[]')).toEqual(uploadedUrls);
+
+      // 6 张主图 + 6 张缩略图字节与原文件 100% 一致
+      for (const relPath of uploadedPaths) {
+        const orig = await harness.files.readFile({ path: relPath });
+        const after = await freshFiles.readFile({ path: relPath });
+        expect(after.data, relPath).toEqual(orig.data);
+      }
+    } finally {
+      await freshDb.close();
+    }
   });
 });

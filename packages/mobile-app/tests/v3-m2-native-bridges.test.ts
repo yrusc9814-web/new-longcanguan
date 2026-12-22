@@ -44,7 +44,12 @@ describe('M2 MapNavigation 桥接（堂食外部导航与外卖隔离）', () =>
     const controller = createMapNavigationController({
       isNativeAndroid: () => true,
       plugin: {
-        getAvailableApps: vi.fn(async () => ({ amap: true, baidu: false, tencent: false, geo: true })),
+        getAvailableApps: vi.fn(async () => ({
+          amap: true,
+          baidu: false,
+          tencent: false,
+          geo: true,
+        })),
         openMap: openNative,
       },
       openExternalWeb,
@@ -399,10 +404,16 @@ describe('M2 成员退出/撤权彻底清理 AI 隐私与草稿', () => {
         close: async () => undefined,
       }),
     }));
-    vi.doMock('../src/modules/backup/service.js', () => ({ recoverBackupFiles: async () => undefined }));
+    vi.doMock('../src/modules/backup/service.js', () => ({
+      recoverBackupFiles: async () => undefined,
+    }));
     vi.doMock('../src/native/app-security.js', () => ({
       appSecurity: {
-        getGateState: async () => ({ lockedPendingWipe: locked, pinRequired: false, pinUnlocked: false }),
+        getGateState: async () => ({
+          lockedPendingWipe: locked,
+          pinRequired: false,
+          pinUnlocked: false,
+        }),
         setGateState: async (u: { lockedPendingWipe?: boolean }) => {
           if (u.lockedPendingWipe !== undefined) locked = u.lockedPendingWipe;
           return { lockedPendingWipe: locked, pinRequired: false, pinUnlocked: false };
@@ -468,10 +479,16 @@ describe('M2 成员退出/撤权彻底清理 AI 隐私与草稿', () => {
         close: async () => undefined,
       }),
     }));
-    vi.doMock('../src/modules/backup/service.js', () => ({ recoverBackupFiles: async () => undefined }));
+    vi.doMock('../src/modules/backup/service.js', () => ({
+      recoverBackupFiles: async () => undefined,
+    }));
     vi.doMock('../src/native/app-security.js', () => ({
       appSecurity: {
-        getGateState: async () => ({ lockedPendingWipe: locked, pinRequired: false, pinUnlocked: false }),
+        getGateState: async () => ({
+          lockedPendingWipe: locked,
+          pinRequired: false,
+          pinUnlocked: false,
+        }),
         setGateState: async (u: { lockedPendingWipe?: boolean }) => {
           if (u.lockedPendingWipe !== undefined) locked = u.lockedPendingWipe;
           return { lockedPendingWipe: locked, pinRequired: false, pinUnlocked: false };

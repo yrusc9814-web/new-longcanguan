@@ -579,7 +579,7 @@ describe('#modalRecordForm 五星组件与拍立得（AC5 动效 #15）', () => 
     expect(body, '缺少 0..5 范围校验').toContain('value < 0 || value > 5');
   });
 
-  it('3 槽拍立得：index.html 与 adapter 双端共用 syncRecordPhotoSlotState', () => {
+  it('6 槽拍立得：index.html 与 adapter 双端共用 syncRecordPhotoSlotState', () => {
     const sync = functionSlice(
       'function syncRecordPhotoSlotState(',
       'window.syncRecordPhotoSlotState =',
@@ -640,8 +640,8 @@ describe('#modalRecordForm 五星组件与拍立得（AC5 动效 #15）', () => 
     expect(adapter, 'adapter 提交仍读 photoSlotView img[src]').toContain("?.getAttribute('src')");
   });
 
-  it('三槽结构：data-polaroid-index 1..3 + 空槽端平虚线上传槽 + 移除键 28px 有图态', () => {
-    for (const index of ['1', '2', '3']) {
+  it('六槽结构：data-polaroid-index 1..6 + 空槽端平虚线上传槽 + 移除键 28px 有图态', () => {
+    for (const index of ['1', '2', '3', '4', '5', '6']) {
       expect(modalSlice, `缺少相框 data-polaroid-index="${index}"`).toContain(
         `data-polaroid-index="${index}"`,
       );
@@ -768,7 +768,7 @@ describe('M5 独立交叉审核回归加固（T-VAN-280）', () => {
     );
   });
 
-  it('[MINOR-3] 脏检查快照纳入 select valueState 与三槽真实 img[src]', () => {
+  it('[MINOR-3] 脏检查快照纳入 select valueState 与六槽真实 img[src]', () => {
     const stateBody = functionSlice(
       'getFormCurrentState(formName) {',
       'isFormDirty(formName) {',
@@ -780,6 +780,7 @@ describe('M5 独立交叉审核回归加固（T-VAN-280）', () => {
     expect(stateBody, 'SELECT 快照未拼 value + valueState').toMatch(
       /\$\{el\.value\}@@\$\{el\.dataset\.valueState \|\| ''\}/,
     );
+    expect(stateBody, 'recordForm 照片快照未覆盖 6 槽').toContain('[0, 1, 2, 3, 4, 5]');
     expect(stateBody, 'recordForm 照片快照未读 DOM').toContain("'photoSlotView-' + i");
     expect(stateBody, 'recordForm 照片快照缺少 currentRecordPhotos 兜底').toContain(
       'currentRecordPhotos[i]',

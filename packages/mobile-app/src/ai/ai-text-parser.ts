@@ -18,7 +18,9 @@ export function splitLines(text: unknown): string[] {
 }
 
 export function stripListMarker(line: string): string {
-  return String(line || '').replace(/^\s*(?:[-*•]|\d+[.、)])\s*/, '').trim();
+  return String(line || '')
+    .replace(/^\s*(?:[-*•]|\d+[.、)])\s*/, '')
+    .trim();
 }
 
 export function extractMinutes(text: string, fallback: number | null): number | null {
@@ -209,7 +211,10 @@ function cleanItemToken(tok: string): string {
   let t = stripListMarker(tok);
   t = t.replace(/^(?:食材|配料|待买|备料|冰箱食材|冰箱|购物清单|清单)[：:]\s*/, '');
   t = t.replace(/^(?:把|将)\s*/, '');
-  t = t.replace(/\s*(?:放进冰箱|存入冰箱|放入冰箱|加入待买清单|加入待买|加入备料清单|加入备料|入库)\s*$/, '');
+  t = t.replace(
+    /\s*(?:放进冰箱|存入冰箱|放入冰箱|加入待买清单|加入待买|加入备料清单|加入备料|入库)\s*$/,
+    '',
+  );
   return t.trim();
 }
 
@@ -244,7 +249,8 @@ export function parseBatchItems(
     .filter(Boolean);
   const items: AiRecipeIngredient[] = [];
   for (const tok of tokens) {
-    if (/^(?:请|帮我|整理|入库|生成|卡片|清单|食材|待买|备料|冰箱|以下|这些|批量)/.test(tok)) continue;
+    if (/^(?:请|帮我|整理|入库|生成|卡片|清单|食材|待买|备料|冰箱|以下|这些|批量)/.test(tok))
+      continue;
     if (/帮我|入库|生成卡片|整理成|菜谱|好店/.test(tok)) continue;
     if (tok.length > 24) continue;
     const ing = parseIngredientToken(tok, ctx);

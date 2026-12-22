@@ -3224,6 +3224,9 @@
         window.syncRecordPhotoSlotState(slot, typeof value === 'string' && value !== '');
       }
     }
+    if (typeof window.syncRecordPhotoMeta === 'function') {
+      window.syncRecordPhotoMeta();
+    }
   }
   function installRecordPhotoCapture() {
     if (window.__google2RecordPhotoCapture) return;
@@ -3237,43 +3240,112 @@
       };
     }
     window.onRecordFileSelected = async (event) => {
-      const slot = Number(window.__google2CurrentUploadSlot ?? 0);
-      const file = event?.target?.files?.[0];
+      const files = Array.from(event?.target?.files || []);
+      const file = files[0];
       if (!file) return false;
       if (event.target) event.target.value = '';
-      recordPhotoGenerations[slot] += 1;
-      const generation = recordPhotoGenerations[slot];
-      try {
-        const compressed = await compressRecordPhoto(file, slot);
-        if (!compressed) throw new ApiError(422, 'RECORD_PHOTO_INVALID', '照片必须是 JPEG');
-        const preview = await new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = () => reject(reader.error || new Error('photo read failed'));
-          reader.readAsDataURL(compressed);
-        });
-        if (recordPhotoGenerations[slot] !== generation) return false;
-        recordPhotoSlots[slot] = compressed;
-        recordPhotoUploadCache[slot] = null;
-        const view = document.getElementById(`photoSlotView-${slot}`);
-        if (view) {
-          const image = document.createElement('img');
-          image.src = preview;
-          image.className = 'w-full h-full object-cover rounded-xl';
-          view.replaceChildren(image);
-          view.parentElement?.querySelector('button')?.classList.remove('hidden');
-          // 与 index.html:updatePhotoSlotPreview 共用同一拍立得 DOM 状态契约：
-          // 母节点 .m4-photo-slot 切有图微倾态 + 新选图弹性贴入类，view 内 img[src] 契约保持不变
-          if (typeof window.syncRecordPhotoSlotState === 'function') {
-            window.syncRecordPhotoSlotState(slot, true, { pop: true });
-          }
-        }
-        return true;
-      } catch (error) {
-        if (recordPhotoGenerations[slot] === generation) fail(error);
-        return false;
+      const startSlot = Math.max(
+        0,
+        Math.min(MAX_RECORD_PHOTOS - 1, Number(window.__google2CurrentUploadSlot ?? 0)),
+      );
+      const isSlotEmpty = (index) =>
+        !recordPhotoSlots[index] &&
+        document.getElementById(`photoSlotView-${index}`)?.querySelector('img') == null;
+      const targetSlots = [];
+      if (files.length === 1 || isSlotEmpty(startSlot)) {
+        targetSlots.push(startSlot);
       }
+      for (let i = 0; i < MAX_RECORD_PHOTOS && targetSlots.length < files.length; i += 1) {
+        if (!targetSlots.includes(i) && isSlotEmpty(i)) targetSlots.push(i);
+      }
+      let addedCount = 0;
+      for (let idx = 0; idx < Math.min(files.length, targetSlots.length); idx += 1) {
+        const slot = targetSlots[idx];
+        const file = files[idx];
+        recordPhotoGenerations[slot] += 1;
+        const generation = recordPhotoGenerations[slot];
+        try {
+          const compressed = await compressRecordPhoto(file, slot);
+          if (!compressed) throw new ApiError(422, 'RECORD_PHOTO_INVALID', '照片必须是 JPEG');
+          const preview = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(reader.error || new Error('photo read failed'));
+            reader.readAsDataURL(compressed);
+          });
+          if (recordPhotoGenerations[slot] !== generation) continue;
+          recordPhotoSlots[slot] = compressed;
+          recordPhotoUploadCache[slot] = null;
+          const view = document.getElementById(`photoSlotView-${slot}`);
+          if (view) {
+            const image = document.createElement('img');
+            image.src = preview;
+            image.className = 'w-full h-full object-cover rounded-xl';
+            view.replaceChildren(image);
+            const slotBox = view.closest?.('.m4-photo-slot') || view.parentElement;
+            slotBox?.querySelector('.m4-photo-remove')?.classList.remove('hidden');
+            slotBox?.querySelector('.po-promote-btn')?.remove();
+            if (slot > 0 && slotBox && typeof window.promoteRecordPhotoCover === 'function') {
+              const promote = document.createElement('button');
+              promote.type = 'button';
+              promote.className = 'po-promote-btn po-cover-pill';
+              promote.textContent = '设封面';
+              promote.style.cursor = 'pointer';
+              promote.style.border = '0';
+              promote.addEventListener('click', (ev) => {
+                ev.stopPropagation();
+                window.promoteRecordPhotoCover(slot);
+              });
+              slotBox.append(promote);
+            }
+            // 与 index.html:updatePhotoSlotPreview 共用同一拍立得 DOM 状态契约：
+            // 母节点 .m4-photo-slot 切有图微倾态 + 新选图弹性贴入类，view 内 img[src] 契约保持不变
+            if (typeof window.syncRecordPhotoSlotState === 'function') {
+              window.syncRecordPhotoSlotState(slot, true, { pop: true });
+            }
+          }
+          addedCount += 1;
+        } catch (error) {
+          if (recordPhotoGenerations[slot] === generation) fail(error);
+          return addedCount > 0;
+        }
+      }
+      if (typeof window.syncRecordPhotoMeta === 'function') {
+        window.syncRecordPhotoMeta();
+      }
+      return addedCount > 0;
     };
+    const originalPromote = window.promoteRecordPhotoCover;
+    if (typeof originalPromote === 'function') {
+      window.promoteRecordPhotoCover = (slot) => {
+        if (slot > 0 && slot < MAX_RECORD_PHOTOS) {
+          recordPhotoGenerations[0] += 1;
+          recordPhotoGenerations[slot] += 1;
+          const tmpFile = recordPhotoSlots[0];
+          recordPhotoSlots[0] = recordPhotoSlots[slot];
+          recordPhotoSlots[slot] = tmpFile;
+          const tmpCache = recordPhotoUploadCache[0];
+          recordPhotoUploadCache[0] = recordPhotoUploadCache[slot];
+          recordPhotoUploadCache[slot] = tmpCache;
+        }
+        const out = originalPromote(slot);
+        if (typeof window.syncRecordPhotoMeta === 'function') window.syncRecordPhotoMeta();
+        return out;
+      };
+    }
+    const originalClearAll = window.clearAllRecordPhotos;
+    if (typeof originalClearAll === 'function') {
+      window.clearAllRecordPhotos = () => {
+        for (let slot = 0; slot < MAX_RECORD_PHOTOS; slot += 1) {
+          recordPhotoGenerations[slot] += 1;
+          recordPhotoSlots[slot] = null;
+          recordPhotoUploadCache[slot] = null;
+        }
+        const out = originalClearAll();
+        if (typeof window.syncRecordPhotoMeta === 'function') window.syncRecordPhotoMeta();
+        return out;
+      };
+    }
     const originalRemove = window.removeRecordPhoto;
     if (typeof originalRemove === 'function') {
       window.removeRecordPhoto = async (event, slot) => {
@@ -3293,6 +3365,9 @@
           // 移除成功才统一收回拍立得有图态（空槽必须端平为虚线上传槽）
           if (typeof window.syncRecordPhotoSlotState === 'function') {
             window.syncRecordPhotoSlotState(slot, false);
+          }
+          if (typeof window.syncRecordPhotoMeta === 'function') {
+            window.syncRecordPhotoMeta();
           }
         }
         return result;
@@ -7977,6 +8052,19 @@
             })(),
             notes: readValue('formRecordNotes').trim(),
             photos: (() => {
+              const bySlot = [0, 1, 2, 3, 4, 5]
+                .map((slot) => ({
+                  slot,
+                  value:
+                    recordPhotoSlots[slot] ||
+                    document
+                      .getElementById(`photoSlotView-${slot}`)
+                      ?.querySelector('img')
+                      ?.getAttribute('src') ||
+                    null,
+                }))
+                .filter(({ value }) => Boolean(value));
+              if (bySlot.length > 0) return bySlot;
               if (typeof window.getRecordGalleryPhotos === 'function') {
                 const gallery = window.getRecordGalleryPhotos();
                 if (Array.isArray(gallery)) {
@@ -7986,17 +8074,7 @@
                     .filter(({ value }) => Boolean(value));
                 }
               }
-              return [0, 1, 2, 3, 4, 5]
-                .map(
-                  (slot) =>
-                    recordPhotoSlots[slot] ||
-                    document
-                      .getElementById(`photoSlotView-${slot}`)
-                      ?.querySelector('img')
-                      ?.getAttribute('src'),
-                )
-                .map((value, slot) => ({ value, slot }))
-                .filter(({ value }) => Boolean(value));
+              return [];
             })(),
           };
           payload.photos = await resolveRecordPhotos(payload.photos);

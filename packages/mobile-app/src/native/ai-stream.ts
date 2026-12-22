@@ -317,7 +317,9 @@ export function createAiStreamBridge(deps: AiStreamDeps): AiStreamClientBridge {
         const res = await fetchImpl(url, {
           method,
           headers,
-          ...(method === 'POST' && options.bodyJson !== undefined ? { body: options.bodyJson } : {}),
+          ...(method === 'POST' && options.bodyJson !== undefined
+            ? { body: options.bodyJson }
+            : {}),
           signal: controller.signal,
         });
         const body = await res.text().catch(() => '');

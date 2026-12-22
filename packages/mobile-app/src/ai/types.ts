@@ -148,11 +148,7 @@ export interface AiShoppingBatchCard extends AiCardBase {
   selected?: boolean[];
 }
 
-export type AiActionCard =
-  | AiRecipeCard
-  | AiStoreCard
-  | AiFridgeBatchCard
-  | AiShoppingBatchCard;
+export type AiActionCard = AiRecipeCard | AiStoreCard | AiFridgeBatchCard | AiShoppingBatchCard;
 
 export interface ParsedStreamBuffer {
   text: string;

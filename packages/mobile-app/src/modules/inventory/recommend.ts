@@ -527,8 +527,11 @@ export async function recommendFromInventory(
       const consumesRequested =
         requested.size === 0 ||
         items.some((item) => {
-          const resolvedId = resolveRecipeIngredientStock(item, byIngredient, byExactName)
-            .ingredientId;
+          const resolvedId = resolveRecipeIngredientStock(
+            item,
+            byIngredient,
+            byExactName,
+          ).ingredientId;
           return resolvedId !== null && requested.has(resolvedId);
         });
 

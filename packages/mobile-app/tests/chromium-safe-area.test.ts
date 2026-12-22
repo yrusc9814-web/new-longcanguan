@@ -5479,6 +5479,340 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(res.prepHasOverrideTag).toBe(true);
     expect(res.freeUnitDisablesQty, '选择适量/少许时必须禁用数量输入框').toBe(true);
   }, 120000);
+
+  // ==========================================================================
+  // M6（VAN-294）360×800 与 375×812 明暗双态全页/侧栏/弹窗无障碍与控制台零报错巡检
+  // ==========================================================================
+  it('M6-V3-AC1 360×800 与 375×812 明暗双态：4 主页 + 6 子页 + 抽屉 + 关键弹窗零溢出/零立碑断字/零控制台报错', async () => {
+    if (!requireRuntime()) return;
+
+    interface M6ViewportReport {
+      viewport: string;
+      theme: 'light' | 'dark';
+      pages: Array<{
+        route: string;
+        docOverflow: number;
+        tombstoneButtons: string[];
+      }>;
+      drawer: {
+        visibleWhenOpen: boolean;
+        stageClipped: boolean;
+        drawerOverflow: number;
+        closedCleanly: boolean;
+      };
+      modals: Array<{
+        name: string;
+        visible: boolean;
+        docOverflow: number;
+        modalOverflow: number;
+        tombstoneButtons: string[];
+      }>;
+      errors: string[];
+    }
+
+    const viewports: Array<{ w: number; h: number }> = [
+      { w: 360, h: 800 },
+      { w: 375, h: 812 },
+    ];
+
+    for (const vp of viewports) {
+      await setDeviceMetrics(vp.w, vp.h, true, 2);
+      await navigate(baseUrl);
+
+      const reports = await chrome!.ws.evaluate<M6ViewportReport[]>(`(async () => {
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=';
+          const errors = [];
+          const origConsoleError = console.error;
+          console.error = (...args) => {
+            errors.push('console.error: ' + args.map((a) => (a && a.message) ? a.message : String(a)).join(' '));
+            return origConsoleError.apply(console, args);
+          };
+          const onErr = (ev) => errors.push('error: ' + (ev.message || String(ev.error || 'unknown')));
+          const onRej = (ev) => errors.push('unhandledrejection: ' + String(ev.reason || 'unknown'));
+          window.addEventListener('error', onErr);
+          window.addEventListener('unhandledrejection', onRej);
+
+          // 拦截 /api/v1/taste-stats 与 /api/v1/diners 避免静态 dist 服务 404，同时驱动真实数据渲染
+          const rawFetch = window.fetch.bind(window);
+          window.fetch = async (input, init) => {
+            const url = typeof input === 'string' ? input : String(input?.url || '');
+            if (url.includes('/api/v1/taste-stats')) {
+              return new Response(JSON.stringify({
+                success: true,
+                data: {
+                  weekRange: { start: '2026-12-21', end: '2026-12-27' },
+                  homeCookCount: 4,
+                  eatOutCount: 2,
+                  totalMeals: 6,
+                  triedRecipeCount: 3,
+                  totalRecipeCount: 5,
+                  triedStoreCount: 2,
+                  totalStoreCount: 4,
+                  topRecipes: [{ id: 'r1', name: '番茄牛腩煲', count: 3, category: '暖胃炖菜' }],
+                  topStores: [{ id: 's1', name: '巷口烧腊档', count: 2, category: '粤式简餐' }],
+                  untriedRecipes: [{ id: 'r2', name: '清蒸鲈鱼', category: '鲜美水产' }],
+                  untriedStores: [{ id: 's2', name: '老城川菜馆', category: '川湘小厨' }],
+                  weekBars: [
+                    { date: '2026-12-21', label: '周一', isToday: false, homeCount: 1, eatOutCount: 0, total: 1 },
+                    { date: '2026-12-22', label: '周二', isToday: true, homeCount: 1, eatOutCount: 1, total: 2 },
+                    { date: '2026-12-23', label: '周三', isToday: false, homeCount: 1, eatOutCount: 0, total: 1 },
+                    { date: '2026-12-24', label: '周四', isToday: false, homeCount: 0, eatOutCount: 1, total: 1 },
+                    { date: '2026-12-25', label: '周五', isToday: false, homeCount: 1, eatOutCount: 0, total: 1 },
+                    { date: '2026-12-26', label: '周六', isToday: false, homeCount: 0, eatOutCount: 0, total: 0 },
+                    { date: '2026-12-27', label: '周日', isToday: false, homeCount: 0, eatOutCount: 0, total: 0 },
+                  ],
+                  photoRecordCount: 1,
+                  photoTotalCount: 2,
+                  photoWall: [
+                    { recordId: 'rec-p1', title: '番茄牛腩煲', recordDate: '2026-12-22', sourceType: 'HOMEMADE', coverPhoto: tinyPng, photos: [tinyPng, tinyPng], notes: '软烂入味' },
+                  ],
+                },
+              }), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            if (url.includes('/api/v1/diners')) {
+              return new Response(JSON.stringify({
+                success: true,
+                data: {
+                  items: [
+                    { id: 'd-1', name: '阿泽', active: true, tabooText: '香菜', allergyText: '花生', dislikes: '肥肉', tastePreferences: '微辣', notes: '', version: 1 },
+                    { id: 'd-2', name: '小满', active: false, tabooText: '', allergyText: '', dislikes: '', tastePreferences: '清淡', notes: '', version: 1 },
+                  ],
+                  total: 2, page: 1, pageSize: 100, totalPages: 1,
+                },
+              }), { status: 200, headers: { 'content-type': 'application/json' } });
+            }
+            return rawFetch(input, init);
+          };
+
+          const collectTombstoneButtons = (root) => {
+            if (!root) return [];
+            const bad = [];
+            for (const btn of root.querySelectorAll('button, a.btn, [role="button"]')) {
+              const cs = getComputedStyle(btn);
+              if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') continue;
+              const rect = btn.getBoundingClientRect();
+              if (rect.width <= 0 || rect.height <= 0) continue;
+              const label = (btn.innerText || '').replace(/\\s+/g, '').trim();
+              if (label.length < 2 || label.length > 8) continue;
+              const fs = Number.parseFloat(cs.fontSize) || 14;
+              // 多字短按钮宽度塌成单字宽（< 1.85em）且高度被撑成竖排立碑（> 2.9em）
+              if (rect.width < fs * 1.85 && rect.height > Math.max(fs * 2.9, 48)) {
+                bad.push(label + '(' + Math.round(rect.width) + 'x' + Math.round(rect.height) + ')');
+              }
+            }
+            return bad;
+          };
+
+          const routes = [
+            { route: 'home', panelId: 'page-home' },
+            { route: 'order', panelId: 'page-order' },
+            { route: 'utensils', panelId: 'page-utensils' },
+            { route: 'shopping', panelId: 'page-shopping' },
+            { route: 'ai', panelId: 'page-ai' },
+            { route: 'stats', panelId: 'page-stats' },
+            { route: 'family', panelId: 'page-settings' },
+            { route: 'diners', panelId: 'page-settings' },
+            { route: 'security', panelId: 'page-settings' },
+            { route: 'wheel', panelId: 'page-wheel' },
+          ];
+          const modalSpecs = [
+            { name: 'recipeForm', id: 'modalRecipeForm' },
+            { name: 'storeForm', id: 'modalStoreForm' },
+            { name: 'recordForm', id: 'modalRecordForm' },
+            { name: 'aiConfig', id: 'modalAiConfig' },
+            { name: 'dinerForm', id: 'modalDinerForm' },
+          ];
+
+          const out = [];
+          for (const theme of ['light', 'dark']) {
+            const errStart = errors.length;
+            window.setAppTheme(theme);
+            await wait(180);
+
+            const pages = [];
+            for (const item of routes) {
+              window.switchPage(item.route);
+              await wait(90);
+              const panel = document.getElementById(item.panelId);
+              pages.push({
+                route: item.route,
+                docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+                tombstoneButtons: collectTombstoneButtons(panel),
+              });
+            }
+
+            // 抽屉开合防半截白屏检查
+            window.switchPage('home');
+            await wait(60);
+            window.toggleDrawer(true);
+            await wait(320);
+            const drawerRoot = document.getElementById('mobileDrawerRoot');
+            const stage = document.getElementById('appStageShell');
+            const stageRect = stage.getBoundingClientRect();
+            const drawerVisibleWhenOpen = Boolean(window.DafanBackButtonHost?.getState?.()?.drawerVisible);
+            const stageClipped = stageRect.height < window.innerHeight * 0.72 || stageRect.top < -2;
+            const drawerOverflow = drawerRoot.scrollWidth - drawerRoot.clientWidth;
+            window.toggleDrawer(false);
+            await wait(340);
+            const closedCleanly = !window.DafanBackButtonHost?.getState?.()?.drawerVisible;
+
+            // 关键弹窗几何与立碑断字巡检
+            const modals = [];
+            for (const spec of modalSpecs) {
+              window.BentoModal.open(spec.name);
+              await wait(120);
+              const el = document.getElementById(spec.id);
+              const visible = Boolean(el && !el.classList.contains('hidden'));
+              const content = el?.querySelector('.modal-content, .sheet-card, .bento-modal-card') || el;
+              modals.push({
+                name: spec.name,
+                visible,
+                docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+                modalOverflow: content ? content.scrollWidth - content.clientWidth : 0,
+                tombstoneButtons: collectTombstoneButtons(el),
+              });
+              window.BentoModal.close(true);
+              await wait(120);
+            }
+
+            out.push({
+              viewport: window.innerWidth + 'x' + window.innerHeight,
+              theme,
+              pages,
+              drawer: { visibleWhenOpen: drawerVisibleWhenOpen, stageClipped, drawerOverflow, closedCleanly },
+              modals,
+              errors: errors.slice(errStart),
+            });
+          }
+
+          window.setAppTheme('light');
+          window.switchPage('home');
+          console.error = origConsoleError;
+          window.removeEventListener('error', onErr);
+          window.removeEventListener('unhandledrejection', onRej);
+          return out;
+        })()`);
+
+      for (const report of reports) {
+        const prefix = `M6-V3-AC1/${report.viewport}/${report.theme}`;
+        expect(report.errors, `${prefix} 控制台/运行时必须零错误`).toEqual([]);
+        for (const p of report.pages) {
+          expect(
+            p.docOverflow,
+            `${prefix}/${p.route} 存在横向溢出 ${p.docOverflow}px`,
+          ).toBeLessThanOrEqual(1);
+          expect(p.tombstoneButtons, `${prefix}/${p.route} 出现按钮立碑断字`).toEqual([]);
+        }
+        expect(report.drawer.visibleWhenOpen, `${prefix} 抽屉应成功打开`).toBe(true);
+        expect(report.drawer.stageClipped, `${prefix} 抽屉打开时舞台严禁半截裁切白屏`).toBe(false);
+        expect(report.drawer.drawerOverflow, `${prefix} 抽屉内部严禁横向溢出`).toBeLessThanOrEqual(
+          1,
+        );
+        expect(report.drawer.closedCleanly, `${prefix} 抽屉应干净关闭`).toBe(true);
+        for (const m of report.modals) {
+          expect(m.visible, `${prefix}/modal:${m.name} 应可见`).toBe(true);
+          expect(m.docOverflow, `${prefix}/modal:${m.name} 文档横向溢出`).toBeLessThanOrEqual(1);
+          expect(m.modalOverflow, `${prefix}/modal:${m.name} 弹窗内容横向溢出`).toBeLessThanOrEqual(
+            2,
+          );
+          expect(m.tombstoneButtons, `${prefix}/modal:${m.name} 按钮立碑断字`).toEqual([]);
+        }
+      }
+    }
+  }, 240000);
+
+  it('M6-V3-AC2 厨房小搭/美味统计/饭友子页 DOM 契约 + prefers-reduced-motion: reduce 平顺降级', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+
+    interface M6Ac2Result {
+      aiDockHidden: boolean;
+      aiKeyBtnExists: boolean;
+      aiSuggestionCount: number;
+      aiSuggestionsSingleLine: boolean;
+      aiConfigModalOpened: boolean;
+      recordPhotoSlotCount: number;
+      securityAiRowVisible: boolean;
+      reducedStageTransitionZero: boolean;
+      reducedPhotoPopNone: boolean;
+    }
+
+    await chrome!.ws.send('Emulation.setEmulatedMedia', {
+      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+    });
+    try {
+      const res = await chrome!.ws.evaluate<M6Ac2Result>(`(async () => {
+          const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+          window.switchPage('ai');
+          await wait(120);
+          const dock = document.querySelector('.mobile-floating-dock');
+          const aiDockHidden = !dock || getComputedStyle(dock).display === 'none';
+          const aiKeyBtnExists = Boolean(document.getElementById('aiKeyBtn'));
+          const pills = Array.from(document.querySelectorAll('#page-ai .ai-suggest-btn'));
+          const aiSuggestionsSingleLine = pills.every((p) => {
+            const rect = p.getBoundingClientRect();
+            const lh = Number.parseFloat(getComputedStyle(p).lineHeight) || 20;
+            return rect.height <= lh * 2.2;
+          });
+          window.BentoModal.open('aiConfig');
+          await wait(80);
+          const aiConfigModalOpened = !document.getElementById('modalAiConfig').classList.contains('hidden');
+          window.BentoModal.close(true);
+          await wait(80);
+
+          window.BentoModal.open('recordForm');
+          await wait(80);
+          const recordPhotoSlotCount = document.querySelectorAll('#modalRecordForm .m4-photo-slot').length;
+          window.BentoModal.close(true);
+          await wait(80);
+
+          window.switchPage('security');
+          await wait(80);
+          const aiRow = document.getElementById('settingsAiConfigRow');
+          const securityAiRowVisible = Boolean(aiRow && !aiRow.classList.contains('hidden') && getComputedStyle(aiRow).display !== 'none');
+
+          // prefers-reduced-motion: reduce 降级核验
+          const stageDur = getComputedStyle(document.getElementById('appStageShell')).transitionDuration
+            .split(',').map((s) => s.trim()).filter(Boolean)
+            .map((s) => (s.endsWith('ms') ? Number.parseFloat(s) / 1000 : Number.parseFloat(s)));
+          const reducedStageTransitionZero = stageDur.every((d) => d <= 0.001);
+          const slot0 = document.querySelector('#modalRecordForm .m4-photo-slot');
+          slot0?.classList.add('is-polaroid-pop');
+          const animName = slot0 ? getComputedStyle(slot0).animationName : 'none';
+          slot0?.classList.remove('is-polaroid-pop');
+          const reducedPhotoPopNone = animName === 'none';
+
+          window.switchPage('home');
+          return {
+            aiDockHidden,
+            aiKeyBtnExists,
+            aiSuggestionCount: pills.length,
+            aiSuggestionsSingleLine,
+            aiConfigModalOpened,
+            recordPhotoSlotCount,
+            securityAiRowVisible,
+            reducedStageTransitionZero,
+            reducedPhotoPopNone,
+          };
+        })()`);
+
+      expect(res.aiDockHidden, '厨房小搭页必须隐藏底栏 Dock').toBe(true);
+      expect(res.aiKeyBtnExists, '厨房小搭页顶栏必须有钥匙配置按钮').toBe(true);
+      expect(res.aiSuggestionCount, '厨房小搭欢迎胶囊应为 3 枚').toBe(3);
+      expect(res.aiSuggestionsSingleLine, '3 枚欢迎胶囊在 360px 必须单行不折行').toBe(true);
+      expect(res.aiConfigModalOpened, 'AI 模型配置弹窗必须能正常打开').toBe(true);
+      expect(res.recordPhotoSlotCount, '打卡表单必须具备 6 个照片相框').toBe(6);
+      expect(res.securityAiRowVisible, '数据安全子页必须露出 AI 模型设置入口').toBe(true);
+      expect(res.reducedStageTransitionZero, 'reduce 下主舞台过渡时长必须归零级').toBe(true);
+      expect(res.reducedPhotoPopNone, 'reduce 下拍立得贴入动画必须关闭').toBe(true);
+    } finally {
+      await chrome!.ws.send('Emulation.setEmulatedMedia', { features: [] });
+      await navigate(baseUrl);
+    }
+  }, 120000);
 });
 
 describe.skipIf(!enableChromiumSuite)('Chromium 环境门禁', () => {

@@ -1,4 +1,7 @@
-import { mergeStoreSelectionCustomNames, STORE_SELECTION_MAX_LENGTH } from '@dafan/shared/contracts';
+import {
+  mergeStoreSelectionCustomNames,
+  STORE_SELECTION_MAX_LENGTH,
+} from '@dafan/shared/contracts';
 import type { DatabaseClient, WriteTransaction } from '../../db/database.js';
 import { VersionConflictError } from '../../db/errors.js';
 import type { SqlValue } from '../../db/types.js';
