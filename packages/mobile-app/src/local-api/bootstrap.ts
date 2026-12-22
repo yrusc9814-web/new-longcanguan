@@ -1,6 +1,14 @@
 import { CapacitorSQLite } from '@capacitor-community/sqlite';
 import { App } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
+import {
+  FREE_MEAL_PLAN_DATE,
+  FREE_MEAL_PLAN_MEAL_TYPE,
+  decodeStoreSelection,
+  encodeStoreSelection,
+  isFreeMealPlanDate,
+  mergeStoreSelectionCustomNames,
+} from '@dafan/shared';
 import type {
   HouseholdIdentity,
   HouseholdInitRequest,
@@ -12,8 +20,11 @@ import type {
 import { openCapacitorDatabase } from '../db/index.js';
 import { recoverBackupFiles } from '../modules/backup/service.js';
 import { createSettingsService } from '../modules/settings/service.js';
+import { canConvertUnit, convertQuantity } from '../modules/units.js';
 import { aiStream, type AiStreamClientBridge } from '../native/ai-stream.js';
 import { appSecurity, type NativeMemberRemovedNotice } from '../native/app-security.js';
+import { formDraftStore, type FormDraftStore } from '../native/draft-store.js';
+import { imagePrepBridge, type ImagePrepBridge } from '../native/image-prep.js';
 import { mapNavigation, type MapNavigationController } from '../native/map-navigation.js';
 import {
   decideBackAction,
@@ -75,6 +86,18 @@ interface DafanNativeWindow {
   DafanBackupShare?: { exportBlob(blob: Blob): Promise<'shared' | 'downloaded'> };
   DafanMapNavigation?: MapNavigationController;
   DafanAiStream?: AiStreamClientBridge;
+  DafanImagePrep?: ImagePrepBridge;
+  DafanFormDrafts?: FormDraftStore;
+  DafanV3Contracts?: {
+    readonly FREE_MEAL_PLAN_DATE: typeof FREE_MEAL_PLAN_DATE;
+    readonly FREE_MEAL_PLAN_MEAL_TYPE: typeof FREE_MEAL_PLAN_MEAL_TYPE;
+    isFreeMealPlanDate: typeof isFreeMealPlanDate;
+    encodeStoreSelection: typeof encodeStoreSelection;
+    decodeStoreSelection: typeof decodeStoreSelection;
+    mergeStoreSelectionCustomNames: typeof mergeStoreSelectionCustomNames;
+    canConvertUnit: typeof canConvertUnit;
+    convertQuantity: typeof convertQuantity;
+  };
 }
 
 export const AI_CHAT_DB_NAME = 'dafan_v3_ai_chat_db';
@@ -176,6 +199,7 @@ async function clearWebViewData(): Promise<boolean> {
   const { cleared } = await appSecurity.clearWebViewData();
   if (!cleared) return false;
   try {
+    formDraftStore.clearAll();
     globalThis.localStorage?.clear();
     globalThis.sessionStorage?.clear();
   } catch {
@@ -524,6 +548,25 @@ const hostWindow = nativeWindow();
 if (hostWindow) {
   hostWindow.DafanMapNavigation = mapNavigation;
   hostWindow.DafanAiStream = aiStream;
+  hostWindow.DafanImagePrep = imagePrepBridge;
+  hostWindow.DafanFormDrafts = formDraftStore;
+  hostWindow.DafanV3Contracts = Object.freeze({
+    FREE_MEAL_PLAN_DATE,
+    FREE_MEAL_PLAN_MEAL_TYPE,
+    isFreeMealPlanDate,
+    encodeStoreSelection,
+    decodeStoreSelection,
+    mergeStoreSelectionCustomNames,
+    canConvertUnit,
+    convertQuantity,
+  });
+  try {
+    window.addEventListener(BEFORE_WIPE_EVENT, () => {
+      formDraftStore.clearAll();
+    });
+  } catch {
+    // ignore
+  }
 }
 if (isAndroid && typeof window !== 'undefined') {
   installSyncCacheRefresh(window);
@@ -541,5 +584,5 @@ void initializeGate()
   })
   .catch(() => undefined);
 globalThis.fetch = createLocalApiFetch({ router: localApi, nativeFetch });
-export { aiStream, mapNavigation };
+export { aiStream, formDraftStore, imagePrepBridge, mapNavigation };
 export type { NativeMemberRemovedNotice };

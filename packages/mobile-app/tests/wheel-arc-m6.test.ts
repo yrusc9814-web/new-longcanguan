@@ -95,8 +95,8 @@ interface ConfettiParticle {
   [key: string]: unknown;
 }
 
-/** 允许出现在彩屑函数源码内的主题色白名单（M6 Mossy/Meadow/Honey 语义色）。 */
-const CONFETTI_COLOR_WHITELIST = ['#1F4D40', '#8FCDB6', '#F2A65A', '#F8E098', '#7FB069', '#FDFCF7'];
+/** 允许出现在彩屑函数源码内的主题色白名单（v3.0 食欲暖色系：番茄陶土/蜂蜜杏/奶油黄/鼠尾草绿/白瓷）。 */
+const CONFETTI_COLOR_WHITELIST = ['#E4633A', '#F2A65A', '#F8E098', '#7FB069', '#FDFCF7', '#F6D776'];
 
 const PURE_FN_NAMES = [
   'wheelArcGeometry',
@@ -911,7 +911,7 @@ function createWheelStateVm(): WheelStateVm {
     Array,
     Set,
     Object,
-    WHEEL_MAX_CANDIDATES: 8,
+    WHEEL_MAX_CANDIDATES: 48,
     WHEEL_GO_LABEL: 'GO',
     WHEEL_IDLE_BOTTOM_LABEL: '开始推荐',
     WHEEL_MODE_LABELS: {

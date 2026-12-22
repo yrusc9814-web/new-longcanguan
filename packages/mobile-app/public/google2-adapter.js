@@ -664,6 +664,7 @@
     return text;
   }
   function mapStore(s) {
+    const pureTakeout = Boolean(s.supportsTakeout) && !s.supportsDineIn;
     return {
       ...s,
       // category 只来自后端 cuisine（nullable）：不再用 storeType 顶替，空即空
@@ -673,6 +674,8 @@
       phone: s.contact ?? '',
       hours: s.businessHours ?? '',
       dishes: s.recommendedDishes ?? '',
+      address: pureTakeout ? '' : (s.address ?? ''),
+      coverUrl: isSafeUploadedCoverUrl(s.imagePath) ? s.imagePath : null,
       // 纯文本图标槽位：/uploads/... 与历史裸文件名不参与文本渲染
       icon: textIcon(s.imagePath, '🍱'),
       history: Array.isArray(s.relatedRecords) ? s.relatedRecords.map(mapRecord) : [],
@@ -813,6 +816,7 @@
   function mapShoppingItem(item) {
     const unitLabel = UNIT_LABELS[item.unit] ?? '';
     const quantity = item.quantity ?? null;
+    const itemName = item.ingredientNameSnapshot || item.ingredientName || item.name || '';
     const amountText =
       typeof item.amountText === 'string' && item.amountText.trim() ? item.amountText.trim() : null;
     const quantityText = quantity == null ? '' : `${quantity}${unitLabel}`;
@@ -820,15 +824,17 @@
       ...item,
       unitKey: item.unit ?? null,
       unit: unitLabel,
-      // 名称只取纯食材名：绝不再把规格拼进名字
-      name: item.ingredientNameSnapshot || '',
+      // 名称只取纯食材名：同时兼容 Local API 的 ingredientName 与旧快照字段 ingredientNameSnapshot
+      name: itemName,
       amountText,
       quantity,
       // 自由规格优先展示（保留用户原文语义），无原文才用结构化 quantity+单位合成
       amount: amountText || quantityText,
       hasStructuredQuantity: quantity != null && Number(quantity) > 0 && item.unit != null,
-      category: normalizeIngredientCategory(item.category, item.ingredientNameSnapshot),
+      category: normalizeIngredientCategory(item.category, itemName),
       isChecked: !!item.completed,
+      userOverride: !!item.userOverride,
+      sourceType: item.sourceType || 'MANUAL',
       source: SHOPPING_SOURCE_LABELS[item.sourceType] || '备忘',
     };
   }
@@ -994,18 +1000,134 @@
       icon: '🍱',
     };
   }
+  const FREE_MEAL_PLAN_DATE = '9999-12-31';
+  const FREE_MEAL_PLAN_MEAL_TYPE = 'DINNER';
+  function encodeStoreSelectionLocal(input) {
+    if (typeof window.DafanV3Contracts?.encodeStoreSelection === 'function') {
+      return window.DafanV3Contracts.encodeStoreSelection(input);
+    }
+    const channel =
+      input?.channel === 'DINE_IN' || input?.channel === 'TAKEOUT' ? input.channel : undefined;
+    const seen = new Set();
+    const pickedDishes = [];
+    for (const raw of Array.isArray(input?.pickedDishes) ? input.pickedDishes : []) {
+      const name = typeof raw === 'string' ? raw.trim() : '';
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      pickedDishes.push(name);
+    }
+    if (!channel && pickedDishes.length === 0) return null;
+    const payload = channel ? { v: 1, channel, pickedDishes } : { v: 1, pickedDishes };
+    const serialized = JSON.stringify(payload);
+    if (serialized.length > 1000) {
+      throw new ApiError(422, 'STORE_SELECTION_TOO_LONG', '已选招牌菜过多，请精简后再保存');
+    }
+    return serialized;
+  }
+  function decodeStoreSelectionLocal(customName) {
+    if (typeof window.DafanV3Contracts?.decodeStoreSelection === 'function') {
+      return window.DafanV3Contracts.decodeStoreSelection(customName);
+    }
+    const trimmed = typeof customName === 'string' ? customName.trim() : '';
+    if (!trimmed) return { channel: null, pickedDishes: [], rawText: null };
+    if (trimmed.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && parsed.v === 1 && Array.isArray(parsed.pickedDishes)) {
+          const channel =
+            parsed.channel === 'DINE_IN' || parsed.channel === 'TAKEOUT' ? parsed.channel : null;
+          const seen = new Set();
+          const pickedDishes = [];
+          for (const raw of parsed.pickedDishes) {
+            const name = typeof raw === 'string' ? raw.trim() : '';
+            if (!name || seen.has(name)) continue;
+            seen.add(name);
+            pickedDishes.push(name);
+          }
+          return { channel, pickedDishes, rawText: null };
+        }
+      } catch {
+        // fallback to legacy plain text
+      }
+    }
+    return { channel: null, pickedDishes: [trimmed], rawText: trimmed };
+  }
+  function mapPlanItemEntry(item, index) {
+    if (item?.itemType === 'RECIPE') {
+      const recipe = item.recipe || null;
+      const recipeId = item.recipeId || recipe?.id || '';
+      return {
+        id: item.id || `pi-r-${index}`,
+        itemType: 'RECIPE',
+        kind: 'RECIPE',
+        recipeId,
+        storeId: null,
+        customName: null,
+        pickedDishes: [],
+        channel: 'cook',
+        storeType: null,
+        title: recipe?.name || '',
+        coverUrl: isSafeUploadedCoverUrl(recipe?.imagePath) ? recipe.imagePath : null,
+        icon: textIcon(recipe?.imagePath, '🥘'),
+        sortOrder: Number.isInteger(item.sortOrder) ? item.sortOrder : index,
+      };
+    }
+    if (item?.itemType === 'STORE') {
+      const store = item.store || null;
+      const storeId = item.storeId || store?.id || '';
+      const decoded = decodeStoreSelectionLocal(item.customName);
+      const inferredStoreType =
+        decoded.channel ||
+        (store?.supportsDineIn && !store?.supportsTakeout ? 'DINE_IN' : 'TAKEOUT');
+      const channel = inferredStoreType === 'DINE_IN' ? 'dinein' : 'takeout';
+      return {
+        id: item.id || `pi-s-${index}`,
+        itemType: 'STORE',
+        kind: 'STORE',
+        recipeId: null,
+        storeId,
+        customName: item.customName ?? null,
+        pickedDishes: decoded.pickedDishes,
+        selectedDishes: decoded.pickedDishes,
+        channel,
+        storeType: inferredStoreType,
+        title: store?.name || '',
+        coverUrl: isSafeUploadedCoverUrl(store?.imagePath) ? store.imagePath : null,
+        icon: textIcon(store?.imagePath, channel === 'dinein' ? '🍽️' : '🛵'),
+        sortOrder: Number.isInteger(item.sortOrder) ? item.sortOrder : index,
+      };
+    }
+    return {
+      id: item?.id || `pi-c-${index}`,
+      itemType: 'CUSTOM',
+      kind: 'CUSTOM',
+      recipeId: null,
+      storeId: null,
+      customName: item?.customName || '',
+      pickedDishes: [],
+      channel: 'cook',
+      storeType: null,
+      title: item?.customName || '',
+      coverUrl: null,
+      icon: '🍱',
+      sortOrder: Number.isInteger(item?.sortOrder) ? item.sortOrder : index,
+    };
+  }
   function mapPlan(p) {
-    const item = (p.items || [])[0];
+    const rawItems = Array.isArray(p.items) ? p.items : [];
+    const item = rawItems[0];
     const target = mapPlanItemTarget(item);
     const targetImagePath = item?.recipe?.imagePath ?? item?.store?.imagePath;
     return {
       ...p,
       date: p.planDate,
+      isFreePending: p.planDate === FREE_MEAL_PLAN_DATE,
       slot: MEAL_TYPE_LABELS[p.mealType] || p.mealType,
       time: p.time ?? null,
       subtext: p.subtext ?? null,
       linkedRecordId: p.linkedRecordId ?? '',
       isCompleted: p.status === 'COMPLETED',
+      planItems: rawItems.map((entry, idx) => mapPlanItemEntry(entry, idx)),
       ...target,
       title: p.title ?? null,
       // 计划自带 icon 为 null 时保持 null（后端 nullable 契约）；但目标是历史裸占位文件名
@@ -1070,6 +1192,7 @@
       throw new ApiError(422, 'RECORD_SATIETY_INVALID', '饱腹度必须是 3/5/7/8/10 之一，无法保存');
     return value;
   }
+  const MAX_RECORD_PHOTOS = 6;
   function mapRecord(r) {
     const item = (r.items || [])[0];
     return {
@@ -1096,7 +1219,11 @@
       satiety: r.satiety ?? null,
       cost: r.cost ?? null,
       notes: r.notes ?? null,
-      photos: Array.isArray(r.photos) ? r.photos.slice(0, 3) : r.imagePath ? [r.imagePath] : [],
+      photos: Array.isArray(r.photos)
+        ? r.photos.slice(0, MAX_RECORD_PHOTOS)
+        : r.imagePath
+          ? [r.imagePath]
+          : [],
       version: r.version,
     };
   }
@@ -1211,6 +1338,15 @@
         if (value !== undefined) body[canonical] = value;
       }
       if (own(store, 'menuItems')) body.menuItems = normalizeStoreMenuItems(store.menuItems);
+      const nextTakeout = own(body, 'supportsTakeout')
+        ? !!body.supportsTakeout
+        : !!existing?.supportsTakeout;
+      const nextDineIn = own(body, 'supportsDineIn')
+        ? !!body.supportsDineIn
+        : !!existing?.supportsDineIn;
+      if (nextTakeout && !nextDineIn) {
+        body.address = null;
+      }
       const dto = store.id
         ? await ApiClient.put(`/stores/${encodeURIComponent(store.id)}`, { ...body, version })
         : await ApiClient.post('/stores', body);
@@ -1229,9 +1365,22 @@
       if (!item) return;
       await ApiClient.delete(`/stores/${encodeURIComponent(id)}`, { version: item.version });
       service.data = service.data.filter((x) => x.id !== id);
+      window.DafanFormDrafts?.clear?.(`edit_STORE_${id}`);
+      window.removeEntityFromWheelExclusions?.('store', id);
+      await window.BentoService?.plans?.removeEntityFromPending?.('STORE', id).catch(() => false);
       emit('stores:changed');
       emit('favorites:changed');
       toast('店铺已删除', 'success');
+    };
+    service.storeCheckin = async (idOrStore) => {
+      const storeId = typeof idOrStore === 'object' ? idOrStore?.id : idOrStore;
+      if (!storeId) return toast('店铺不存在', 'error');
+      try {
+        const store = await service.getByIdRemote(storeId);
+        return window.BentoModal?.open('recordForm', { __storeCheckin: store });
+      } catch (error) {
+        return fail(error);
+      }
     };
     service.toggleFavorite = async (id) => {
       const item = service.getById(id);
@@ -1392,6 +1541,9 @@
         `/recipes/${encodeURIComponent(id)}?version=${encodeURIComponent(item.version)}`,
       );
       service.data = service.data.filter((x) => x.id !== id);
+      window.DafanFormDrafts?.clear?.(`edit_RECIPE_${id}`);
+      window.removeEntityFromWheelExclusions?.('recipe', id);
+      await window.BentoService?.plans?.removeEntityFromPending?.('RECIPE', id).catch(() => false);
       emit('recipes:changed');
       emit('favorites:changed');
       toast('菜谱已删除', 'success');
@@ -2075,6 +2227,32 @@
         return applyList(dto);
       }
     };
+    // v3.0 待吃餐单缺料批量补齐：复用保留端点 /replenish-recipe（sourceType: 'PLAN'），自动跳过手改锁定行
+    service.replenishPlan = async (planId, items) => {
+      const id = String(planId ?? '').trim();
+      if (!id) throw new ApiError(422, 'SHOPPING_ITEM_INVALID', '待吃餐单 ID 不能为空');
+      if (!Array.isArray(items) || items.length === 0)
+        throw new ApiError(422, 'SHOPPING_ITEM_INVALID', '补货项目不能为空');
+      const current = await ensureList();
+      const path = `/shopping-lists/${encodeURIComponent(current.id)}/replenish-recipe`;
+      const payloadFor = (version) => ({
+        version,
+        sourceType: 'PLAN',
+        planId: id,
+        sourceId: id,
+        items,
+      });
+      try {
+        const dto = await ApiClient.post(path, payloadFor(current.version));
+        return applyList(dto);
+      } catch (error) {
+        if (error?.status !== 409 || error?.code !== 'VERSION_CONFLICT') throw error;
+        const latest = await fetchListById(current.id);
+        applyList(latest);
+        const dto = await ApiClient.post(path, payloadFor(latest.version));
+        return applyList(dto);
+      }
+    };
     service.toggle = async (id) => {
       const item = service.getById(id);
       if (!item || !list) return;
@@ -2351,7 +2529,44 @@
       emit('plans:changed');
       return service.data;
     };
+    let activePendingPlanId = null;
+    const normalizePlanItemForBody = (entry, index) => {
+      if (entry?.itemType === 'RECIPE' && entry.recipeId) {
+        return {
+          itemType: 'RECIPE',
+          recipeId: String(entry.recipeId),
+          sortOrder: Number.isInteger(entry.sortOrder) ? entry.sortOrder : index,
+        };
+      }
+      if (entry?.itemType === 'STORE' && entry.storeId) {
+        const customName =
+          entry.customName !== undefined
+            ? entry.customName
+            : encodeStoreSelectionLocal({
+                channel: entry.storeType || (entry.channel === 'dinein' ? 'DINE_IN' : 'TAKEOUT'),
+                pickedDishes: entry.pickedDishes || [],
+              });
+        return {
+          itemType: 'STORE',
+          storeId: String(entry.storeId),
+          ...(customName ? { customName } : {}),
+          sortOrder: Number.isInteger(entry.sortOrder) ? entry.sortOrder : index,
+        };
+      }
+      if (entry?.itemType === 'CUSTOM' && String(entry.customName || '').trim()) {
+        return {
+          itemType: 'CUSTOM',
+          customName: String(entry.customName).trim(),
+          sortOrder: Number.isInteger(entry.sortOrder) ? entry.sortOrder : index,
+        };
+      }
+      return null;
+    };
     const planItemsFromTarget = (target) => {
+      if (Array.isArray(target?.items) && target.items.length > 0) {
+        const mapped = target.items.map(normalizePlanItemForBody).filter(Boolean);
+        if (mapped.length > 0) return mapped;
+      }
       if (target?.targetType === 'recipe' && target.targetId)
         return [{ itemType: 'RECIPE', recipeId: target.targetId, sortOrder: 0 }];
       if (target?.targetType === 'store' && target.targetId)
@@ -2363,9 +2578,9 @@
       );
     };
     const planBodyFromUi = (plan) => ({
-      planDate: plan.date,
+      planDate: plan.date || plan.planDate,
       mealType: (() => {
-        const mealType = toBackendMealType(plan.slot);
+        const mealType = toBackendMealType(plan.slot || plan.mealType);
         if (!mealType)
           throw new ApiError(422, 'PLAN_MEAL_TYPE_UNSUPPORTED', '餐次无法映射到后端枚举，无法保存');
         return mealType;
@@ -2384,33 +2599,401 @@
     service.getAll = () => service.data;
     service.getById = (id) => service.data.find((x) => x.id === id);
     service.reload = reload;
-    service.add = async (plan) => {
+    service.getActivePendingMeal = () => {
+      const list = Array.isArray(service.data) ? service.data : [];
+      if (activePendingPlanId) {
+        const pinned = list.find(
+          (p) => p && p.id === activePendingPlanId && !p.isCompleted && (p.planItems?.length || 0) > 0,
+        );
+        if (pinned) return pinned;
+      }
+      const freePlan = list.find(
+        (p) => p && !p.isCompleted && p.date === FREE_MEAL_PLAN_DATE && (p.planItems?.length || 0) > 0,
+      );
+      if (freePlan) {
+        activePendingPlanId = freePlan.id;
+        return freePlan;
+      }
+      const anyActive = list.find((p) => p && !p.isCompleted && (p.planItems?.length || 0) > 0);
+      if (anyActive) {
+        activePendingPlanId = anyActive.id;
+        return anyActive;
+      }
+      return null;
+    };
+    const addPlanRow = async (plan) => {
       const body = planBodyFromUi(plan);
       const mapped = mapPlan(await ApiClient.post('/plans', body));
       service.data = [mapped, ...service.data];
       emit('plans:changed');
-      toast(`已成功将排餐安排进【${mapped.slot}】！`, 'success');
+      if (plan?.silent !== true) toast(`已成功将排餐安排进【${mapped.slot}】！`, 'success');
+      return mapped;
+    };
+    const updatePlanRow = async (id, updates) => {
+      const existing = service.getById(id);
+      if (!existing) return null;
+      const body = {
+        version: existing.version,
+        ...planBodyFromUi({ ...existing, ...updates }),
+        ...(updates?.mergeConflict === true ? { mergeConflict: true } : {}),
+      };
+      const mapped = mapPlan(await ApiClient.put(`/plans/${encodeURIComponent(id)}`, body));
+      if (mapped.id !== id) {
+        service.data = service.data
+          .filter((x) => x.id !== id)
+          .map((x) => (x.id === mapped.id ? mapped : x));
+        if (!service.data.some((x) => x.id === mapped.id)) service.data = [mapped, ...service.data];
+        if (activePendingPlanId === id) activePendingPlanId = mapped.id;
+      } else {
+        service.data = service.data.map((x) => (x.id === mapped.id ? mapped : x));
+      }
+      emit('plans:changed');
+      if (updates?.silent !== true) toast('排餐计划已成功更新！', 'success');
+      return mapped;
+    };
+    service.add = async (plan) => {
+      await addPlanRow(plan);
       return true;
     };
     service.update = async (id, updates) => {
-      const existing = service.getById(id);
-      if (!existing) return false;
-      const body = { version: existing.version, ...planBodyFromUi({ ...existing, ...updates }) };
-      const mapped = mapPlan(await ApiClient.put(`/plans/${encodeURIComponent(id)}`, body));
-      service.data = service.data.map((x) => (x.id === mapped.id ? mapped : x));
-      emit('plans:changed');
-      toast('排餐计划已成功更新！', 'success');
-      return true;
+      const mapped = await updatePlanRow(id, updates);
+      return Boolean(mapped);
     };
-    service.delete = async (id) => {
+    service.delete = async (id, options) => {
       const item = service.getById(id);
       if (!item) return;
       await ApiClient.delete(
         `/plans/${encodeURIComponent(id)}?version=${encodeURIComponent(item.version)}`,
       );
       service.data = service.data.filter((x) => x.id !== id);
+      if (activePendingPlanId === id) activePendingPlanId = null;
       emit('plans:changed');
-      toast('计划已安全移除', 'success');
+      if (options?.silent !== true) toast('计划已安全移除', 'success');
+    };
+    service.togglePendingItem = async (input = {}) => {
+      const {
+        kind,
+        itemType,
+        id,
+        recipeId,
+        storeId,
+        storeType,
+        channel,
+        dishName,
+        pickedDishes,
+        dishes,
+        forceAdd,
+      } = input;
+      const targetKind = String(kind || itemType || (recipeId ? 'RECIPE' : 'STORE')).toUpperCase();
+      const targetId = String(id || (targetKind === 'RECIPE' ? recipeId : storeId) || '').trim();
+      const dishList = Array.isArray(pickedDishes)
+        ? pickedDishes
+        : Array.isArray(dishes)
+          ? dishes
+          : null;
+      const requestedStoreType = storeType || (channel === 'DINE_IN' || channel === 'dinein' ? 'DINE_IN' : channel === 'TAKEOUT' || channel === 'takeout' ? 'TAKEOUT' : null);
+      if (!targetId || (targetKind !== 'RECIPE' && targetKind !== 'STORE')) return null;
+      const active = service.getActivePendingMeal();
+      const currentItems = (active?.planItems || []).map((entry, idx) => ({
+        itemType: entry.itemType,
+        recipeId: entry.recipeId,
+        storeId: entry.storeId,
+        customName: entry.customName,
+        pickedDishes: Array.isArray(entry.pickedDishes) ? [...entry.pickedDishes] : [],
+        storeType: entry.storeType,
+        sortOrder: idx,
+      }));
+      let actionToast = '';
+      if (targetKind === 'RECIPE') {
+        const idx = currentItems.findIndex((x) => x.itemType === 'RECIPE' && x.recipeId === targetId);
+        if (idx >= 0) {
+          if (!forceAdd) {
+            currentItems.splice(idx, 1);
+            actionToast = '已移出待吃餐单';
+          }
+        } else {
+          currentItems.push({ itemType: 'RECIPE', recipeId: targetId, sortOrder: currentItems.length });
+          actionToast = '已加入待吃餐单';
+        }
+      } else {
+        const store = window.BentoService?.stores?.getById?.(targetId) || null;
+        const resolvedStoreType =
+          requestedStoreType === 'DINE_IN' || requestedStoreType === 'TAKEOUT'
+            ? requestedStoreType
+            : store?.supportsDineIn && !store?.supportsTakeout
+              ? 'DINE_IN'
+              : 'TAKEOUT';
+        const idx = currentItems.findIndex((x) => x.itemType === 'STORE' && x.storeId === targetId);
+        if (idx < 0) {
+          const initialDishes = Array.isArray(dishList)
+            ? dishList.filter(Boolean)
+            : dishName
+              ? [dishName]
+              : store?.menuItems?.[0]?.name
+                ? [store.menuItems[0].name]
+                : [];
+          currentItems.push({
+            itemType: 'STORE',
+            storeId: targetId,
+            storeType: resolvedStoreType,
+            pickedDishes: initialDishes,
+            customName: encodeStoreSelectionLocal({
+              channel: resolvedStoreType,
+              pickedDishes: initialDishes,
+            }),
+            sortOrder: currentItems.length,
+          });
+          actionToast = `已将「${store?.name || '好店'}」加入待吃餐单`;
+        } else if (dishName) {
+          const arr = Array.isArray(currentItems[idx].pickedDishes)
+            ? [...currentItems[idx].pickedDishes]
+            : [];
+          const dIdx = arr.indexOf(dishName);
+          if (dIdx >= 0 && !forceAdd) arr.splice(dIdx, 1);
+          else if (dIdx < 0) arr.push(dishName);
+          if (arr.length === 0) {
+            currentItems.splice(idx, 1);
+            actionToast = '已移出待吃餐单';
+          } else {
+            currentItems[idx].pickedDishes = arr;
+            currentItems[idx].storeType = resolvedStoreType;
+            currentItems[idx].customName = encodeStoreSelectionLocal({
+              channel: resolvedStoreType,
+              pickedDishes: arr,
+            });
+            actionToast = dIdx >= 0 ? `已取消「${dishName}」` : `已勾选「${dishName}」`;
+          }
+        } else if (Array.isArray(dishList) && dishList.length > 0) {
+          const merged = Array.from(
+            new Set([...(currentItems[idx].pickedDishes || []), ...dishList.filter(Boolean)]),
+          );
+          currentItems[idx].pickedDishes = merged;
+          currentItems[idx].storeType = resolvedStoreType;
+          currentItems[idx].customName = encodeStoreSelectionLocal({
+            channel: resolvedStoreType,
+            pickedDishes: merged,
+          });
+          actionToast = `已更新「${store?.name || '好店'}」待吃菜品`;
+        } else if (!forceAdd) {
+          currentItems.splice(idx, 1);
+          actionToast = '已移出待吃餐单';
+        }
+      }
+      if (!active) {
+        if (currentItems.length === 0) return null;
+        const created = await addPlanRow({
+          date: FREE_MEAL_PLAN_DATE,
+          slot: FREE_MEAL_PLAN_MEAL_TYPE,
+          time: null,
+          title: null,
+          subtext: null,
+          dinerCount: Math.max(1, activeDiners.length || 1),
+          items: currentItems,
+          silent: true,
+        });
+        activePendingPlanId = created?.id || null;
+        if (actionToast) toast(actionToast, 'success');
+        return created;
+      }
+      if (currentItems.length === 0) {
+        await service.delete(active.id, { silent: true });
+        if (actionToast) toast(actionToast, 'info');
+        return null;
+      }
+      const updated = await updatePlanRow(active.id, {
+        items: currentItems,
+        silent: true,
+      });
+      if (actionToast) toast(actionToast, 'success');
+      return updated;
+    };
+    service.updatePendingSchedule = async (planIdOrOpts, maybeOpts) => {
+      const opts =
+        typeof planIdOrOpts === 'string' && maybeOpts && typeof maybeOpts === 'object'
+          ? maybeOpts
+          : planIdOrOpts && typeof planIdOrOpts === 'object'
+            ? planIdOrOpts
+            : {};
+      const active =
+        (typeof planIdOrOpts === 'string' ? service.getById(planIdOrOpts) : null) ||
+        service.getActivePendingMeal();
+      if (!active) return null;
+      const nextDate = opts.planDate || opts.date || FREE_MEAL_PLAN_DATE;
+      const rawMeal = opts.mealType || opts.slot;
+      const nextMealType =
+        !rawMeal || rawMeal === '自由' || nextDate === FREE_MEAL_PLAN_DATE
+          ? FREE_MEAL_PLAN_MEAL_TYPE
+          : rawMeal;
+      const nextTime = nextDate === FREE_MEAL_PLAN_DATE ? null : (opts.time || null);
+      const updated = await updatePlanRow(active.id, {
+        date: nextDate,
+        slot: nextMealType,
+        time: nextTime,
+        items: active.planItems,
+        mergeConflict: true,
+        silent: true,
+      });
+      if (updated?.id) activePendingPlanId = updated.id;
+      return updated;
+    };
+    service.clearPendingMeal = async (planId) => {
+      const active = (planId ? service.getById(planId) : null) || service.getActivePendingMeal();
+      if (!active) return false;
+      await service.delete(active.id, { silent: true });
+      toast('已清空待吃餐单', 'info');
+      return true;
+    };
+    service.removeEntityFromPending = async (kind, entityId) => {
+      const active = service.getActivePendingMeal();
+      if (!active) return false;
+      const k = String(kind || '').toUpperCase();
+      const remaining = (active.planItems || []).filter((entry) => {
+        if (k === 'RECIPE') return !(entry.itemType === 'RECIPE' && entry.recipeId === entityId);
+        if (k === 'STORE') return !(entry.itemType === 'STORE' && entry.storeId === entityId);
+        return true;
+      });
+      if (remaining.length === (active.planItems || []).length) return false;
+      if (remaining.length === 0) {
+        await service.delete(active.id, { silent: true });
+      } else {
+        await updatePlanRow(active.id, { items: remaining, silent: true });
+      }
+      return true;
+    };
+    service.finishPendingMeal = async (planIdOrOpts = {}, maybeOpts) => {
+      const opts =
+        typeof planIdOrOpts === 'string' && maybeOpts && typeof maybeOpts === 'object'
+          ? maybeOpts
+          : planIdOrOpts && typeof planIdOrOpts === 'object'
+            ? planIdOrOpts
+            : {};
+      const {
+        photos = [],
+        notes = '',
+        deductStock = true,
+        deductions = [],
+        recordDate,
+        mealType,
+      } = opts;
+      const active =
+        (typeof planIdOrOpts === 'string' ? service.getById(planIdOrOpts) : null) ||
+        service.getActivePendingMeal();
+      if (!active || !(active.planItems?.length > 0)) {
+        throw new ApiError(422, 'PENDING_MEAL_EMPTY', '待吃餐单是空的');
+      }
+      const dateStr = recordDate || localDateKey(0);
+      const backendMealType =
+        toBackendMealType(mealType) ||
+        (active.isFreePending ? 'DINNER' : toBackendMealType(active.mealType || active.slot) || 'DINNER');
+      const uploadedPhotos = [];
+      for (const entry of (Array.isArray(photos) ? photos : []).slice(0, MAX_RECORD_PHOTOS)) {
+        if (!entry) continue;
+        if (typeof entry === 'string' && isSafeUploadedCoverUrl(entry)) {
+          if (!uploadedPhotos.includes(entry)) uploadedPhotos.push(entry);
+          continue;
+        }
+        const url = await uploadStandaloneImageFile(entry);
+        if (url && !uploadedPhotos.includes(url)) uploadedPhotos.push(url);
+      }
+      const photoList = uploadedPhotos.length ? uploadedPhotos : null;
+      const noteText = String(notes || '').trim() || null;
+      const dinerIds = activeDiners.map((d) => d.id);
+      const createdRecords = [];
+      const recipeItems = active.planItems.filter((it) => it.itemType === 'RECIPE' && it.recipeId);
+      const storeItems = active.planItems.filter((it) => it.itemType === 'STORE' && it.storeId);
+      for (const item of recipeItems) {
+        const recipe = window.BentoService?.recipes?.getById?.(item.recipeId) || null;
+        const result = await ApiClient.post(
+          `/recipes/${encodeURIComponent(item.recipeId)}/cook-checkin`,
+          {
+            recordDate: dateStr,
+            mealType: backendMealType,
+            sourceType: 'HOMEMADE',
+            title: recipe?.name || item.title || '在家下厨',
+            photos: photoList,
+            notes: noteText,
+            dinerIds,
+          },
+        );
+        if (result?.record) {
+          const mapped = mapRecord(result.record);
+          mapped.recipeId = item.recipeId;
+          createdRecords.push(mapped);
+        }
+      }
+      for (const item of storeItems) {
+        const store = window.BentoService?.stores?.getById?.(item.storeId) || null;
+        const sourceType = item.storeType === 'TAKEOUT' ? 'TAKEOUT' : 'DINE_IN';
+        const customName =
+          item.customName ||
+          encodeStoreSelectionLocal({ channel: sourceType, pickedDishes: item.pickedDishes || [] });
+        const dto = await ApiClient.post('/records', {
+          recordDate: dateStr,
+          mealType: backendMealType,
+          sourceType,
+          status: 'CONFIRMED',
+          title: store?.name || item.title || (sourceType === 'TAKEOUT' ? '外卖好店' : '堂食餐厅'),
+          photos: photoList,
+          notes: noteText,
+          dinerIds,
+          items: [
+            {
+              itemType: 'STORE',
+              storeId: item.storeId,
+              ...(customName ? { customName } : {}),
+              sortOrder: 0,
+            },
+          ],
+        });
+        if (dto) createdRecords.push(mapRecord(dto));
+      }
+      let deductedCount = 0;
+      if (deductStock && Array.isArray(deductions) && deductions.length > 0) {
+        for (const d of deductions) {
+          const ingId = String(d?.ingredientId || '').trim();
+          const qty = Number(d?.deductInStockUnit ?? d?.quantity);
+          const unit = toBackendUnit(d?.stockUnit ?? d?.unit);
+          if (!ingId || !(qty > 0) || !unit) continue;
+          try {
+            const latest =
+              (await window.BentoService?.pantry?.getByIdRemote?.(ingId)) ||
+              window.BentoService?.pantry?.getById?.(ingId);
+            if (!latest || !(Number(latest.stock) > 0)) continue;
+            const capped = Math.min(qty, Number(latest.stock));
+            if (!(capped > 0)) continue;
+            await ApiClient.post(`/ingredients/${encodeURIComponent(ingId)}/consume`, {
+              mode: 'QUANTITY',
+              ingredientVersion: latest.version,
+              quantity: Math.round(capped * 1000) / 1000,
+              unit: latest.unitKey || unit,
+            });
+            deductedCount += 1;
+          } catch {
+            // 单项扣库失败或已耗尽不阻塞整餐打卡记录
+          }
+        }
+      }
+      await service.delete(active.id, { silent: true });
+      const recordsService = window.BentoService?.records;
+      if (recordsService && createdRecords.length > 0) {
+        const existingIds = new Set(createdRecords.map((r) => r.id));
+        recordsService.data = [
+          ...createdRecords,
+          ...(recordsService.data || []).filter((r) => !existingIds.has(r.id)),
+        ];
+        emit('records:changed');
+      }
+      await Promise.allSettled([
+        window.BentoService?.pantry?.reload?.(),
+        window.BentoService?.recipes?.reload?.(),
+        window.BentoService?.stores?.reload?.(),
+      ]);
+      markDashboardDirty();
+      return {
+        recordsCount: createdRecords.length,
+        deductedCount,
+        photos: uploadedPhotos,
+      };
     };
     service.remove = service.delete;
     // 打卡结果提示必须与实际记录状态一致：DRAFT 是待确认草稿（不计入统计），
@@ -2484,23 +3067,75 @@
     };
     return reload;
   }
-  const recordPhotoSlots = [null, null, null];
-  const recordPhotoGenerations = [0, 0, 0];
-  const recordPhotoUploadCache = [null, null, null];
-  function dataUrlToJpegFile(dataUrl, slot) {
-    const match = /^data:([^;,]+);base64,(.*)$/.exec(String(dataUrl || ''));
-    if (!match || match[1].toLowerCase() !== 'image/jpeg') return null;
+  const UPLOAD_IMAGE_MIME = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+  const recordPhotoSlots = [null, null, null, null, null, null];
+  const recordPhotoGenerations = [0, 0, 0, 0, 0, 0];
+  const recordPhotoUploadCache = [null, null, null, null, null, null];
+  function dataUrlToImageFile(dataUrl, slot) {
+    const match = /^data:(image\/(?:jpeg|jpg|webp|png));base64,(.*)$/i.exec(String(dataUrl || ''));
+    if (!match) return null;
+    const mime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+    const ext = mime === 'image/webp' ? 'webp' : mime === 'image/png' ? 'png' : 'jpg';
     const binary = atob(match[2]);
     const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-    return new File([bytes], `record-${slot + 1}.jpg`, { type: 'image/jpeg' });
+    return new File([bytes], `record-${slot + 1}.${ext}`, { type: mime });
+  }
+  async function prepareUploadFile(file, fallbackName = 'photo') {
+    if (!(file instanceof Blob)) {
+      throw new ApiError(422, 'RECORD_PHOTO_INVALID', '无效的图片文件');
+    }
+    if (typeof window.DafanImagePrep?.prepareImageForUpload === 'function') {
+      try {
+        return await window.DafanImagePrep.prepareImageForUpload(file, {
+          fileName: file.name || fallbackName,
+        });
+      } catch (error) {
+        throw new ApiError(
+          422,
+          'IMAGE_PREP_FAILED',
+          error instanceof Error ? error.message : '图片预压缩失败，请换一张重试',
+        );
+      }
+    }
+    return file;
+  }
+  async function uploadStandaloneImageFile(input, meta) {
+    if (typeof input === 'string' && isSafeUploadedCoverUrl(input)) return input;
+    const rawFile =
+      input instanceof Blob
+        ? input
+        : typeof input === 'string'
+          ? dataUrlToImageFile(input, 0)
+          : null;
+    if (!rawFile) throw new ApiError(422, 'RECORD_PHOTO_INVALID', '照片格式无效');
+    const prepared = await prepareUploadFile(rawFile, rawFile.name || 'checkin-photo');
+    const mime = String(prepared.type || '').toLowerCase();
+    if (!UPLOAD_IMAGE_MIME.has(mime)) {
+      throw new ApiError(422, 'RECORD_PHOTO_INVALID', '照片仅支持 JPG / PNG / WebP');
+    }
+    const ext = mime === 'image/webp' ? 'webp' : mime === 'image/png' ? 'png' : 'jpg';
+    const form = new FormData();
+    form.append('file', prepared, prepared.name || `photo.${ext}`);
+    if (meta?.recipeId) form.append('recipeId', String(meta.recipeId));
+    if (meta?.storeId) form.append('storeId', String(meta.storeId));
+    if (meta?.mealRecordId) form.append('mealRecordId', String(meta.mealRecordId));
+    const asset = await ApiClient.request('/uploads/images', { method: 'POST', body: form });
+    if (!isSafeUploadedCoverUrl(asset?.url)) {
+      throw new ApiError(422, 'UPLOAD_URL_INVALID', '上传返回的图片地址不可用，请重试');
+    }
+    return asset.url;
   }
   async function uploadRecordPhoto(file, slot, generation) {
-    if (!(file instanceof Blob) || file.type !== 'image/jpeg')
-      throw new ApiError(422, 'RECORD_PHOTO_INVALID', '照片必须是 JPEG');
+    const mime = String(file?.type || '').toLowerCase();
+    if (!(file instanceof Blob) || !UPLOAD_IMAGE_MIME.has(mime))
+      throw new ApiError(422, 'RECORD_PHOTO_INVALID', '照片仅支持 JPG / PNG / WebP');
     const cached = recordPhotoUploadCache[slot];
     if (cached && cached.generation === generation && cached.file === file) return cached.url;
+    const prepared = await prepareUploadFile(file, `record-${slot + 1}`);
+    const outMime = String(prepared.type || '').toLowerCase();
+    const ext = outMime === 'image/webp' ? 'webp' : outMime === 'image/png' ? 'png' : 'jpg';
     const form = new FormData();
-    form.append('file', file, `record-${slot + 1}.jpg`);
+    form.append('file', prepared, prepared.name || `record-${slot + 1}.${ext}`);
     const asset = await ApiClient.request('/uploads/images', { method: 'POST', body: form });
     if (recordPhotoGenerations[slot] !== generation)
       throw new ApiError(409, 'RECORD_PHOTO_CHANGED', '照片已被替换');
@@ -2509,29 +3144,32 @@
   }
   async function resolveRecordPhotos(photos) {
     const entries = (Array.isArray(photos) ? photos : [])
-      .slice(0, 3)
+      .slice(0, MAX_RECORD_PHOTOS)
       .map((entry, index) => (typeof entry === 'object' ? entry : { value: entry, slot: index }))
       .filter(({ value }) => Boolean(value));
     const result = [];
     for (const { value, slot } of entries) {
       if (typeof value === 'string' && value.startsWith('/uploads/')) {
-        result.push(value);
+        if (!result.includes(value)) result.push(value);
         continue;
       }
-      const generation = recordPhotoGenerations[slot];
+      const generation = recordPhotoGenerations[slot] ?? 0;
       const file =
-        value instanceof Blob ? value : recordPhotoSlots[slot] || dataUrlToJpegFile(value, slot);
-      if (!file) throw new ApiError(422, 'RECORD_PHOTO_INVALID', '照片必须是 JPEG');
+        value instanceof Blob ? value : recordPhotoSlots[slot] || dataUrlToImageFile(value, slot);
+      if (!file) throw new ApiError(422, 'RECORD_PHOTO_INVALID', '照片仅支持 JPG / PNG / WebP');
       const uploaded = await uploadRecordPhoto(file, slot, generation);
-      result.push(uploaded);
+      if (!result.includes(uploaded)) result.push(uploaded);
     }
     return result;
   }
   async function compressRecordPhoto(file, slot) {
     if (!(file instanceof Blob)) return null;
+    if (typeof window.DafanImagePrep?.prepareImageForUpload === 'function') {
+      return prepareUploadFile(file, `record-${slot + 1}`);
+    }
     if (typeof window.compressImage === 'function') {
       const result = await window.compressImage(file);
-      if (typeof result === 'string') return dataUrlToJpegFile(result, slot);
+      if (typeof result === 'string') return dataUrlToImageFile(result, slot);
       if (result instanceof Blob) {
         const data = await new Promise((resolve, reject) => {
           const reader = new FileReader();
@@ -2539,7 +3177,7 @@
           reader.onerror = () => reject(reader.error || new Error('photo read failed'));
           reader.readAsDataURL(result);
         });
-        return dataUrlToJpegFile(data, slot);
+        return dataUrlToImageFile(data, slot);
       }
     }
     const data = await new Promise((resolve, reject) => {
@@ -2548,7 +3186,8 @@
       reader.onerror = () => reject(reader.error || new Error('photo read failed'));
       reader.readAsDataURL(file);
     });
-    if (String(data).startsWith('data:image/jpeg')) return dataUrlToJpegFile(data, slot);
+    if (/^data:image\/(?:jpeg|webp|png);base64,/i.test(String(data)))
+      return dataUrlToImageFile(data, slot);
     if (typeof Image === 'undefined' || typeof document?.createElement !== 'function') return null;
     const image = await new Promise((resolve, reject) => {
       const node = new Image();
@@ -2560,10 +3199,10 @@
     canvas.width = image.naturalWidth || image.width;
     canvas.height = image.naturalHeight || image.height;
     canvas.getContext('2d').drawImage(image, 0, 0);
-    return dataUrlToJpegFile(canvas.toDataURL('image/jpeg', 0.86), slot);
+    return dataUrlToImageFile(canvas.toDataURL('image/jpeg', 0.85), slot);
   }
   function resetRecordPhotoState(photos = []) {
-    for (let slot = 0; slot < 3; slot += 1) {
+    for (let slot = 0; slot < MAX_RECORD_PHOTOS; slot += 1) {
       recordPhotoGenerations[slot] += 1;
       recordPhotoSlots[slot] = null;
       recordPhotoUploadCache[slot] = null;
@@ -2571,10 +3210,10 @@
       if (typeof value === 'string' && value.startsWith('/uploads/'))
         recordPhotoSlots[slot] = value;
     }
-    // 与 index.html 的拍立得状态共用同一约定：按本次打开的真实照片来源复位三槽有图态，
+    // 与 index.html 的拍立得状态共用同一约定：按本次打开的真实照片来源复位各槽有图态，
     // 避免「先一律置空、再由 updatePhotoSlotPreview 重设」造成的瞬时状态不一致。
     if (typeof window.syncRecordPhotoSlotState === 'function') {
-      for (let slot = 0; slot < 3; slot += 1) {
+      for (let slot = 0; slot < MAX_RECORD_PHOTOS; slot += 1) {
         const value = photos[slot];
         window.syncRecordPhotoSlotState(slot, typeof value === 'string' && value !== '');
       }
@@ -2787,26 +3426,34 @@
   }
   async function handleRecipeCoverFileSelected(event) {
     const input = event?.target || document.getElementById('recipeCoverFileInput');
-    const file = input?.files?.[0] || null;
+    const rawFile = input?.files?.[0] || null;
     // 输入控件的 value 必须立刻清空：同一文件重选也能再次触发 change
     if (input) input.value = '';
-    if (!file) return false;
-    const type = String(file.type || '').toLowerCase();
+    if (!rawFile) return false;
+    const type = String(rawFile.type || '').toLowerCase();
     if (!RECIPE_COVER_MIME.has(type)) {
       toast('封面仅支持 JPG / PNG / WEBP 图片', 'error');
       return false;
     }
-    if (!(Number(file.size) > 0) || Number(file.size) > RECIPE_COVER_MAX_BYTES) {
-      toast('封面图片不能超过 8MB', 'error');
+    if (!(Number(rawFile.size) > 0)) {
+      toast('封面图片无效', 'error');
       return false;
     }
     recipeCoverState.generation += 1;
     const generation = recipeCoverState.generation;
     releaseRecipeCoverPreview();
-    recipeCoverState.file = file;
     recipeCoverState.removed = false;
     recipeCoverState.uploadCache = null;
     try {
+      const file =
+        typeof window.DafanImagePrep?.prepareImageForUpload === 'function'
+          ? await prepareUploadFile(rawFile, rawFile.name || 'recipe-cover')
+          : rawFile;
+      if (Number(file.size) > RECIPE_COVER_MAX_BYTES) {
+        throw recipeCoverError('封面图片不能超过 8MB');
+      }
+      if (recipeCoverState.generation !== generation) return false;
+      recipeCoverState.file = file;
       const previewUrl = await previewRecipeCoverFile(file, generation);
       if (recipeCoverState.generation !== generation) return false;
       if (!previewUrl) throw recipeCoverError('封面预览生成失败，请重试');
@@ -2838,8 +3485,9 @@
   async function uploadRecipeCover(file, generation) {
     const cached = recipeCoverState.uploadCache;
     if (cached && cached.generation === generation && cached.file === file) return cached.url;
+    const prepared = await prepareUploadFile(file, file.name || 'recipe-cover');
     const form = new FormData();
-    form.append('file', file, file.name || 'recipe-cover');
+    form.append('file', prepared, prepared.name || file.name || 'recipe-cover.webp');
     const asset = await ApiClient.request('/uploads/images', { method: 'POST', body: form });
     const url = asset?.url;
     // 上传返回值同样严格校验：绝不把任意后端字符串当图片源
@@ -2875,10 +3523,194 @@
       removed: recipeCoverState.removed,
     };
   }
+  // ---------------------------------------------------------------------------
+  // 【店铺自定义封面：单图上传 / 预览 / 更换 / 移除闭环（Store.imagePath）】
+  // ---------------------------------------------------------------------------
+  const STORE_COVER_HINT_TEXT = '点击上传店铺/招牌实拍图（选填，1 张）';
+  const storeCoverState = {
+    generation: 0,
+    file: null,
+    previewUrl: '',
+    existingUrl: null,
+    removed: false,
+    uploadCache: null,
+  };
+  function storeCoverNodes() {
+    const container = document.getElementById('storeCoverPreview');
+    if (!container) return null;
+    const hint =
+      document.getElementById('storeCoverHint') || container.querySelector('[data-cover-hint]');
+    return {
+      container,
+      hint,
+      input: document.getElementById('storeCoverFileInput'),
+      choose: document.getElementById('btnChooseStoreCover'),
+      remove: document.getElementById('btnRemoveStoreCover'),
+    };
+  }
+  function releaseStoreCoverPreview() {
+    const url = storeCoverState.previewUrl;
+    storeCoverState.previewUrl = '';
+    if (
+      url &&
+      url.startsWith('blob:') &&
+      typeof URL !== 'undefined' &&
+      typeof URL.revokeObjectURL === 'function'
+    )
+      URL.revokeObjectURL(url);
+  }
+  function renderStoreCoverState() {
+    const nodes = storeCoverNodes();
+    if (!nodes) return;
+    const { container, hint, choose, remove } = nodes;
+    const source = storeCoverState.previewUrl || storeCoverState.existingUrl || '';
+    container.querySelectorAll('img').forEach((node) => node.remove());
+    if (hint) {
+      hint.textContent = STORE_COVER_HINT_TEXT;
+      hint.classList.toggle('hidden', !!source);
+    }
+    if (source) {
+      const image = document.createElement('img');
+      image.src = source;
+      image.alt = '';
+      image.loading = 'lazy';
+      image.decoding = 'async';
+      image.className = 'w-full h-full object-cover';
+      image.addEventListener('error', () => {
+        image.remove();
+        if (hint) hint.classList.remove('hidden');
+      });
+      container.append(image);
+    }
+    if (choose) choose.textContent = source ? '更换实拍图' : '＋ 点击上传实拍图';
+    if (remove) remove.classList.toggle('hidden', !source);
+  }
+  function resetStoreCoverState(store) {
+    storeCoverState.generation += 1;
+    releaseStoreCoverPreview();
+    storeCoverState.file = null;
+    storeCoverState.removed = false;
+    storeCoverState.uploadCache = null;
+    storeCoverState.existingUrl = isSafeUploadedCoverUrl(store?.imagePath)
+      ? store.imagePath
+      : null;
+    const nodes = storeCoverNodes();
+    if (nodes?.input) {
+      nodes.input.multiple = false;
+      nodes.input.value = '';
+    }
+    renderStoreCoverState();
+  }
+  async function handleStoreCoverFileSelected(event) {
+    const input = event?.target || document.getElementById('storeCoverFileInput');
+    const rawFile = input?.files?.[0] || null;
+    if (input) input.value = '';
+    if (!rawFile) return false;
+    const type = String(rawFile.type || '').toLowerCase();
+    if (!RECIPE_COVER_MIME.has(type)) {
+      toast('封面仅支持 JPG / PNG / WEBP 图片', 'error');
+      return false;
+    }
+    storeCoverState.generation += 1;
+    const generation = storeCoverState.generation;
+    releaseStoreCoverPreview();
+    storeCoverState.removed = false;
+    storeCoverState.uploadCache = null;
+    try {
+      const file =
+        typeof window.DafanImagePrep?.prepareImageForUpload === 'function'
+          ? await prepareUploadFile(rawFile, rawFile.name || 'store-cover')
+          : rawFile;
+      if (storeCoverState.generation !== generation) return false;
+      storeCoverState.file = file;
+      const previewUrl =
+        typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+          ? URL.createObjectURL(file)
+          : '';
+      if (storeCoverState.generation !== generation) {
+        if (previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
+        return false;
+      }
+      storeCoverState.previewUrl = previewUrl;
+      renderStoreCoverState();
+      return true;
+    } catch (error) {
+      if (storeCoverState.generation === generation) {
+        storeCoverState.file = null;
+        renderStoreCoverState();
+        fail(error);
+      }
+      return false;
+    }
+  }
+  function handleRemoveStoreCover(event) {
+    event?.preventDefault?.();
+    storeCoverState.generation += 1;
+    releaseStoreCoverPreview();
+    storeCoverState.file = null;
+    storeCoverState.existingUrl = null;
+    storeCoverState.uploadCache = null;
+    storeCoverState.removed = true;
+    const nodes = storeCoverNodes();
+    if (nodes?.input) nodes.input.value = '';
+    renderStoreCoverState();
+    return true;
+  }
+  async function resolveStoreCoverImagePath(existing) {
+    if (storeCoverState.file) {
+      const generation = storeCoverState.generation;
+      const file = storeCoverState.file;
+      const cached = storeCoverState.uploadCache;
+      if (cached && cached.generation === generation && cached.file === file) return cached.url;
+      const url = await uploadStandaloneImageFile(file);
+      if (storeCoverState.generation !== generation)
+        throw new ApiError(409, 'STORE_COVER_CHANGED', '封面已更换，本次保存未提交');
+      storeCoverState.uploadCache = { generation, file, url };
+      return url;
+    }
+    if (storeCoverState.removed) return null;
+    const original = existing?.imagePath ?? null;
+    if (isLegacyPlaceholderImageFilename(original)) return null;
+    return original;
+  }
+  function installStoreCoverControls() {
+    const nodes = storeCoverNodes();
+    if (!nodes) return;
+    const { input, choose, remove } = nodes;
+    if (input && !input.dataset.google2CoverBound) {
+      input.dataset.google2CoverBound = 'true';
+      input.multiple = false;
+      input.addEventListener('change', (event) => {
+        void handleStoreCoverFileSelected(event);
+      });
+    }
+    if (choose && !choose.dataset.google2CoverBound) {
+      choose.dataset.google2CoverBound = 'true';
+      choose.addEventListener('click', (event) => {
+        event.preventDefault();
+        const inp = document.getElementById('storeCoverFileInput');
+        if (inp) {
+          inp.multiple = false;
+          inp.click();
+        }
+      });
+    }
+    if (remove && !remove.dataset.google2CoverBound) {
+      remove.dataset.google2CoverBound = 'true';
+      remove.addEventListener('click', handleRemoveStoreCover);
+    }
+  }
   /** 只读状态接口：供外部（含测试/调试）确认封面会话代次，不提供任何写入入口。 */
   function coverStatusAdapter() {
     return Object.freeze({
       recipe: recipeCoverStatus,
+      store: () => ({
+        generation: storeCoverState.generation,
+        hasPendingFile: !!storeCoverState.file,
+        previewUrl: storeCoverState.previewUrl,
+        existingUrl: storeCoverState.existingUrl,
+        removed: storeCoverState.removed,
+      }),
       isSafeUploadedCoverUrl,
       isLegacyPlaceholderImageFilename,
     });
@@ -2961,7 +3793,7 @@
         notes: rec.notes || null,
         title,
         imagePath: (rec.photos || [])[0] || null,
-        ...(Array.isArray(rec.photos) ? { photos: rec.photos.slice(0, 3) } : {}),
+        ...(Array.isArray(rec.photos) ? { photos: rec.photos.slice(0, MAX_RECORD_PHOTOS) } : {}),
         items: [{ itemType: 'CUSTOM', customName: title, sortOrder: 0 }],
       };
       const mapped = mapRecord(await ApiClient.post('/records', body));
@@ -2983,7 +3815,7 @@
         body.rating = typeof updates.rating === 'number' ? updates.rating : null;
       if (updates.notes !== undefined) body.notes = updates.notes || null;
       if (updates.photos !== undefined) {
-        body.photos = Array.isArray(updates.photos) ? updates.photos.slice(0, 3) : [];
+        body.photos = Array.isArray(updates.photos) ? updates.photos.slice(0, MAX_RECORD_PHOTOS) : [];
         body.imagePath = body.photos[0] || null;
       }
       // 省略字段 → 不发送（后端保留现有值）；显式 null/'' → 发送 null（真实清空）；非法值快速失败
@@ -3161,6 +3993,9 @@
       );
       service.data = service.data.filter((x) => x.id !== id);
       emit('tools:changed');
+      if (typeof window.BentoService?.recipes?.reload === 'function') {
+        await window.BentoService.recipes.reload().catch(() => undefined);
+      }
     };
     return reload;
   }
@@ -4227,6 +5062,7 @@
   }
   function refreshDinerCandidates() {
     window.updateWheelCandidates?.();
+    window.renderEatShortlist?.(true);
     const pantry = document.getElementById('modalPantryRecommend');
     if (pantry && !pantry.classList.contains('hidden')) window.BentoModal?.setupPantryRecommend?.();
   }
@@ -5768,6 +6604,7 @@
     const originalClose = typeof modal.close === 'function' ? modal.close.bind(modal) : null;
     let recordFormContext = null;
     installRecipeCoverControls();
+    installStoreCoverControls();
     // 菜谱表单：标题 icon 由 index 的 setupRecipeForm 重置；封面生命周期由 adapter 在其后接管。
     // 新建清空、编辑回显既有合法封面，绝不残留上一次会话的选择/预览。
     if (typeof modal.setupRecipeForm === 'function') {
@@ -5777,6 +6614,15 @@
         const recipeId = typeof payload === 'object' && payload ? payload.id : payload;
         resetRecipeCoverState(recipeId ? modalRecipeService()?.getById?.(recipeId) : null);
         rotateRecipeFormSession();
+        return result;
+      };
+    }
+    if (typeof modal.setupStoreForm === 'function') {
+      const originalSetupStoreForm = modal.setupStoreForm.bind(modal);
+      modal.setupStoreForm = (payload) => {
+        const result = originalSetupStoreForm(payload);
+        const storeId = typeof payload === 'object' && payload ? payload.id : payload;
+        resetStoreCoverState(storeId ? window.BentoService?.stores?.getById?.(storeId) : null);
         return result;
       };
     }
@@ -5798,6 +6644,16 @@
             ...recordFormContext,
             recipeId: recordFormContext.__cookRecipe.id,
             recipe: recordFormContext.__cookRecipe,
+            date: localDateKey(0),
+            mealConfirmed: false,
+          };
+        } else if (recordFormContext?.__storeCheckin) {
+          const st = recordFormContext.__storeCheckin;
+          recordFormContext = {
+            ...recordFormContext,
+            storeId: st.id,
+            store: st,
+            storeType: st.supportsTakeout && !st.supportsDineIn ? 'TAKEOUT' : 'DINE_IN',
             date: localDateKey(0),
             mealConfirmed: false,
           };
@@ -5845,7 +6701,8 @@
       if (
         (name === 'storeForm' || name === 'recipeForm') &&
         payload &&
-        typeof payload === 'object'
+        typeof payload === 'object' &&
+        !payload.__newFormOptions
       ) {
         const service =
           name === 'storeForm' ? window.BentoService?.stores : window.BentoService?.recipes;
@@ -5871,7 +6728,10 @@
       }
       const result =
         opener == null
-          ? originalOpen(name, payload?.__cookRecipe ? null : payload)
+          ? originalOpen(
+              name,
+              payload?.__cookRecipe || payload?.__storeCheckin ? null : payload,
+            )
           : originalOpen(name, payload, opener);
       if (name === 'recordForm' && recordFormContext?.__cookRecipe) {
         const recipe = recordFormContext.__cookRecipe;
@@ -5889,6 +6749,22 @@
         document.getElementById('formRecordId')?.setAttribute('value', '');
         const slot = document.getElementById('formRecordSlot');
         if (slot) slot.value = '';
+        if (typeof window.renderRecordCookDeductionPreview === 'function') {
+          window.renderRecordCookDeductionPreview(recipe.id);
+        }
+      } else if (name === 'recordForm' && recordFormContext?.__storeCheckin) {
+        const st = recordFormContext.__storeCheckin;
+        const title = document.getElementById('formRecordTitle');
+        if (title) title.value = st.name || '';
+        const typeEl = document.getElementById('formRecordType');
+        if (typeEl) {
+          typeEl.value = st.supportsTakeout && !st.supportsDineIn ? '外卖' : '堂食';
+        }
+        modal.__google2CookContext = recordFormContext;
+        document.getElementById('formRecordId')?.setAttribute('value', '');
+        if (typeof window.renderRecordCookDeductionPreview === 'function') {
+          window.renderRecordCookDeductionPreview(null);
+        }
       }
       return result;
     };
@@ -5896,12 +6772,17 @@
       modal.close = (...args) => {
         const formNode = document.getElementById('modalRecipeForm');
         const formWasOpen = !!formNode && !formNode.classList.contains('hidden');
+        const storeFormNode = document.getElementById('modalStoreForm');
+        const storeFormWasOpen = !!storeFormNode && !storeFormNode.classList.contains('hidden');
         const recordNode = document.getElementById('modalRecordForm');
         const recordWasOpen = !!recordNode && !recordNode.classList.contains('hidden');
         const result = originalClose(...args);
         if (formWasOpen && formNode && formNode.classList.contains('hidden')) {
           resetRecipeCoverState(null);
           rotateRecipeFormSession();
+        }
+        if (storeFormWasOpen && storeFormNode && storeFormNode.classList.contains('hidden')) {
+          resetStoreCoverState(null);
         }
         const recordClosed = recordNode
           ? recordWasOpen && recordNode.classList.contains('hidden')
@@ -5987,7 +6868,43 @@
                     return rows
                       .map((row) => {
                         const name = row.querySelector('.recipe-ing-name')?.value.trim() || '';
+                        const qtyNode = row.querySelector('.recipe-ing-qty');
+                        const unitNode = row.querySelector('.recipe-ing-unit');
                         const amount = row.querySelector('.recipe-ing-amount')?.value.trim() || '';
+                        const boundIngId = row.dataset.boundIngredientId || null;
+                        if (qtyNode && unitNode) {
+                          const unitRaw = String(unitNode.value || '').trim();
+                          const isFree = unitRaw === '适量' || unitRaw === '少许';
+                          if (isFree) {
+                            return {
+                              ingredientId: boundIngId || null,
+                              name,
+                              quantity: null,
+                              unit: null,
+                              amountText: unitRaw,
+                              optional: row.dataset.optional === 'true',
+                              isPrimary: row.dataset.isPrimary === 'true',
+                            };
+                          }
+                          const parsedUnit = toStandardShoppingUnit(unitRaw);
+                          const rawQty = String(qtyNode.value || '').trim();
+                          const qtyNum = rawQty === '' ? null : Number(rawQty);
+                          const validQty = qtyNum !== null && Number.isFinite(qtyNum) && qtyNum > 0;
+                          return {
+                            ingredientId: boundIngId || null,
+                            name,
+                            quantity: validQty && parsedUnit ? qtyNum : null,
+                            unit: validQty && parsedUnit ? parsedUnit : null,
+                            amountText:
+                              validQty && parsedUnit
+                                ? null
+                                : rawQty
+                                  ? `${rawQty}${unitRaw}`
+                                  : '适量',
+                            optional: row.dataset.optional === 'true',
+                            isPrimary: row.dataset.isPrimary === 'true',
+                          };
+                        }
                         // 行身份优先：ingredientRowId 是菜谱食材行自身 ID，与库存 ingredientId 语义不同
                         // （两个 ID 可以不同）。旧行查找先按行自身 ID 精确匹配，再按库存 ID 兜底，
                         // 最后仅按原始名称兼容旧行；新增行不按位置继承已删除行的 ingredientId/flags。
@@ -6086,15 +7003,33 @@
                     );
                   })(),
                   // 关系字段从既有记录派生（已映射键优先，兼容 legacy 形状），再按后端 enum 严格转换
-                  ...recipeRelationFields(existing),
+                  ...(() => {
+                    const rel = recipeRelationFields(existing);
+                    const toolChipHost = document.getElementById('formRecipeToolChips');
+                    if (toolChipHost) {
+                      const activeTools = Array.from(
+                        toolChipHost.querySelectorAll('button.active, [data-recipe-tool-id].is-active'),
+                      ).map((chip) => ({
+                        toolId: chip.dataset.toolId || chip.dataset.recipeToolId || null,
+                        name: chip.dataset.recipeToolName || chip.textContent?.trim() || '',
+                        required: true,
+                      }));
+                      rel.toolIds = activeTools;
+                    }
+                    return rel;
+                  })(),
                 },
                 saveOptions,
               );
-            return save({
+            const saved = await save({
               // 完成时求值：只有仍拥有当前表单会话的请求才允许关窗/提示
               shouldClose: ownsCurrentForm,
               shouldNotify: ownsCurrentForm,
             });
+            const rDraftKey = document.getElementById('modalRecipeForm')?.dataset.draftKey;
+            if (rDraftKey) window.DafanFormDrafts?.clear?.(rDraftKey);
+            window.syncOrderDraftDot?.();
+            return saved;
           },
           { session: submitSession },
         ).catch((error) => {
@@ -6125,10 +7060,17 @@
               const input = (selector) => row.querySelector(selector);
               const itemName = input('.store-dish-name')?.value?.trim() || '';
               const raw = input('.store-dish-price')?.value?.trim() || '';
+              const parsedPrice = raw === '' ? null : Number(raw);
+              if (
+                parsedPrice !== null &&
+                (!Number.isInteger(parsedPrice) || parsedPrice < 1 || parsedPrice > 999)
+              ) {
+                throw new ApiError(422, 'STORE_DISH_PRICE_INVALID', '菜品单价需为 1–999 的整数');
+              }
               const flag = input('.store-dish-sig');
               const item = {
                 name: itemName,
-                price: raw === '' ? null : Number(raw),
+                price: parsedPrice,
                 isSignature: !!flag?.checked,
                 sortOrder: index,
               };
@@ -6137,10 +7079,14 @@
               return item;
             },
           );
-          return window.BentoService.stores.save({
+          const supportsDineIn = !!read('formStoreDineIn')?.checked;
+          const supportsTakeout = !!read('formStoreTakeout')?.checked;
+          const imagePath = await resolveStoreCoverImagePath(existing);
+          const savedStore = await window.BentoService.stores.save({
             id: id || undefined,
             version: existing?.version,
             name,
+            imagePath,
             category: (() => {
               const category = String(value('formStoreCategory')).trim();
               const state = read('formStoreCategory')?.dataset.valueState;
@@ -6149,12 +7095,19 @@
             price,
             phone: String(value('formStorePhone')).trim() || null,
             hours: String(value('formStoreHours')).trim() || null,
-            address: String(value('formStoreAddress')).trim() || null,
-            supportsDineIn: !!read('formStoreDineIn')?.checked,
-            supportsTakeout: !!read('formStoreTakeout')?.checked,
+            address:
+              supportsTakeout && !supportsDineIn
+                ? null
+                : String(value('formStoreAddress')).trim() || null,
+            supportsDineIn,
+            supportsTakeout,
             notes: String(value('formStoreNotes')).trim() || null,
             menuItems,
           });
+          const sDraftKey = form?.dataset.draftKey;
+          if (sDraftKey) window.DafanFormDrafts?.clear?.(sDraftKey);
+          window.syncOrderDraftDot?.();
+          return savedStore;
         }).catch(fail);
     if (modal.handleIngredientFormSubmit)
       modal.handleIngredientFormSubmit = (event) =>
@@ -6209,7 +7162,11 @@
             })(),
           };
           if (id) payload.id = id;
-          return window.BentoService.pantry.save(payload);
+          const savedIng = await window.BentoService.pantry.save(payload);
+          const ingDraftKey = document.getElementById('modalIngredientForm')?.dataset.draftKey;
+          if (ingDraftKey) window.DafanFormDrafts?.clear?.(ingDraftKey);
+          window.syncUtensilsDraftDot?.();
+          return savedIng;
         }).catch(fail);
     if (modal.handleShoppingFormSubmit)
       modal.handleShoppingFormSubmit = (event) =>
@@ -6218,26 +7175,59 @@
           const id = document.getElementById('formShopId')?.value.trim() || '';
           const name = document.getElementById('formShopName')?.value.trim() || '';
           const category = document.getElementById('formShopCategory')?.value || '';
-          const amount = document.getElementById('formShopAmount')?.value.trim() || '';
+          const qtyEl = document.getElementById('formShopQty');
+          const unitEl = document.getElementById('formShopUnit');
+          const rawAmount = document.getElementById('formShopAmount')?.value.trim() || '';
           if (!name) throw new ApiError(422, 'SHOPPING_ITEM_INVALID', '采购物品名称不能为空');
-          // 编辑：真实 PUT 更新（名称/分类/规格），绝不新建重复行
-          const parsed = parseShoppingAmount(amount);
+          let structured = null;
+          let freeText = '';
+          if (qtyEl && unitEl) {
+            const unitVal = String(unitEl.value || '').trim();
+            if (unitVal === '适量' || unitVal === '少许') {
+              freeText = unitVal;
+            } else {
+              const qRaw = String(qtyEl.value || '').trim();
+              const qNum = qRaw === '' ? 1 : Number(qRaw);
+              const uKey = toStandardShoppingUnit(unitVal);
+              if (Number.isFinite(qNum) && qNum > 0 && uKey) {
+                structured = { quantity: qNum, unit: uKey };
+              } else {
+                freeText = rawAmount || `${qRaw || 1}${unitVal}`;
+              }
+            }
+          } else {
+            structured = parseShoppingAmount(rawAmount);
+            if (!structured) freeText = rawAmount;
+          }
+          // 编辑：真实 PUT 更新（名称/分类/规格），后端自动写入 userOverride = true 锁定手改行
           if (id) {
-            // 规格可无损解析为「数量+标准单位」时写结构化字段，否则保留自由规格原文
             return window.BentoService.shopping.updateItem(
               id,
-              parsed
-                ? { ingredientName: name, category, quantity: parsed.quantity, unit: parsed.unit }
-                : { ingredientName: name, category, amountText: amount || null },
+              structured
+                ? {
+                    ingredientName: name,
+                    category,
+                    quantity: structured.quantity,
+                    unit: structured.unit,
+                  }
+                : { ingredientName: name, category, quantity: null, unit: null, amountText: freeText || null },
             );
           }
-          return window.BentoService.shopping.add({
+          const amountDisplay = structured
+            ? `${structured.quantity}${UNIT_LABELS[structured.unit] || ''}`
+            : freeText || '1份';
+          const result = await window.BentoService.shopping.add({
             name,
             category,
-            amount: amount || '1份',
+            amount: amountDisplay,
             isChecked: false,
             source: '手动备忘',
           });
+          const addedItem = (window.BentoService.shopping.data || []).find((x) => x && x.name === name);
+          if (addedItem?.id) window.__v3LastAddedShopId = addedItem.id;
+          window.DafanFormDrafts?.clear?.('shop_new');
+          window.syncPrepDraftDot?.();
+          return result;
         })
           .then((result) => {
             if (result) window.BentoModal?.close(true);
@@ -6272,8 +7262,8 @@
               : `${target?.name || '外卖店铺'} · ${parts[2] || '招牌特色套餐'}`;
           const subtext =
             targetType === 'recipe'
-              ? `自烹营养餐 · 预估 ${target?.calories ?? ''} kcal`
-              : `${target?.category || '品质餐饮'} · 人均 ¥${target?.price ?? ''}`;
+              ? '在家下厨'
+              : `${target?.category || '品质餐饮'}${target?.price != null && target?.price !== '' ? ` · 人均 ¥${target.price}` : ''}`;
           const payload = {
             date,
             time,
@@ -6330,25 +7320,69 @@
               return value;
             })(),
             notes: readValue('formRecordNotes').trim(),
-            photos: [0, 1, 2]
-              .map(
-                (slot) =>
-                  recordPhotoSlots[slot] ||
-                  document
-                    .getElementById(`photoSlotView-${slot}`)
-                    ?.querySelector('img')
-                    ?.getAttribute('src'),
-              )
-              .map((value, slot) => ({ value, slot }))
-              .filter(({ value }) => Boolean(value)),
+            photos: (() => {
+              if (typeof window.getRecordGalleryPhotos === 'function') {
+                const gallery = window.getRecordGalleryPhotos();
+                if (Array.isArray(gallery)) {
+                  return gallery
+                    .slice(0, MAX_RECORD_PHOTOS)
+                    .map((value, slot) => ({ value, slot }))
+                    .filter(({ value }) => Boolean(value));
+                }
+              }
+              return [0, 1, 2, 3, 4, 5]
+                .map(
+                  (slot) =>
+                    recordPhotoSlots[slot] ||
+                    document
+                      .getElementById(`photoSlotView-${slot}`)
+                      ?.querySelector('img')
+                      ?.getAttribute('src'),
+                )
+                .map((value, slot) => ({ value, slot }))
+                .filter(({ value }) => Boolean(value));
+            })(),
           };
           payload.photos = await resolveRecordPhotos(payload.photos);
           const cookContext = recordFormContext || modal.__google2CookContext;
+          if (cookContext?.storeId && !id) {
+            const storeSourceType =
+              cookContext.storeType === 'TAKEOUT' || payload.type === '外卖'
+                ? 'TAKEOUT'
+                : 'DINE_IN';
+            const dto = await ApiClient.post('/records', {
+              recordDate: cookContext.date || localDateKey(0),
+              mealType: recordMealType(payload.slot || '晚餐'),
+              sourceType: storeSourceType,
+              status: 'CONFIRMED',
+              title: payload.title || cookContext.store?.name || '好店打卡',
+              photos: payload.photos.length ? payload.photos : null,
+              rating: payload.rating,
+              notes: payload.notes || null,
+              dinerIds: activeDiners.map((d) => d.id),
+              items: [
+                {
+                  itemType: 'STORE',
+                  storeId: cookContext.storeId,
+                  sortOrder: 0,
+                },
+              ],
+            });
+            const mapped = mapRecord(dto);
+            const records = window.BentoService.records;
+            records.data = [mapped, ...(records.data || []).filter((x) => x.id !== mapped.id)];
+            emit('records:changed');
+            emit('stores:changed');
+            markDashboardDirty();
+            window.BentoModal?.close(true);
+            toast('已记录一次好店打卡', 'success');
+            return mapped;
+          }
           if (cookContext?.recipeId && !id) {
             const cookPayload = {
               recordDate: cookContext.date || localDateKey(0),
-              mealType: recordMealType(payload.slot),
-              sourceType: recordSourceType(payload.type),
+              mealType: recordMealType(payload.slot || '晚餐'),
+              sourceType: recordSourceType(payload.type || '自烹'),
               title: payload.title || null,
               photos: payload.photos.length ? payload.photos : null,
               calories: parseRecordCaloriesInput(payload.calories),
@@ -6356,6 +7390,7 @@
               satiety: parseRecordSatietyInput(payload.satiety),
               rating: payload.rating,
               notes: payload.notes || null,
+              dinerIds: activeDiners.map((d) => d.id),
             };
             const result = await ApiClient.post(
               `/recipes/${encodeURIComponent(cookContext.recipeId)}/cook-checkin`,
@@ -6367,13 +7402,38 @@
             records.data = records.data.some((x) => x.id === mapped.id)
               ? records.data.map((x) => (x.id === mapped.id ? mapped : x))
               : [mapped, ...records.data];
+            const shouldDeduct = Boolean(document.getElementById('recordCookDeductCheck')?.checked);
+            let deducted = 0;
+            if (shouldDeduct && typeof window.getRecipeCookDeductions === 'function') {
+              const plan = window.getRecipeCookDeductions(cookContext.recipeId) || [];
+              for (const d of plan) {
+                try {
+                  const latest =
+                    (await window.BentoService?.pantry?.getByIdRemote?.(d.ingredientId)) ||
+                    window.BentoService?.pantry?.getById?.(d.ingredientId);
+                  if (!latest || !(Number(latest.stock) > 0)) continue;
+                  const capped = Math.min(Number(d.quantity), Number(latest.stock));
+                  if (!(capped > 0)) continue;
+                  await ApiClient.post(`/ingredients/${encodeURIComponent(d.ingredientId)}/consume`, {
+                    mode: 'QUANTITY',
+                    ingredientVersion: latest.version,
+                    quantity: Math.round(capped * 1000) / 1000,
+                    unit: latest.unitKey || d.unit,
+                  });
+                  deducted += 1;
+                } catch {
+                  // 单项扣库失败不回滚已记录的做菜记忆
+                }
+              }
+              if (deducted > 0) await window.BentoService?.pantry?.reload?.();
+            }
             emit('records:changed');
             emit('recipes:changed');
             // cook-checkin 也是真实写成功：与 records 域其它写入一致标记首页脏，
             // 首页可见时刷新、不可见时只留待切回首页再刷新（P1-7）。
             markDashboardDirty();
             window.BentoModal?.close(true);
-            toast('已记录，未扣库存', 'success');
+            toast(deducted > 0 ? `已记录，并同步扣减 ${deducted} 项冰箱库存` : '已记录，未扣库存', 'success');
             return mapped;
           }
           if (id) return window.BentoService.records.update(id, payload);
@@ -6503,7 +7563,7 @@
     loadDashboard().catch(fail);
     wireSettings().catch(fail);
   }
-  function wheelRecommendationBody(mode) {
+  function wheelRecommendationBody(mode, options) {
     const body = { dinerIds: activeDiners.map((diner) => diner.id) };
     if (mode === 'cook') body.sourceTypes = ['RECIPE'];
     else if (mode === 'dinein') {
@@ -6513,7 +7573,25 @@
       body.sourceTypes = ['STORE'];
       body.acquisitionModes = ['TAKEOUT'];
     }
+    if (options?.favoriteOnly === true) body.favoriteOnly = true;
+    if (options?.inventoryOnly === true) body.inventoryOnly = true;
     return body;
+  }
+  async function fetchShortlistRecommendations({ excludeKeys = [], limit = 4, favoriteOnly = false } = {}) {
+    if (!dinersReady) {
+      try {
+        await loadActiveDiners();
+      } catch {
+        // 离线或加载失败不阻断列表
+      }
+    }
+    const body = {
+      dinerIds: activeDiners.map((diner) => diner.id),
+      limit,
+      ...(Array.isArray(excludeKeys) && excludeKeys.length ? { excludeKeys } : {}),
+      ...(favoriteOnly ? { favoriteOnly: true } : {}),
+    };
+    return ApiClient.post('/recommendations/shortlist', body);
   }
   /** 空候选引导按当前模式指向真实入口：下厨→我的菜谱，堂食/外卖→觅食小馆。 */
   const WHEEL_EMPTY_GUIDE = {
@@ -6583,7 +7661,12 @@
     }
     let payload;
     try {
-      payload = await ApiClient.post('/recommendations/random', wheelRecommendationBody(mode));
+      const wheelOpts =
+        typeof window.getWheelFilterOptions === 'function' ? window.getWheelFilterOptions() : null;
+      payload = await ApiClient.post(
+        '/recommendations/random',
+        wheelRecommendationBody(mode, wheelOpts),
+      );
     } catch (error) {
       if (!cancelled()) fail(error);
       return null;
@@ -6834,6 +7917,14 @@
     resolveTargetIndex: resolveWheelTargetIndex,
     cancelPending: cancelWheelPending,
     recommendationBody: wheelRecommendationBody,
+  };
+  window.DafanShortlistAdapter = {
+    fetchShortlist: fetchShortlistRecommendations,
+  };
+  window.DafanUploadAdapter = {
+    uploadImageFile: uploadStandaloneImageFile,
+    prepareImageFile: prepareUploadFile,
+    isSafeUploadedCoverUrl,
   };
   window.DafanCoverAdapter = coverStatusAdapter();
   window.DafanIngredientAdapter = {

@@ -426,11 +426,11 @@ describe('renderPlans 契约（AC4，挂载于 #page-home 待吃区）', () => {
     expect(source, '标题仍残留 truncate 单行挤压写法').not.toContain('truncate');
   });
 
-  it('空态 .lip-card.m5-empty + empty-plan 插画 + 添加排餐引导', () => {
+  it('空态 .lip-card.m5-empty + empty-plan 插画 + 去点菜引导', () => {
     const source = body();
     expect(source).toContain('empty-plan');
-    expect(source).toContain('还没有排餐计划');
-    expect(source).toContain("BentoModal.open('planPicker')");
+    expect(source).toContain('待吃餐单还是空的');
+    expect(source).toContain("switchPage('order')");
   });
 });
 

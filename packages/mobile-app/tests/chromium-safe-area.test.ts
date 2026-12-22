@@ -5221,6 +5221,264 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(res.savedDraftTitle, '脏表单关闭后应自动暂存草稿').toBe('草稿测试番茄炒蛋');
     expect(res.formGuardExists, '旧版脏表单拦截框节点必须不存在').toBe(false);
   }, 120000);
+
+  it('M4-V3-AC1 吃什么三足鼎立换一批 + 临期提醒联动 + 48项转盘与自由待吃三分组', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(360, 740, true, 2);
+    await navigate(baseUrl);
+
+    interface M4Ac1Result {
+      nudgeVisible: boolean;
+      shortlistHeroExists: boolean;
+      shortlistRowsCount: number;
+      rotatedChanged: boolean;
+      pendingSectionExists: boolean;
+      pendingHasTakeoutZeroAddr: boolean;
+      pendingHasDineInNavBtn: boolean;
+      wheelCandidateCount: number;
+    }
+
+    const res = await chrome!.ws.evaluate<M4Ac1Result>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const rawFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === 'string' ? input : String(input?.url || '');
+          if (url.includes('/api/v1/diners')) {
+            return new Response(JSON.stringify({ success: true, data: { items: [], total: 0, page: 1, pageSize: 100, totalPages: 1 } }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          }
+          return rawFetch(input, init);
+        };
+        await window.DafanDinerAdapter?.loadActiveDiners?.().catch(() => undefined);
+        window.BentoService.pantry.data = [
+          { id: 'ing-exp', name: '安格斯牛腩', category: '肉禽', stock: 400, unit: 'g', unitKey: 'GRAM', expireDaysLeft: 2, version: 1 },
+          { id: 'ing-fresh', name: '大白菜', category: '蔬菜', stock: 500, unit: 'g', unitKey: 'GRAM', expireDaysLeft: 6, version: 1 },
+        ];
+        window.BentoService.recipes.data = Array.from({ length: 10 }, (_, idx) => ({
+          id: 'rec-' + idx,
+          name: idx === 0 ? '番茄牛腩煲' : '私房拿手菜 ' + (idx + 1),
+          category: '暖胃炖菜',
+          cookTimeMinutes: 25,
+          favorite: idx % 2 === 0,
+          ingredients: idx === 0 ? [{ ingredientId: 'ing-exp', name: '安格斯牛腩', quantity: 200, unit: 'GRAM', amount: '200g' }] : [],
+          steps: [],
+          tools: [],
+        }));
+        window.BentoService.stores.data = [
+          { id: 'st-tk', name: '深夜烤串外卖', category: '特色正餐', price: 42, supportsTakeout: true, supportsDineIn: false, address: '隐藏禁显地址', menuItems: [{ name: '羊肉串', price: 24, isSignature: true }], favorite: true },
+          { id: 'st-di', name: '老城川菜馆', category: '川湘小厨', price: 72, supportsTakeout: false, supportsDineIn: true, address: '长安街12号', menuItems: [{ name: '毛血旺', price: 68, isSignature: true }], favorite: false },
+        ];
+        window.BentoService.plans.data = [{
+          id: 'free-1',
+          date: '9999-12-31',
+          slot: '自由',
+          isFreePending: true,
+          isCompleted: false,
+          planItems: [
+            { itemType: 'RECIPE', recipeId: 'rec-0', title: '番茄牛腩煲' },
+            { itemType: 'STORE', storeId: 'st-tk', channel: 'takeout', storeType: 'TAKEOUT', pickedDishes: ['羊肉串'], title: '深夜烤串外卖' },
+            { itemType: 'STORE', storeId: 'st-di', channel: 'dinein', storeType: 'DINE_IN', pickedDishes: ['毛血旺'], title: '老城川菜馆' },
+          ],
+        }];
+        window.switchPage('home');
+        window.renderEatPipNudge();
+        window.renderEatShortlist(true);
+        window.renderPlans();
+        await wait(120);
+
+        const nudgeVisible = !document.getElementById('eatPipNudge').classList.contains('hidden');
+        const shortlistHeroExists = Boolean(document.querySelector('#eatShortlistContainer .hero-pick-card'));
+        const shortlistRowsCount = document.querySelectorAll('#eatShortlistContainer .shortlist-row').length;
+        const firstHeroKey = document.querySelector('#eatShortlistContainer .hero-pick-card')?.dataset.shortlistKey || '';
+        window.rotateEatShortlist();
+        await wait(80);
+        const secondHeroKey = document.querySelector('#eatShortlistContainer .hero-pick-card')?.dataset.shortlistKey || '';
+        const pendingSec = document.getElementById('pendingMealSection');
+        const pendingText = pendingSec?.textContent || '';
+        const pendingHasTakeoutZeroAddr = !pendingText.includes('隐藏禁显地址');
+        const pendingHasDineInNavBtn = Array.from(pendingSec?.querySelectorAll('button') || []).some((b) => b.textContent?.trim() === '导航');
+
+        window.switchPage('wheel');
+        window.updateWheelCandidates();
+        await wait(80);
+        const wheelCandidateCount = window.getDynamicWheelItems().length;
+        window.switchPage('home');
+        return {
+          nudgeVisible,
+          shortlistHeroExists,
+          shortlistRowsCount,
+          rotatedChanged: firstHeroKey !== secondHeroKey,
+          pendingSectionExists: Boolean(pendingSec),
+          pendingHasTakeoutZeroAddr,
+          pendingHasDineInNavBtn,
+          wheelCandidateCount,
+        };
+      })()`);
+
+    expect(res.nudgeVisible).toBe(true);
+    expect(res.shortlistHeroExists).toBe(true);
+    expect(res.shortlistRowsCount).toBe(3);
+    expect(res.rotatedChanged).toBe(true);
+    expect(res.pendingSectionExists).toBe(true);
+    expect(res.pendingHasTakeoutZeroAddr, '待吃外卖卡严禁露出地址').toBe(true);
+    expect(res.pendingHasDineInNavBtn, '待吃堂食卡必须有导航按钮').toBe(true);
+    expect(res.wheelCandidateCount, '转盘候选突破8项上限').toBeGreaterThan(8);
+  }, 120000);
+
+  it('M4-V3-AC2 点菜双列画册、外卖零地址、草稿红点与多图滑动灯箱（单图隐藏导航）', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(360, 740, true, 2);
+    await navigate(baseUrl);
+
+    interface M4Ac2Result {
+      albumCols: number;
+      takeoutZeroAddressAndNav: boolean;
+      dineInHasAddressAndNav: boolean;
+      draftDotShown: boolean;
+      multiCounterFirst: string;
+      multiCounterSecond: string;
+      singleHidesNav: boolean;
+    }
+
+    const res = await chrome!.ws.evaluate<M4Ac2Result>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        window.BentoService.recipes.data = [
+          { id: 'r-a', name: '宫保鸡丁', category: '快手家常', cookTimeMinutes: 15, ingredients: [], steps: [], tools: [] },
+          { id: 'r-b', name: '清蒸鲈鱼', category: '鲜美水产', cookTimeMinutes: 20, ingredients: [], steps: [], tools: [] },
+        ];
+        window.BentoService.stores.data = [
+          { id: 's-tk', name: '快手外卖铺', category: '日式料理', price: 32, supportsTakeout: true, supportsDineIn: false, address: '绝不能显示的外卖地址', menuItems: [{ name: '鳗鱼饭', price: 32, isSignature: true }] },
+          { id: 's-di', name: '胡同铜锅', category: '特色正餐', price: 95, supportsTakeout: false, supportsDineIn: true, address: '鼓楼东大街66号', menuItems: [{ name: '手切羊肉', price: 58, isSignature: true }] },
+        ];
+        window.switchPage('order');
+        window.setOrderSegment('cook');
+        await wait(80);
+        const gridStyle = getComputedStyle(document.getElementById('recipesCardGrid'));
+        const albumCols = gridStyle.gridTemplateColumns.split(' ').filter(Boolean).length;
+
+        window.setOrderSegment('takeout');
+        await wait(80);
+        const tkText = document.getElementById('storeCardGrid').textContent || '';
+        const tkHasNav = Array.from(document.querySelectorAll('#storeCardGrid button')).some((b) => b.textContent?.trim() === '导航');
+        const takeoutZeroAddressAndNav = !tkText.includes('绝不能显示的外卖地址') && !tkHasNav;
+
+        window.setOrderSegment('dinein');
+        await wait(80);
+        const diText = document.getElementById('storeCardGrid').textContent || '';
+        const diHasNav = Array.from(document.querySelectorAll('#storeCardGrid button')).some((b) => b.textContent?.trim() === '导航');
+        const dineInHasAddressAndNav = diText.includes('鼓楼东大街66号') && diHasNav;
+
+        window.setOrderSegment('cook');
+        window.DafanFormDrafts?.save?.('recipe_new', { name: '未提交草稿菜' });
+        window.syncOrderDraftDot();
+        const draftDotShown = !document.getElementById('orderAddDraftDot').classList.contains('hidden');
+        window.DafanFormDrafts?.clear?.('recipe_new');
+        window.syncOrderDraftDot();
+
+        // 多图灯箱 1/3 -> 2/3 与单图隐藏导航
+        const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=';
+        window.openImageLightbox({ photos: [tinyPng, tinyPng, tinyPng], index: 0, title: '三图测试' });
+        await wait(60);
+        const multiCounterFirst = (document.getElementById('lightboxCounter').textContent || '').trim();
+        window.stepImageLightbox(1);
+        const multiCounterSecond = (document.getElementById('lightboxCounter').textContent || '').trim();
+        window.closeImageLightbox();
+
+        window.openImageLightbox(tinyPng);
+        const singleHidesNav =
+          document.getElementById('lightboxPrevBtn').classList.contains('hidden') &&
+          document.getElementById('lightboxCounter').classList.contains('hidden');
+        window.closeImageLightbox();
+
+        return { albumCols, takeoutZeroAddressAndNav, dineInHasAddressAndNav, draftDotShown, multiCounterFirst, multiCounterSecond, singleHidesNav };
+      })()`);
+
+    expect(res.albumCols, '私房菜谱必须为双列画册').toBe(2);
+    expect(res.takeoutZeroAddressAndNav, '外卖好店严禁展示地址与导航').toBe(true);
+    expect(res.dineInHasAddressAndNav, '堂食餐厅必须展示地址与导航').toBe(true);
+    expect(res.draftDotShown, '有新建草稿时 +新增 必须亮7px红点').toBe(true);
+    expect(res.multiCounterFirst).toBe('1 / 3');
+    expect(res.multiCounterSecond).toBe('2 / 3');
+    expect(res.singleHidesNav, '单图灯箱必须隐藏左右切换与计数器').toBe(true);
+  }, 120000);
+
+  it('M4-V3-AC3 器物新鲜食材零临期条 vs <=3天显示临期条 + 双列厨具墙 + 备料双分组手改标', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(360, 740, true, 2);
+    await navigate(baseUrl);
+
+    interface M4Ac3Result {
+      freshHasMeter: boolean;
+      freshHasDaysText: boolean;
+      expiringHasMeter: boolean;
+      expiringHasDaysText: boolean;
+      toolGridCols: number;
+      prepHasGapGroup: boolean;
+      prepHasDailyGroup: boolean;
+      prepHasOverrideTag: boolean;
+      freeUnitDisablesQty: boolean;
+    }
+
+    const res = await chrome!.ws.evaluate<M4Ac3Result>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        window.BentoService.pantry.data = [
+          { id: 'p-fresh', name: '新鲜西蓝花', category: '蔬菜', stock: 300, unit: 'g', unitKey: 'GRAM', expireDaysLeft: 6 },
+          { id: 'p-exp', name: '鲜牛奶', category: '蛋奶豆制', stock: 500, unit: 'ml', unitKey: 'MILLILITER', expireDaysLeft: 2 },
+        ];
+        window.BentoService.tools.data = [
+          { id: 't-1', name: '铸铁锅', icon: '🍲', category: '慢炖', status: '状态良好' },
+          { id: 't-2', name: '空气炸锅', icon: '♨', category: '烘烤', status: '待补充' },
+        ];
+        window.BentoService.shopping.data = [
+          { id: 'sh-gap', name: '安格斯牛腩', amount: '500g', category: '肉禽', isChecked: false, sourceType: 'PLAN', source: '待吃餐单缺料', userOverride: true },
+          { id: 'sh-daily', name: '厨房纸', amount: '2包', category: '其他', isChecked: false, sourceType: 'MANUAL', source: '手动备忘', userOverride: false },
+        ];
+        window.switchPage('utensils');
+        window.setUtensilsSegment('fridge');
+        await wait(80);
+        const freshCard = document.querySelector('[data-pantry-id="p-fresh"]');
+        const expCard = document.querySelector('[data-pantry-id="p-exp"]');
+        const freshHasMeter = Boolean(freshCard?.querySelector('.m5-meter'));
+        const freshHasDaysText = /剩\\d+天|余\\s*\\d+\\s*天/.test(freshCard?.textContent || '');
+        const expiringHasMeter = Boolean(expCard?.querySelector('.m5-meter-fill'));
+        const expiringHasDaysText = (expCard?.textContent || '').includes('剩2天');
+
+        window.setUtensilsSegment('tools');
+        await wait(80);
+        const toolGridCols = getComputedStyle(document.getElementById('toolsCardGrid')).gridTemplateColumns.split(' ').filter(Boolean).length;
+
+        window.switchPage('shopping');
+        await wait(80);
+        const prepText = document.getElementById('shoppingListContainer').textContent || '';
+        const prepHasGapGroup = prepText.includes('待吃缺料');
+        const prepHasDailyGroup = prepText.includes('日常待买');
+        const prepHasOverrideTag = prepText.includes('手改');
+
+        window.BentoModal.open('shoppingForm');
+        await wait(60);
+        const unitSel = document.getElementById('formShopUnit');
+        unitSel.value = '适量';
+        window.syncShopFormAmountField();
+        const freeUnitDisablesQty = document.getElementById('formShopQty').disabled === true;
+        window.BentoModal.close(true);
+        return { freshHasMeter, freshHasDaysText, expiringHasMeter, expiringHasDaysText, toolGridCols, prepHasGapGroup, prepHasDailyGroup, prepHasOverrideTag, freeUnitDisablesQty };
+      })()`);
+
+    expect(res.freshHasMeter, '新鲜(>3天)食材严禁渲染临期进度条').toBe(false);
+    expect(res.freshHasDaysText, '新鲜(>3天)食材严禁露出剩余天数徽标').toBe(false);
+    expect(res.expiringHasMeter, '<=3天临期食材必须渲染进度条').toBe(true);
+    expect(res.expiringHasDaysText, '<=3天临期食材必须显示剩N天').toBe(true);
+    expect(res.toolGridCols, '厨房工具必须为双列图标瓷砖墙').toBe(2);
+    expect(res.prepHasGapGroup).toBe(true);
+    expect(res.prepHasDailyGroup).toBe(true);
+    expect(res.prepHasOverrideTag).toBe(true);
+    expect(res.freeUnitDisablesQty, '选择适量/少许时必须禁用数量输入框').toBe(true);
+  }, 120000);
 });
 
 describe.skipIf(!enableChromiumSuite)('Chromium 环境门禁', () => {
