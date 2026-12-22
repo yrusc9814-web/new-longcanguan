@@ -64,7 +64,7 @@ function functionSlice(startMarker: string, endMarker: string, label: string): s
   });
 }
 
-const PAGE_IDS = ['page-inventory', 'page-shopping', 'page-tools', 'page-plans', 'page-records'];
+const PAGE_IDS = ['page-utensils', 'page-shopping', 'page-home'];
 
 const pages = PAGE_IDS.map((id) => ({ id, slice: pageSlice(id) }));
 
@@ -76,12 +76,7 @@ const renderers = [
   },
   {
     label: 'renderPlans',
-    body: () => functionSlice('function renderPlans(', 'function renderRecords(', 'renderPlans'),
-  },
-  {
-    label: 'renderRecords',
-    body: () =>
-      functionSlice('function renderRecords(', '// 【VAN-140】购物清单渲染', 'renderRecords'),
+    body: () => functionSlice('function renderPlans(', '// 【VAN-140】购物清单渲染', 'renderPlans'),
   },
   {
     label: 'renderShoppingList',
@@ -174,12 +169,10 @@ describe('五页静态切片红线（AC1~AC5）', () => {
     }
   });
 
-  it('五页均使用 .m5-page-head 页头 + 单行 .lip-button 主操作', () => {
+  it('v3.0 业务主页采用紧凑单行 .page-hdr 顶栏且无重复 <h1> 模块标题', () => {
     for (const { id, slice } of pages) {
-      expect(slice, `#${id} 缺少 .m5-page-head`).toContain('m5-page-head');
-      expect(slice, `#${id} 缺少 .lip-button 主操作`).toContain('lip-button');
-      expect(slice, `#${id} 页头主操作必须 nowrap 单行`).toContain('m5-head-action');
-      expect(slice, `#${id} 页头动作必须带 plus SVG`).toContain('data-dafan-icon="plus"');
+      expect(slice, `#${id} 缺少 .page-hdr`).toContain('class="page-hdr"');
+      expect(slice, `#${id} 不得出现重复 <h1>`).not.toMatch(/<h1[\s>]/i);
     }
   });
 
@@ -212,13 +205,17 @@ describe('五页静态切片红线（AC1~AC5）', () => {
   });
 });
 
-describe('#page-inventory（AC1）', () => {
-  const slice = pageSlice('page-inventory');
+describe('#page-utensils 冰箱食材分段（AC1）', () => {
+  const slice = pageSlice('page-utensils');
 
-  it('页头计数 statInventoryCount 走衬线数字，保留录入食材按钮', () => {
+  it('包含冰箱食材与厨房工具两段切换及全部核心容器', () => {
+    expect(slice).toContain('id="utensilsSegmentBar"');
+    expect(slice).toContain('id="tabUtensils-fridge"');
+    expect(slice).toContain('id="tabUtensils-tools"');
     expect(slice).toContain('id="statInventoryCount"');
-    expect(slice).toMatch(/id="statInventoryCount"[^>]*class="font-serif-display"/);
-    expect(slice).toContain("BentoModal.open('ingredientForm')");
+    expect(slice).toContain('id="inventoryCardGrid"');
+    expect(slice).toContain('id="toolsCardGrid"');
+    expect(slice).toContain('openUtensilsSegmentForm()');
   });
 
   it('8 颗分类胶囊在单行 .pill-scroll-track 内，保留全部 ID / data-category / onclick', () => {
@@ -297,15 +294,17 @@ describe('#page-inventory（AC1）', () => {
   });
 });
 
-describe('#page-shopping（AC2）', () => {
+describe('#page-shopping 备料页（AC2）', () => {
   const slice = pageSlice('page-shopping');
 
-  it('主操作 + 添加提到页头，副标题实时显示待买/总项数', () => {
+  it('顶部纯搜索框（回车仅 preventDefault 不快捷新增）+ 新增按钮 + 计数', () => {
+    expect(slice).toContain('id="prepSearchForm"');
+    expect(slice).toContain('onsubmit="event.preventDefault();"');
+    expect(slice).toContain('id="prepSearchInput"');
     expect(slice).toContain('id="shoppingPendingCount"');
     expect(slice).toContain('id="shoppingTotalCount"');
     expect(slice).toMatch(/id="shoppingPendingCount"[^>]*class="font-serif-display"/);
     expect(slice).toContain("BentoModal.open('shoppingForm')");
-    // 页头按钮文案已精炼为「添加」，不再出现「+ 添加物品」长文案
     expect(slice).not.toContain('添加物品');
   });
 
@@ -321,12 +320,13 @@ describe('#page-shopping（AC2）', () => {
     expect(slice).toContain('data-dafan-icon="check-circle"');
   });
 
-  it('renderShoppingList 空清单隐藏工具栏 / 零勾选禁用双键 / 空态引导', () => {
-    const body = renderers[3]!.body();
+  it('renderShoppingList 空清单隐藏工具栏 / 零勾选禁用双键 / 同步底栏角标', () => {
+    const body = renderers[2]!.body();
     expect(body, '未读取 shoppingBulkToolbar').toContain('shoppingBulkToolbar');
     expect(body, '空清单未隐藏工具栏').toContain(
       "toolbar.classList.toggle('hidden', items.length === 0)",
     );
+    expect(body, '未同步底栏待买角标').toContain('syncPrepDockBadge(pendingCount)');
     expect(body, '零勾选未禁用按钮').toContain('bulkDisabled');
     expect(body, '未写 aria-disabled').toContain('aria-disabled');
     expect(body, '空态缺少 empty-basket 插画').toContain('empty-basket');
@@ -334,18 +334,16 @@ describe('#page-shopping（AC2）', () => {
   });
 
   it('购物条目规格：仅纯数字走衬线等宽，中文单位保持普通文本', () => {
-    const body = renderers[3]!.body();
-    // 规格文本可能混排中文（「10 个」「1份」「适量」），绝不能整段塞进 .font-serif-display
+    const body = renderers[2]!.body();
     expect(body, '规格未按数字片段切分').toContain('amountText.split(');
     expect(body, '数字片段未包裹衬线等宽类').toContain("'font-serif-display m5-meta-num'");
     expect(body, '非数字片段未走普通文本节点').toContain('document.createTextNode(part)');
     expect(body, '数字片段缺少正则判定').toMatch(/\^\\d\+\(\?:\[.,\]\\d\+\)\?\$/);
-    // 源码层面不允许再出现「整段 amountText 直接进衬线 span」的旧写法
     expect(body).not.toContain("'font-serif-display m5-meta-num', amountText");
   });
 
   it('toolsCountBadge 数字走衬线等宽、中文单位走普通文本，文案仍为「N 件设备在库」', () => {
-    const body = renderers[4]!.body();
+    const body = renderers[3]!.body();
     expect(body, '缺少数字衬线片段').toMatch(
       /createDomElement\('span',\s*'font-serif-display',\s*String\(tools\.length\)\)/,
     );
@@ -354,12 +352,12 @@ describe('#page-shopping（AC2）', () => {
   });
 
   it('购物条目卡：原生 checkbox + 乐观切换回滚 + 动效 #13 勾选弹跳 + 36px 图标键', () => {
-    const body = renderers[3]!.body();
+    const body = renderers[2]!.body();
     expect(body, '缺少原生 checkbox').toContain("checkbox.type = 'checkbox'");
     expect(body, '缺少乐观切换回滚').toContain('rollback');
     expect(body, '缺少勾选弹簧动画类').toContain('is-check-pop');
     expect(body, '缺少 prefersReducedMotion 降级守卫').toContain('prefersReducedMotion()');
-    expect(body, '缺少 .lap-icon-btn 列表圆键').toContain('lip-icon-btn');
+    expect(body, '缺少 .lip-icon-btn 列表圆键').toContain('lip-icon-btn');
     expect(body, '编辑键缺少 edit 图标').toContain("createM5Icon('', 'edit'");
     expect(body, '删除键缺少 trash 图标').toContain("createM5Icon('', 'trash'");
     expect(body, '残留裸铅笔字符').not.toContain('✏️');
@@ -367,24 +365,16 @@ describe('#page-shopping（AC2）', () => {
   });
 });
 
-describe('#page-tools（AC3）', () => {
-  const slice = pageSlice('page-tools');
+describe('#page-utensils 厨房工具分段（AC3）', () => {
+  const slice = pageSlice('page-utensils');
 
-  it('toolsCountBadge 收归页头副标题，消除页头三元素对撞', () => {
+  it('保留 toolsCountBadge 与 toolsCardGrid', () => {
     expect(slice).toContain('id="toolsCountBadge"');
-    const headIndex = slice.indexOf('m5-page-head');
-    const badgeIndex = slice.indexOf('id="toolsCountBadge"');
-    const headEnd = slice.indexOf('</header>', headIndex);
-    expect(headIndex).toBeGreaterThan(-1);
-    expect(badgeIndex, 'toolsCountBadge 必须在页头内').toBeGreaterThan(headIndex);
-    expect(badgeIndex).toBeLessThan(headEnd);
-    expect(slice, '页头副标题未包裹 toolsCountBadge').toMatch(
-      /<p class="m5-page-sub">[^<]*<span id="toolsCountBadge"/,
-    );
+    expect(slice).toContain('id="toolsCardGrid"');
   });
 
   it('renderTools 卡片 .lip-card + 36px 图标圆键 + 长标题安全截断，移除 w-5 h-5 绝对定位角点', () => {
-    const body = renderers[4]!.body();
+    const body = renderers[3]!.body();
     expect(body, '工具卡缺少 lip-card').toContain('lip-card');
     expect(body, '工具卡缺少 data-tool-id').toContain('data-tool-id');
     expect(body, '缺少 m5-row-title 长标题').toContain('m5-row-title');
@@ -399,15 +389,8 @@ describe('#page-tools（AC3）', () => {
   });
 });
 
-describe('#page-plans（AC4）', () => {
-  const slice = pageSlice('page-plans');
+describe('renderPlans 契约（AC4，挂载于 #page-home 待吃区）', () => {
   const body = () => renderers[1]!.body();
-
-  it('页头 .m5-page-head + 添加排餐按钮', () => {
-    expect(slice).toContain('m5-page-head');
-    expect(slice).toContain('添加排餐');
-    expect(slice).toContain("BentoModal.open('planPicker')");
-  });
 
   it('保留滚动位置保持 / 逾期判定 / 活跃记录三态 / 全部事件闭包', () => {
     const source = body();
@@ -439,7 +422,6 @@ describe('#page-plans（AC4）', () => {
     expect(source, '残留裸勾字符').not.toContain('✓');
     expect(source, '残留裸铅笔').not.toContain('✏️');
     expect(source, '残留裸垃圾桶').not.toContain('🗑️');
-    // 标题必须 1~2 行舒展，不再与编辑按钮同行
     expect(source, '标题未使用 m5-row-title').toContain("'m5-row-title'");
     expect(source, '标题仍残留 truncate 单行挤压写法').not.toContain('truncate');
   });
@@ -452,70 +434,11 @@ describe('#page-plans（AC4）', () => {
   });
 });
 
-describe('#page-records（AC5）', () => {
-  const slice = pageSlice('page-records');
-  const body = () => renderers[2]!.body();
-
-  it('页头 .m5-page-head + 记录这一餐按钮', () => {
-    expect(slice).toContain('m5-page-head');
-    expect(slice).toContain('记录这一餐');
-    expect(slice).toContain("BentoModal.open('recordForm')");
-  });
-
-  it('顶行只放图标 + 标题 + 36px 编辑删除圆键，元数据独立成行', () => {
-    const source = body();
-    expect(source, '缺少 m5-row-head 顶行').toContain('m5-row-head');
-    expect(source, '缺少 m5-record-meta 元数据行').toContain('m5-record-meta');
-    expect(source, '缺少 lip-icon-btn 圆键组').toContain('m5-row-actions');
-    expect(source, '编辑键缺少 edit 图标').toContain("createM5Icon('', 'edit'");
-    expect(source, '删除键缺少 trash 图标').toContain("createM5Icon('', 'trash'");
-    expect(source, '元数据行缺少 ¥ 衬线数字').toContain("'font-serif-display m5-meta-num', '¥'");
-    expect(source, '元数据行缺少 kcal 衬线数字').toContain(
-      "'font-serif-display m5-meta-num', String(rec.calories)",
-    );
-    expect(source, '饱腹感残留裸 Emoji').not.toContain('🥢');
-    expect(source, '饱腹感残留裸 Emoji').not.toContain('🍱 八分饱');
-  });
-
-  it('只读星级用 star / star-filled 单色 SVG，支持小数比例填充', () => {
-    const source = body();
-    expect(source, '缺少 m5-rating-read').toContain('m5-rating-read');
-    expect(source, '缺少 m5-rating-fill 比例裁切').toContain('m5-rating-fill');
-    expect(source, '缺少 star-filled 图标').toContain("'star-filled'");
-    expect(source, '残留裸 ★ repeat 写法').not.toContain("'★'.repeat");
-  });
-
-  it('心得便签：仅非空白 notes 才渲染 m5-note-card', () => {
-    const source = body();
-    expect(source, '缺少 m5-note-card').toContain('m5-note-card');
-    expect(source, '便签渲染未做非空白判定').toContain(
-      "if (rec.notes && String(rec.notes).trim() !== '')",
-    );
-    expect(source, '注释必须声明空备注零便签').toContain('空备注');
-  });
-
-  it('随餐实拍：3 张以内微倾拍立得 + 图1..3 角标 + 灯箱点击', () => {
-    const source = body();
-    expect(source, '缺少 m5-polaroid-row').toContain('m5-polaroid-row');
-    expect(source, '缺少 m5-polaroid 贴纸').toContain('m5-polaroid');
-    expect(source, '未限制最多 3 张').toContain('photos.slice(0, 3)');
-    expect(source, '缺少 图1..3 角标').toContain('图${pIdx + 1}');
-    expect(source, '未绑定灯箱').toContain('openImageLightbox(safeSrc)');
-    expect(source, '拍立得必须经 safeImageSource 过滤').toContain('safeImageSource(src)');
-  });
-
-  it('草稿行动条仅在 isDraft 渲染且按钮单行', () => {
-    const source = body();
-    expect(source).toContain('m5-record-draftbar');
-    expect(source).toContain('确认已用餐');
-    expect(source).toMatch(/if \(isDraft\) \{[\s\S]*?m5-record-draftbar/);
-  });
-
-  it('CSS：拍立得纸底走 token，三档受控倾角，且不倾斜空白槽', () => {
+describe('旧版记录页与日记弹窗清退验证（v3.0）', () => {
+  it('已移除独立 #page-records 与 #page-plans，拍立得样式仍保留供记录表单使用', () => {
+    expect(html).not.toContain('id="page-records"');
+    expect(html).not.toContain('id="page-plans"');
     expect(html).toMatch(/\.m5-polaroid\s*\{[^}]*background\s*:\s*var\(--color-sticker-white\)/);
-    expect(html, '缺少 -2deg 倾角').toContain('--m5-tilt:-2deg');
-    expect(html, '缺少 1.8deg 倾角').toContain('--m5-tilt:1.8deg');
-    expect(html, '缺少 -1.2deg 倾角').toContain('--m5-tilt:-1.2deg');
     expect(html, '空相框不得带倾角').not.toMatch(/\.m4-photo-slot\s*\{[^}]*transform\s*:\s*rotate/);
   });
 });
@@ -614,7 +537,7 @@ describe('#modalRecordForm 五星组件与拍立得（AC5 动效 #15）', () => 
   it('setNullableSelectValue 三态：filled / empty / unrepresentable 且评分高亮同步', () => {
     const setter = functionSlice(
       'function setNullableSelectValue(',
-      '// 用户主动清除饱腹感',
+      '// 【动效 #15】',
       'setNullableSelectValue',
     );
     expect(setter, '缺少 unrepresentable 标记').toContain(
@@ -813,7 +736,7 @@ describe('安全 DOM 与图标资产', () => {
 });
 
 describe('M5 独立交叉审核回归加固（T-VAN-280）', () => {
-  it('[MAJOR-1] adapter 关闭记录表单先校验真实关闭态，脏检查拦截时不得清空照片/日期/cookContext', () => {
+  it('[MAJOR-1] adapter 关闭记录表单先校验真实关闭态，避免误清空照片与 cookContext', () => {
     const start = adapter.indexOf('modal.close = (...args) => {');
     expect(start, 'adapter 未找到 modal.close 包装').toBeGreaterThan(-1);
     const body = adapter.slice(start, start + 1800);
@@ -822,31 +745,18 @@ describe('M5 独立交叉审核回归加固（T-VAN-280）', () => {
       /recordWasOpen\s*&&\s*recordNode\.classList\.contains\('hidden'\)/,
     );
     expect(body, '缺少无 DOM 单测环境兜底').toMatch(/:\s*true;/);
-    // 三个复位动作必须在 recordClosed 分支内部（被拦下时一个都不许执行）
     expect(body, '复位未收敛进 recordClosed 分支').toMatch(
       /if \(recordClosed\) \{[\s\S]{0,320}?recordFormContext = null;[\s\S]{0,320}?modal\.__google2CookContext = null;[\s\S]{0,320}?resetRecordPhotoState\(\[\]\);/,
     );
-    // 日记日期只在「栈中确实没有 dailyDiary」时才清空（叠栈时 recordForm 在顶也不许清）
-    expect(body, '缺少栈内 dailyDiary 扫描').toContain('hasDiaryInStack');
-    expect(body, '日期清理条件仍只看栈顶').not.toMatch(
-      /if \(modal\.getTop\?\.\(\)\?\.name !== 'dailyDiary'\) currentDiaryDate = null;/,
-    );
-    expect(body, '日期清理条件未按栈内扫描').toMatch(
-      /if \(!hasDiaryInStack\) currentDiaryDate = null;/,
-    );
   });
 
-  it('[MINOR-2] switchPage 切到计划页实时重绘，renderPlans 滚动宿主命中 .app-scroller', () => {
+  it('[MINOR-2] switchPage 路由收敛至 4 主 Tab + 子页，renderPlans 滚动宿主命中 .app-scroller', () => {
     const switchBody = functionSlice(
-      'function switchPage(pageId, triggerEl) {',
-      'function updateDockActivePill() {',
+      'function switchPage(rawPageId, triggerEl) {',
+      'function closeSubpage() {',
       'switchPage',
     );
-    expect(switchBody, 'switchPage 缺少计划页实时重绘').toMatch(
-      /if \(pageId === 'plans'\) renderPlans\(\);/,
-    );
-    // 必须保留既有四页分支，不得用 else-if 吞掉
-    for (const page of ['home', 'recipes', 'records', 'tools']) {
+    for (const page of ['home', 'order', 'utensils', 'shopping', 'stats', 'wheel']) {
       expect(switchBody, `switchPage 丢失 ${page} 分支`).toContain(`if (pageId === '${page}')`);
     }
     const plansBody = renderers[1]!.body();
@@ -895,16 +805,9 @@ describe('M5 独立交叉审核回归加固（T-VAN-280）', () => {
     );
   });
 
-  it('[MINOR-4] 深色模式黄油书签套印描边转深墨，两处书签选择器全覆盖', () => {
-    const darkRule = html.match(
-      /html\[data-theme="dark"\] \.home-hero-ribbon svg,\s*html\[data-theme="dark"\] \.m5-bookmark svg\s*\{([^}]*)\}/,
-    );
-    expect(darkRule, '缺少深色模式书签描边规则').not.toBeNull();
-    expect(darkRule![1], '深色书签描边必须指向 canvas 深墨').toMatch(
-      /stroke\s*:\s*var\(--color-canvas\)/,
-    );
-    // 亮色下的旧描边契约保持不变
-    expect(html).toMatch(/\.m5-bookmark svg\s*\{[^}]*stroke\s*:\s*var\(--color-ink\)/);
+  it('[MINOR-4] 纯正 Mossy Spoon 已彻底清退黄油书签套印规则', () => {
+    expect(html).not.toContain('.home-hero-ribbon');
+    expect(html).not.toContain('.m5-bookmark');
   });
 
   it('[MINOR-5] 首页滚筒改正交双面几何：父级不置 opacity，旧数字挂 -90deg 面滚出', () => {

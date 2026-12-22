@@ -26,16 +26,18 @@ export interface BackStateSnapshot {
   securityModalBusy: boolean;
   /** #modalImageLightbox */
   imageLightboxVisible: boolean;
-  /** #modalFormGuardConfirm */
-  formGuardVisible: boolean;
+  /** #modalShoppingCheckinPrompt（模糊规格补量入库门禁） */
+  shoppingCheckinPromptVisible: boolean;
   /** #sheetChannelConfirm */
   channelSheetVisible: boolean;
   /** #comboboxDropdown */
   comboboxVisible: boolean;
   /** BentoModal.modalStack.length */
   bentoModalDepth: number;
-  /** #mobileDrawerRoot */
+  /** #mobileDrawerRoot（底层画廊抽屉展开态） */
   drawerVisible: boolean;
+  /** 当前所处抽屉独立子页（ai / stats / family / diners / security / settings / wheel），主 Tab 时为 null */
+  activeSubpage: string | null;
   /** 不含 'page-' 前缀，如 'home' */
   activePage: string;
   /** epoch ms */
@@ -48,11 +50,12 @@ export type BackAction =
   | { kind: 'cancel-destructive-confirm' }
   | { kind: 'close-security-modal'; modal: SecurityModalKind }
   | { kind: 'close-image-lightbox' }
-  | { kind: 'dismiss-form-guard' }
+  | { kind: 'close-shopping-checkin' }
   | { kind: 'close-channel-sheet' }
   | { kind: 'close-combobox' }
   | { kind: 'close-bento-modal' }
   | { kind: 'close-drawer' }
+  | { kind: 'close-subpage' }
   | { kind: 'go-home' }
   | { kind: 'confirm-exit' }
   | { kind: 'exit-app' }
@@ -85,18 +88,21 @@ export function decideBackAction(snapshot: BackStateSnapshot): BackAction {
     return { kind: 'close-security-modal', modal: 'pinUnlock' };
   }
 
-  // ④–⑨ 依次检查各浮层。
+  // ④–⑨ 依次检查各浮层与底层抽屉（表单中途返回在 close-bento-modal 内自动存草稿，不再弹拦截确认框）。
   if (snapshot.imageLightboxVisible) return { kind: 'close-image-lightbox' };
-  if (snapshot.formGuardVisible) return { kind: 'dismiss-form-guard' };
+  if (snapshot.shoppingCheckinPromptVisible) return { kind: 'close-shopping-checkin' };
   if (snapshot.channelSheetVisible) return { kind: 'close-channel-sheet' };
   if (snapshot.comboboxVisible) return { kind: 'close-combobox' };
   if (snapshot.bentoModalDepth > 0) return { kind: 'close-bento-modal' };
   if (snapshot.drawerVisible) return { kind: 'close-drawer' };
 
-  // ⑩ 非首页返回首页。
+  // ⑩ 侧栏独立子页（厨房小搭 / 美味统计 / 家庭共享 / 饭友与忌口 / 密码锁与备份 / 转盘）返回上一个主 Tab。
+  if (snapshot.activeSubpage) return { kind: 'close-subpage' };
+
+  // ⑪ 非首栏主 Tab 返回「吃什么」。
   if (snapshot.activePage !== 'home') return { kind: 'go-home' };
 
-  // ⑪ 首页双击退出：窗口内直接退出，否则提示确认。时钟回拨（now < lastHomeBackAt）视为首次。
+  // ⑫ 首页双击退出：窗口内直接退出，否则提示确认。时钟回拨（now < lastHomeBackAt）视为首次。
   if (
     snapshot.lastHomeBackAt !== null &&
     snapshot.now >= snapshot.lastHomeBackAt &&

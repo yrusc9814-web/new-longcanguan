@@ -32,9 +32,9 @@ const shellSlices = () => {
 // 从块内逐个 item 开标签切片到下一个 item 开标签，避免嵌套 div 截断问题；
 // data-dafan-icon 在 item 的子元素图标 span 上，因此必须断言完整片段而非单个开标签。
 function itemMarkup(block: string, itemClass: string): string[] {
-  const starts = [...block.matchAll(new RegExp(`<div class="${itemClass}[^"]*"`, 'g'))].map(
-    (m) => m.index ?? 0,
-  );
+  const starts = [
+    ...block.matchAll(new RegExp(`<(?:div|button)[^>]*class="${itemClass}[^"]*"`, 'g')),
+  ].map((m) => m.index ?? 0);
   return starts.map((start, index) =>
     block.slice(start, index + 1 < starts.length ? starts[index + 1] : block.length),
   );
@@ -80,11 +80,13 @@ describe('移动端原生外壳：index.html 静态契约', () => {
     expect(body).toContain('isSimulatorUI()');
   });
 
-  it('安全区 CSS 覆盖顶栏、抽屉、Dock、滚区与底部弹层', () => {
-    expect(html).toContain('padding-top: calc(8px + env(safe-area-inset-top, 0px));');
+  it('安全区 CSS 覆盖抽屉、Dock、滚区、冲突条与底部弹层', () => {
     expect(html).toContain('padding-top: calc(10px + env(safe-area-inset-top, 0px));');
+    expect(html).toContain(
+      'padding: calc(18px + env(safe-area-inset-top, 0px)) 14px calc(18px + env(safe-area-inset-bottom, 0px));',
+    );
     expect(html).toContain('bottom: calc(14px + env(safe-area-inset-bottom, 0px));');
-    expect(html).toContain('padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));');
+    expect(html).toContain('calc(92px + env(safe-area-inset-bottom, 0px))');
     // 底部弹层是 body 级 fixed 层，选择器不得带 .viewport-frame 祖先（否则永不匹配）
     expect(html).toContain('#sheetChannelConfirm .modal-dialog,');
     expect(html).toContain('#mobileConfirmModalBox {');
@@ -93,8 +95,8 @@ describe('移动端原生外壳：index.html 静态契约', () => {
     expect(html).toContain('calc(64px + env(safe-area-inset-top, 0px))');
   });
 
-  it('深色模式顶栏与 Dock 有背景规则，避免安全区白底穿帮', () => {
-    expect(html).toContain('html[data-theme="dark"] .mobile-header-bar');
+  it('深色模式底层画廊抽屉与 Dock 有背景规则，避免安全区白底穿帮', () => {
+    expect(html).toContain('html[data-theme="dark"] #mobileDrawerRoot');
     expect(html).toContain('html[data-theme="dark"] .mobile-floating-dock');
   });
 
@@ -121,21 +123,23 @@ describe('移动端原生外壳：index.html 静态契约', () => {
       'securityModals',
       'securityModalBusy',
       'imageLightboxVisible',
-      'formGuardVisible',
+      'shoppingCheckinPromptVisible',
       'channelSheetVisible',
       'comboboxVisible',
       'bentoModalDepth',
       'drawerVisible',
+      'activeSubpage',
       'activePage',
       'lastHomeBackAt',
       'now: Date.now()',
     ]) {
       expect(html, field).toContain(field);
     }
+    expect(html).not.toContain('formGuardVisible');
     expect(html).toContain("window.addEventListener('dafan:pin-unlocked', markPinUnlocked)");
   });
 
-  it('返回键动作映射覆盖全部 UI 执行层动作', () => {
+  it('返回键动作映射覆盖全部 v3.0 UI 执行层动作', () => {
     const start = indexOfOrFail('function performBackAction(action)');
     const end = html.indexOf('window.DafanBackButtonHost = {', start);
     const body = html.slice(start, end);
@@ -144,22 +148,25 @@ describe('移动端原生外壳：index.html 静态契约', () => {
       'cancel-destructive-confirm',
       'close-security-modal',
       'close-image-lightbox',
-      'dismiss-form-guard',
+      'close-shopping-checkin',
       'close-channel-sheet',
       'close-combobox',
       'close-bento-modal',
       'close-drawer',
+      'close-subpage',
       'go-home',
       'confirm-exit',
       'exit-app',
       'noop',
     ];
     for (const name of cases) expect(body, name).toContain(`case '${name}':`);
+    expect(body).not.toContain("case 'dismiss-form-guard':");
     expect(body).toContain("document.getElementById('mobileConfirmCancelBtn')?.click()");
     expect(body).toContain('window.DafanOverlayAdapter?.close?.(modal)');
-    expect(body).toContain('BentoModal.dismissFormGuardConfirm()');
+    expect(body).toContain('closeShoppingCheckinPrompt()');
     expect(body).toContain('BentoModal.closePlanCombobox()');
     expect(body).toContain('toggleDrawer(false)');
+    expect(body).toContain('closeSubpage()');
     expect(body).toContain("switchPage('home')");
     expect(body).toContain('再按一次返回键退出搭饭小馆');
     expect(body).toContain('window.DafanNativeBack?.minimize?.()');
@@ -235,9 +242,10 @@ describe('移动端原生外壳：index.html 静态契约', () => {
     expect(fadeAt, '</main> 后应有 stage-bottom-fade 渐隐带').toBeGreaterThan(stageEnd);
     expect(fadeAt, 'stage-bottom-fade 应在 dock 之前').toBeLessThan(dockAt);
     const stageSlice = html.slice(stageAt, fadeAt + 'stage-bottom-fade'.length);
-    expect(stageSlice).toContain('class="mobile-header-bar"');
+    expect(stageSlice).toContain('stage-retreat-scrim');
     expect(stageSlice).toContain('<main class="app-scroller">');
     expect(stageSlice).toContain('stage-bottom-fade');
+    expect(stageSlice, 'v3.0 已清退冗余全局顶栏').not.toContain('class="mobile-header-bar"');
     expect(stageSlice, '舞台不得包含 dock').not.toContain('mobile-floating-dock');
     expect(stageSlice, '舞台不得包含冲突条').not.toContain('householdConflictBar');
     expect(stageSlice, '舞台不得包含抽屉根节点').not.toContain('mobileDrawerRoot');
@@ -265,13 +273,11 @@ describe('移动端原生外壳：index.html 静态契约', () => {
     ).toEqual([]);
   });
 
-  it('外壳 DafanIcons 接入与 13 栏目', () => {
+  it('外壳 DafanIcons 接入、底层 6 项画廊抽屉与 4-Tab 底栏', () => {
     const hasMount =
       html.includes('window.DafanIcons?.mount?.()') || html.includes('DafanIcons.mount(');
     expect(hasMount, '应存在 window.DafanIcons?.mount?.() 或 DafanIcons.mount( 调用').toBe(true);
 
-    // data-dafan-icon 不在 item 自身开标签上，而在其子元素图标 span 上，
-    // 因此按块切片（开标签到下一个 item 开标签）逐片段断言。
     const shellMarkup = shellSlices().beforeMain;
     const drawerBlock = shellMarkup.slice(
       shellMarkup.indexOf('id="mobileDrawerRoot"'),
@@ -287,9 +293,9 @@ describe('移动端原生外壳：index.html 静态契约', () => {
     expect(dockBlock.length).toBeGreaterThan(0);
 
     for (const [label, block, itemClass, expected] of [
-      ['抽屉', drawerBlock, 'drawer-item', 13],
-      ['侧栏', sidebarBlock, 'sidebar-link', 13],
-      ['Dock', dockBlock, 'dock-tab', 5],
+      ['底层 6 项画廊抽屉', drawerBlock, 'drawer-item', 6],
+      ['桌面收敛侧栏', sidebarBlock, 'sidebar-link', 9],
+      ['4-Tab 悬浮底栏', dockBlock, 'dock-tab', 4],
     ] as const) {
       const items = itemMarkup(block, itemClass);
       expect(items.length, `${label} ${itemClass} 数量=${items.length}`).toBe(expected);
@@ -298,45 +304,51 @@ describe('移动端原生外壳：index.html 静态契约', () => {
       }
     }
 
-    const pageIds = [
-      'home',
-      'wheel',
-      'recipes',
-      'plans',
-      'inventory',
-      'records',
-      'shopping',
-      'tools',
-      'statistics',
-      'calendar',
-      'favorites',
-      'discovery',
-      'settings',
-    ] as const;
-    for (const id of pageIds) {
-      const pattern = new RegExp(`data-page="${id}"`, 'g');
-      const hits = drawerBlock.match(pattern) ?? [];
+    expect(drawerBlock).toContain('/assets/images/app-logo-chef-bear.webp');
+    for (const id of ['ai', 'stats', 'family', 'diners', 'security'] as const) {
+      const hits = drawerBlock.match(new RegExp(`data-page="${id}"`, 'g')) ?? [];
       expect(hits.length, `drawer 中 data-page="${id}" 出现次数=${hits.length}`).toBe(1);
     }
+    expect(drawerBlock).toContain('data-drawer-action="toggle-theme"');
+    expect(drawerBlock).toContain('id="drawerThemeTag"');
+
+    for (const tab of ['home', 'order', 'utensils', 'shopping'] as const) {
+      const hits = dockBlock.match(new RegExp(`data-page="${tab}"`, 'g')) ?? [];
+      expect(hits.length, `dock 中 data-page="${tab}" 出现次数=${hits.length}`).toBe(1);
+    }
+    expect(dockBlock).toContain('id="prepDockBadge"');
   });
 
-  it('舞台 CSS/JS 契约', () => {
+  it('v3.0 舞台 CSS/JS 契约与视觉清退红线', () => {
     for (const fragment of [
       '100dvh',
       'padding-bottom: calc(112px + env(safe-area-inset-bottom, 0px));',
-      'padding-top: calc(8px + env(safe-area-inset-top, 0px));',
+      'padding-top: calc(10px + env(safe-area-inset-top, 0px));',
       '.app-stage-shell.drawer-open',
-      'translate3d(54%',
+      'translate3d(236px, 0, 0) scale(0.925)',
       'cubic-bezier(0.32, 0.72, 0.24, 1)',
       '.dock-active-pill',
-      'drawerAnimSeq',
-      "dataset.drawerClosing = 'true'",
-      'drawerVisible: (() => {',
+      '#appViewport.ai-chat-mode .mobile-floating-dock',
+      'drawerVisible:',
       'will-change: auto',
       'transform: none',
+      '--color-drawer-bg: #EFE9DA',
+      '--color-drawer-bg: #0E1311',
+      '--color-lip: #CFC3AA',
+      '--color-lip: #0D1210',
     ]) {
       expect(html, `缺少片段：${fragment}`).toContain(fragment);
     }
+
+    // v3.0 视觉与废字段清退红线
+    expect(html, '严禁残留食材变绿 hue-rotate 滤镜').not.toMatch(/hue-rotate\s*\(/i);
+    expect(html, '严禁残留 kcal 文案').not.toMatch(/\bkcal\b/i);
+    expect(html, '严禁残留卡路里文案').not.toContain('卡路里');
+    expect(html, '严禁残留饱腹文案').not.toContain('饱腹');
+    expect(html, '严禁残留旧强弹窗与脏表单确认框').not.toMatch(
+      /modalExpiredPlanAlert|modalDailyDiary|modalFormGuardConfirm|createM5Bookmark/,
+    );
+    expect(html, '严禁残留旧 300ms 抽屉关闭定时器').not.toContain('drawerHideTimer');
 
     // .dock-active-pill 块内必须禁止指针事件
     const pillStart = indexOfOrFail('.dock-active-pill');

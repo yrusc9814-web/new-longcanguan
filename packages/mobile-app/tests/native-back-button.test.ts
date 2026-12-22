@@ -15,11 +15,12 @@ function baseSnapshot(overrides: Partial<BackStateSnapshot> = {}): BackStateSnap
     securityModals: [],
     securityModalBusy: false,
     imageLightboxVisible: false,
-    formGuardVisible: false,
+    shoppingCheckinPromptVisible: false,
     channelSheetVisible: false,
     comboboxVisible: false,
     bentoModalDepth: 0,
     drawerVisible: false,
+    activeSubpage: null,
     activePage: 'home',
     lastHomeBackAt: null,
     now: 10_000,
@@ -93,14 +94,21 @@ describe('decideBackAction 优先级分层', () => {
     expect(decideBackAction(snapshot)).toEqual({ kind: 'noop' });
   });
 
-  it('④ imageLightboxVisible → close-image-lightbox（优先于 formGuard）', () => {
-    const snapshot = baseSnapshot({ imageLightboxVisible: true, formGuardVisible: true });
+  it('④ imageLightboxVisible → close-image-lightbox（优先于补量入库弹窗）', () => {
+    const snapshot = baseSnapshot({
+      imageLightboxVisible: true,
+      shoppingCheckinPromptVisible: true,
+    });
     expect(decideBackAction(snapshot)).toEqual({ kind: 'close-image-lightbox' });
   });
 
-  it('⑤ formGuardVisible → dismiss-form-guard（优先于 channelSheet）', () => {
-    const snapshot = baseSnapshot({ formGuardVisible: true, channelSheetVisible: true });
-    expect(decideBackAction(snapshot)).toEqual({ kind: 'dismiss-form-guard' });
+  it('⑤ shoppingCheckinPromptVisible → close-shopping-checkin（优先于 channelSheet 与通用 Modal）', () => {
+    const snapshot = baseSnapshot({
+      shoppingCheckinPromptVisible: true,
+      channelSheetVisible: true,
+      bentoModalDepth: 1,
+    });
+    expect(decideBackAction(snapshot)).toEqual({ kind: 'close-shopping-checkin' });
   });
 
   it('⑥ channelSheetVisible → close-channel-sheet', () => {
@@ -118,17 +126,30 @@ describe('decideBackAction 优先级分层', () => {
     expect(decideBackAction(snapshot)).toEqual({ kind: 'close-bento-modal' });
   });
 
-  it('⑨ drawerVisible → close-drawer（优先于 go-home）', () => {
-    const snapshot = baseSnapshot({ drawerVisible: true, activePage: 'settings' });
+  it('⑨ drawerVisible → close-drawer（优先于 close-subpage 与 go-home）', () => {
+    const snapshot = baseSnapshot({
+      drawerVisible: true,
+      activeSubpage: 'family',
+      activePage: 'family',
+    });
     expect(decideBackAction(snapshot)).toEqual({ kind: 'close-drawer' });
   });
 
-  it('⑩ 非首页 → go-home', () => {
-    const snapshot = baseSnapshot({ activePage: 'recipes' });
-    expect(decideBackAction(snapshot)).toEqual({ kind: 'go-home' });
+  it('⑩ 侧栏独立子页（ai/stats/family/diners/security/wheel）→ close-subpage（返回上一个主 Tab）', () => {
+    for (const sub of ['ai', 'stats', 'family', 'diners', 'security', 'wheel']) {
+      const snapshot = baseSnapshot({ activeSubpage: sub, activePage: sub });
+      expect(decideBackAction(snapshot)).toEqual({ kind: 'close-subpage' });
+    }
   });
 
-  it('⑪ 首页首次返回 → confirm-exit；窗口内再次返回 → exit-app', () => {
+  it('⑪ 非首栏主 Tab（order/utensils/shopping）→ go-home', () => {
+    for (const tab of ['order', 'utensils', 'shopping']) {
+      const snapshot = baseSnapshot({ activeSubpage: null, activePage: tab });
+      expect(decideBackAction(snapshot)).toEqual({ kind: 'go-home' });
+    }
+  });
+
+  it('⑫ 首页首次返回 → confirm-exit；窗口内再次返回 → exit-app', () => {
     const first = baseSnapshot({ lastHomeBackAt: null, now: 50_000 });
     expect(decideBackAction(first)).toEqual({ kind: 'confirm-exit' });
 
@@ -155,13 +176,19 @@ describe('decideBackAction 跨层组合', () => {
   });
 
   it('④ + ⑤ → close-image-lightbox', () => {
-    const snapshot = baseSnapshot({ imageLightboxVisible: true, formGuardVisible: true });
+    const snapshot = baseSnapshot({
+      imageLightboxVisible: true,
+      shoppingCheckinPromptVisible: true,
+    });
     expect(decideBackAction(snapshot)).toEqual({ kind: 'close-image-lightbox' });
   });
 
-  it('⑤ + ⑥ → dismiss-form-guard', () => {
-    const snapshot = baseSnapshot({ formGuardVisible: true, channelSheetVisible: true });
-    expect(decideBackAction(snapshot)).toEqual({ kind: 'dismiss-form-guard' });
+  it('⑤ + ⑥ → close-shopping-checkin', () => {
+    const snapshot = baseSnapshot({
+      shoppingCheckinPromptVisible: true,
+      channelSheetVisible: true,
+    });
+    expect(decideBackAction(snapshot)).toEqual({ kind: 'close-shopping-checkin' });
   });
 
   it('⑧ + ⑨ → close-bento-modal', () => {
@@ -169,8 +196,23 @@ describe('decideBackAction 跨层组合', () => {
     expect(decideBackAction(snapshot)).toEqual({ kind: 'close-bento-modal' });
   });
 
-  it('⑩ + ⑪ → go-home（非首页不触发退出确认）', () => {
-    const snapshot = baseSnapshot({ activePage: 'shopping', lastHomeBackAt: 10_000, now: 11_000 });
+  it('⑩ + ⑫ → close-subpage（子页不触发退出确认）', () => {
+    const snapshot = baseSnapshot({
+      activeSubpage: 'ai',
+      activePage: 'ai',
+      lastHomeBackAt: 10_000,
+      now: 11_000,
+    });
+    expect(decideBackAction(snapshot)).toEqual({ kind: 'close-subpage' });
+  });
+
+  it('⑪ + ⑫ → go-home（非首栏主 Tab 不触发退出确认）', () => {
+    const snapshot = baseSnapshot({
+      activeSubpage: null,
+      activePage: 'shopping',
+      lastHomeBackAt: 10_000,
+      now: 11_000,
+    });
     expect(decideBackAction(snapshot)).toEqual({ kind: 'go-home' });
   });
 

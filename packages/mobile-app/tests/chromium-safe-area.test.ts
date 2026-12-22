@@ -420,6 +420,7 @@ interface OverlayNarrowResult {
 interface ThemeColors {
   themeAttr: string | null;
   headerBackground: string;
+  drawerBackground?: string;
   dockBackground: string;
   bottomBackground?: string;
   bottomTag?: string | null;
@@ -453,20 +454,17 @@ interface DrawerRaceResult {
   stageTransformRetreat: string;
   stageRadiusRetreat: string;
   stageWillChangeRetreat: string;
-  drawerHiddenOpen: boolean;
+  drawerZIndex: string;
+  drawerBackground: string;
+  drawerItemCount: number;
+  drawerScrollHeight: number;
+  drawerClientHeight: number;
   drawerVisibleOpen: boolean;
   drawerVisibleSyncClose: boolean;
   stageTransformSettled: string;
   stageWillChangeSettled: string;
-  drawerHiddenSettled: boolean;
-  drawerClosingFlagSettled: string | null;
-  resetDrawerVisible: boolean;
-  reopenDuringCloseVisible: boolean;
-  reopenDuringCloseHidden: boolean;
-  reopenStageTransform: string;
-  reopenStageRetreat: string;
-  reopenSettledHidden: boolean;
-  finalClosedHidden: boolean;
+  rapid20Mismatch: number;
+  rapid20FinalVisible: boolean;
   finalStageTransform: string;
 }
 
@@ -487,8 +485,13 @@ interface DockTabResult {
   dockScrollWidth: number;
   dockClientWidth: number;
   pill: DockPillState;
-  pillOnPlans: DockPillState | null;
-  pillOnSettings: DockPillState | null;
+  pillOnShopping: DockPillState | null;
+  pillOnSubpage: DockPillState | null;
+  aiDockDisplay: string;
+  aiFadeDisplay: string;
+  restoredDockDisplay: string;
+  backFromSubpagePage: string;
+  backFromMainTabPage: string;
   errors: string[];
   error?: string;
 }
@@ -652,16 +655,6 @@ function expectRectClose(
     Math.abs(actual.height - expected.height),
     `rect.height=${actual.height}`,
   ).toBeLessThanOrEqual(tolerance);
-}
-
-/**
- * M6 统计/日历夹具的日期偏移「镜面规则」：与下面 M6_STATS_FETCH_STUB 中的
- * `dayOfMonth >= 6 ? dayShift(-3) : dayShift(1)` 与 `dayOfMonth >= 6 ? dayShift(-5) : dayShift(3)`
- * 逐字对应。运行日在月初 1~5 号时改用当月正向偏移，避免回退 3/5 天跨出自然月；
- * 由 M6 夹具纯逻辑用例对 2024~2027 全年逐日遍历校验。
- */
-function m6FixtureOffsets(dayOfMonth: number): { d3: number; d5: number } {
-  return dayOfMonth >= 6 ? { d3: -3, d5: -5 } : { d3: 1, d5: 3 };
 }
 
 const enableChromiumSuite = distReady && Boolean(chromeExe);
@@ -853,7 +846,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     ).toBe(50);
   }, 120000);
 
-  it('AC3 安全区 insets 驱动顶栏/抽屉/冲突条/底栏/滚动区几何', async (context) => {
+  it('AC3 安全区 insets 驱动滚区顶距/底层抽屉/冲突条/底栏/滚动区底距几何', async (context) => {
     if (!requireRuntime()) return;
     if (!safeAreaSupported) {
       console.warn(
@@ -865,8 +858,8 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
 
     const metrics = await chrome!.ws.evaluate<NarrowMetrics>(`(() => {
         const viewport = document.getElementById('appViewport');
-        const header = document.querySelector('.mobile-header-bar');
-        const drawer = document.querySelector('.mobile-drawer-inner-panel');
+        const stage = document.getElementById('appStageShell');
+        const drawer = document.getElementById('mobileDrawerRoot');
         const conflict = document.querySelector('.household-conflict-global');
         const dock = document.querySelector('.mobile-floating-dock');
         const scroller = document.querySelector('.app-scroller');
@@ -877,8 +870,8 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
           innerHeight: window.innerHeight,
           mobileMode: viewport.classList.contains('mobile-mode'),
           isSimulator: window.isSimulatorUI(),
-          headerPaddingTop: getComputedStyle(header).paddingTop,
-          headerBackground: getComputedStyle(header).backgroundColor,
+          headerPaddingTop: getComputedStyle(scroller).paddingTop,
+          headerBackground: getComputedStyle(stage).backgroundColor,
           drawerPaddingTop: getComputedStyle(drawer).paddingTop,
           conflictTop: getComputedStyle(conflict).top,
           dockBottom: getComputedStyle(dock).bottom,
@@ -919,16 +912,11 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     const near = (value: string, expected: number, tolerance = 1): boolean =>
       Math.abs(toNumber(value) - expected) <= tolerance;
 
-    if (!near(metrics.headerPaddingTop, 67)) {
-      failures.push(`header padding-top=${metrics.headerPaddingTop}，期望 67px（8+59）`);
+    if (!near(metrics.headerPaddingTop, 69)) {
+      failures.push(`scroller padding-top=${metrics.headerPaddingTop}，期望 69px（10+59）`);
     }
-    if (!near(metrics.drawerPaddingTop, 69)) {
-      // 层叠证据：.mobile-drawer-inner-panel 的 padding-top 在样式表靠前（约第 145 条），
-      // Tailwind 生成的 .p-2\\.5 { padding: 0.625rem } 在其后（约第 719 条），同特异性后写覆盖前写，
-      // 结果 padding-top 回落到 10px，安全区未生效。
-      failures.push(
-        `drawer inner panel padding-top=${metrics.drawerPaddingTop}，期望 69px（10+59）；疑似被 .p-2.5 的 padding 简写覆盖`,
-      );
+    if (!near(metrics.drawerPaddingTop, 77)) {
+      failures.push(`drawer padding-top=${metrics.drawerPaddingTop}，期望 77px（18+59）`);
     }
     if (!near(metrics.conflictTop, 123)) {
       failures.push(`household-conflict-global top=${metrics.conflictTop}，期望 123px（64+59）`);
@@ -937,11 +925,8 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       failures.push(`dock bottom=${metrics.dockBottom}，期望 ≥44px（10+34）`);
     }
     if (toNumber(metrics.scrollerPaddingBottom) < 126 - 0.5) {
-      // 层叠证据：@media (max-width:640px) 的 .viewport-frame.mobile-mode .app-scroller
-      // 声明 padding-bottom: 90px+inset（=124px），特异性 (0,3,0) 高于 .mobile-mode .app-scroller
-      // 的 92px+inset（=126px，特异性 0,2,0），因此前者胜出，实际只有 124px，安全区预留少 2px。
       failures.push(
-        `app-scroller padding-bottom=${metrics.scrollerPaddingBottom}，期望 ≥126px（92+34）；实际命中 @media 内 90px+inset 规则`,
+        `app-scroller padding-bottom=${metrics.scrollerPaddingBottom}，期望 ≥126px（92+34）`,
       );
     }
     if (metrics.dockRect.bottom > 812 + 0.5) {
@@ -957,7 +942,6 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         `dock 中心点未命中 dock（可能被其它层遮挡）；dock rect=${JSON.stringify(metrics.dockRect)}`,
       );
     }
-
     if (!metrics.mobileMode || metrics.isSimulator) {
       failures.push(
         `移动外壳状态异常：mobile-mode=${metrics.mobileMode}, isSimulator=${metrics.isSimulator}`,
@@ -967,7 +951,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(failures, JSON.stringify(metrics)).toEqual([]);
   }, 120000);
 
-  it('AC4 明暗主题切换同步顶栏与底栏背景', async () => {
+  it('AC4 明暗主题切换同步主舞台、底层画廊抽屉与底栏背景', async () => {
     if (!requireRuntime()) return;
     const dark = await chrome!.ws.evaluate<ThemeColors>(`(async () => {
         window.setAppTheme('dark');
@@ -986,7 +970,9 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         if (!bottomBackground) bottomBackground = getComputedStyle(document.body).backgroundColor;
         return {
           themeAttr: document.documentElement.getAttribute('data-theme'),
-          headerBackground: getComputedStyle(document.querySelector('.mobile-header-bar'))
+          headerBackground: getComputedStyle(document.getElementById('appStageShell'))
+            .backgroundColor,
+          drawerBackground: getComputedStyle(document.getElementById('mobileDrawerRoot'))
             .backgroundColor,
           dockBackground: getComputedStyle(document.querySelector('.mobile-floating-dock'))
             .backgroundColor,
@@ -996,34 +982,27 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       })()`);
     console.info(`[chromium-safe-area] AC4 dark 实际值 ${JSON.stringify(dark)}`);
     expect(dark.themeAttr).toBe('dark');
-    const darkHeader = parseRgb(dark.headerBackground);
-    expect(darkHeader, `header 背景无法解析：${dark.headerBackground}`).not.toBeNull();
-    expect(darkHeader!.r).toBeLessThan(80);
-    expect(darkHeader!.g).toBeLessThan(80);
-    expect(darkHeader!.b).toBeLessThan(80);
+    const darkStage = parseRgb(dark.headerBackground);
+    expect(darkStage).not.toBeNull();
+    expect([darkStage!.r, darkStage!.g, darkStage!.b]).toEqual([20, 26, 23]);
+    const darkDrawer = parseRgb(dark.drawerBackground ?? '');
+    expect(darkDrawer).not.toBeNull();
+    expect([darkDrawer!.r, darkDrawer!.g, darkDrawer!.b]).toEqual([14, 19, 17]);
     const darkDock = parseRgb(dark.dockBackground);
-    expect(darkDock, `dock 背景无法解析：${dark.dockBackground}`).not.toBeNull();
-    const dockLooksWhite =
-      darkDock!.r >= 245 && darkDock!.g >= 245 && darkDock!.b >= 245 && darkDock!.a > 0.5;
-    expect(dockLooksWhite, `dock 背景仍接近纯白：${dark.dockBackground}`).toBe(false);
+    expect(darkDock).not.toBeNull();
+    expect([darkDock!.r, darkDock!.g, darkDock!.b]).toEqual([29, 37, 33]);
     const darkBottom = parseRgb(dark.bottomBackground ?? '');
-    expect(
-      darkBottom,
-      `暗色底部手势区背景无法解析：${dark.bottomBackground ?? 'undefined'}（命中 ${dark.bottomTag ?? 'null'}）`,
-    ).not.toBeNull();
-    const bottomLooksWhite =
-      darkBottom!.r >= 245 && darkBottom!.g >= 245 && darkBottom!.b >= 245 && darkBottom!.a > 0.5;
-    expect(
-      bottomLooksWhite,
-      `暗色底部手势区仍为白底：${dark.bottomBackground}（命中 ${dark.bottomTag ?? 'null'}）`,
-    ).toBe(false);
+    expect(darkBottom).not.toBeNull();
+    expect(darkBottom!.r < 80 && darkBottom!.g < 80 && darkBottom!.b < 80).toBe(true);
 
     const light = await chrome!.ws.evaluate<ThemeColors>(`(async () => {
         window.setAppTheme('light');
         await new Promise((resolve) => setTimeout(resolve, 400));
         return {
           themeAttr: document.documentElement.getAttribute('data-theme'),
-          headerBackground: getComputedStyle(document.querySelector('.mobile-header-bar'))
+          headerBackground: getComputedStyle(document.getElementById('appStageShell'))
+            .backgroundColor,
+          drawerBackground: getComputedStyle(document.getElementById('mobileDrawerRoot'))
             .backgroundColor,
           dockBackground: getComputedStyle(document.querySelector('.mobile-floating-dock'))
             .backgroundColor,
@@ -1031,23 +1010,15 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       })()`);
     console.info(`[chromium-safe-area] AC4 light 实际值 ${JSON.stringify(light)}`);
     expect(light.themeAttr).not.toBe('dark');
-    const lightHeader = parseRgb(light.headerBackground);
-    expect(lightHeader, `header 背景无法解析：${light.headerBackground}`).not.toBeNull();
-    // 燕麦奶白 #F9F5EB，与原生状态栏 #F9F5EB 无缝一体。
-    expect(lightHeader!.r, `燕麦奶白 #F9F5EB 与原生状态栏无缝一体：${light.headerBackground}`).toBe(
-      249,
-    );
-    expect(lightHeader!.g, `燕麦奶白 #F9F5EB 与原生状态栏无缝一体：${light.headerBackground}`).toBe(
-      245,
-    );
-    expect(lightHeader!.b, `燕麦奶白 #F9F5EB 与原生状态栏无缝一体：${light.headerBackground}`).toBe(
-      235,
-    );
+    const lightStage = parseRgb(light.headerBackground);
+    expect(lightStage).not.toBeNull();
+    expect([lightStage!.r, lightStage!.g, lightStage!.b]).toEqual([249, 245, 235]);
+    const lightDrawer = parseRgb(light.drawerBackground ?? '');
+    expect(lightDrawer).not.toBeNull();
+    expect([lightDrawer!.r, lightDrawer!.g, lightDrawer!.b]).toEqual([239, 233, 218]);
     const lightDock = parseRgb(light.dockBackground);
-    expect(lightDock, `dock 背景无法解析：${light.dockBackground}`).not.toBeNull();
-    expect(lightDock!.r).toBeGreaterThanOrEqual(200);
-    expect(lightDock!.g).toBeGreaterThanOrEqual(200);
-    expect(lightDock!.b).toBeGreaterThanOrEqual(200);
+    expect(lightDock).not.toBeNull();
+    expect([lightDock!.r, lightDock!.g, lightDock!.b]).toEqual([255, 255, 255]);
   }, 120000);
 
   it('AC5 桌面宽屏模拟器形态遮罩圆角吸附 appViewport', async () => {
@@ -1121,7 +1092,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     const state = await chrome!.ws.evaluate<StageIsolationResult | null>(`(() => {
         const stage = document.getElementById('appStageShell');
         if (!stage) return null;
-        const header = stage.querySelector('.mobile-header-bar');
+        const header = stage.querySelector('.page-hdr');
         const scroller = stage.querySelector('.app-scroller');
         const dock = document.querySelector('.mobile-floating-dock');
         const conflict = document.getElementById('householdConflictBar');
@@ -1167,7 +1138,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(state!.containsConflict, '冲突条不得被舞台包裹').toBe(false);
   }, 120000);
 
-  it('M2-AC2 抽屉画廊退让与返回键零竞态', async (context) => {
+  it('M2-AC2 底层 6 项画廊抽屉退让 + 360×740 零滚动 + 20 次连点无白屏零竞态', async (context) => {
     if (!requireRuntime()) return;
     if (!safeAreaSupported) {
       console.warn(
@@ -1177,7 +1148,12 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       return;
     }
 
+    await setDeviceMetrics(360, 740, true, 2);
+    await navigate(baseUrl);
+
     const result = await chrome!.ws.evaluate<DrawerRaceResult>(`(async () => {
+        window.setAppTheme('light');
+        await new Promise((resolve) => setTimeout(resolve, 260));
         const stage = document.getElementById('appStageShell');
         const drawer = document.getElementById('mobileDrawerRoot');
         const nextFrame = () =>
@@ -1185,101 +1161,80 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         window.toggleDrawer(true);
         await nextFrame();
         const stageTransformStarting = getComputedStyle(stage).transform;
-        const drawerHiddenOpen = drawer.classList.contains('hidden');
         const drawerVisibleOpen = window.DafanBackButtonHost.getState().drawerVisible;
-        // 等 280ms 退让过渡彻底结束后再读终态矩阵与圆角
-        await new Promise((resolve) => setTimeout(resolve, 380));
+        await new Promise((resolve) => setTimeout(resolve, 360));
         const stageTransformRetreat = getComputedStyle(stage).transform;
         const stageRadiusRetreat = getComputedStyle(stage).borderRadius;
         const stageWillChangeRetreat = getComputedStyle(stage).willChange;
+        const drawerZIndex = getComputedStyle(drawer).zIndex;
+        const drawerBackground = getComputedStyle(drawer).backgroundColor;
+        const drawerItemCount = drawer.querySelectorAll('.drawer-item').length;
+        const drawerScrollHeight = drawer.scrollHeight;
+        const drawerClientHeight = drawer.clientHeight;
         window.toggleDrawer(false);
         const drawerVisibleSyncClose = window.DafanBackButtonHost.getState().drawerVisible;
-        await new Promise((resolve) => setTimeout(resolve, 450));
+        await new Promise((resolve) => setTimeout(resolve, 360));
         const stageTransformSettled = getComputedStyle(stage).transform;
         const stageWillChangeSettled = getComputedStyle(stage).willChange;
-        const drawerHiddenSettled = drawer.classList.contains('hidden');
-        const drawerClosingFlagSettled = drawer.dataset.drawerClosing ?? null;
-        // 复位：重新开关一次，确保不影响后续用例
-        window.toggleDrawer(true);
-        await nextFrame();
-        window.toggleDrawer(false);
-        await nextFrame();
-        const resetDrawerVisible = window.DafanBackButtonHost.getState().drawerVisible;
-        // 关闭动画进行中立刻重开：必须立即可见、舞台保持退让，且不被旧关闭定时器误关
-        await new Promise((resolve) => setTimeout(resolve, 120));
-        window.toggleDrawer(true);
-        const reopenDuringCloseVisible = window.DafanBackButtonHost.getState().drawerVisible;
-        const reopenDuringCloseHidden = drawer.classList.contains('hidden');
-        const reopenStageTransform = getComputedStyle(stage).transform;
-        await new Promise((resolve) => setTimeout(resolve, 380));
-        const reopenStageRetreat = getComputedStyle(stage).transform;
-        const reopenSettledHidden = drawer.classList.contains('hidden');
-        // 收尾：正常关闭并等待稳定
-        window.toggleDrawer(false);
-        await new Promise((resolve) => setTimeout(resolve, 460));
-        const finalClosedHidden = drawer.classList.contains('hidden');
+        // 连续 20 次快速开关：零卡顿、零状态竞态、零白屏
+        let rapid20Mismatch = 0;
+        for (let i = 0; i < 20; i += 1) {
+          window.toggleDrawer(true);
+          if (window.DafanBackButtonHost.getState().drawerVisible !== true) rapid20Mismatch += 1;
+          await new Promise((resolve) => setTimeout(resolve, 16));
+          window.toggleDrawer(false);
+          if (window.DafanBackButtonHost.getState().drawerVisible !== false) rapid20Mismatch += 1;
+          await new Promise((resolve) => setTimeout(resolve, 16));
+        }
+        const rapid20FinalVisible = window.DafanBackButtonHost.getState().drawerVisible;
+        await new Promise((resolve) => setTimeout(resolve, 360));
         const finalStageTransform = getComputedStyle(stage).transform;
         return {
           stageTransformStarting,
           stageTransformRetreat,
           stageRadiusRetreat,
           stageWillChangeRetreat,
-          drawerHiddenOpen,
+          drawerZIndex,
+          drawerBackground,
+          drawerItemCount,
+          drawerScrollHeight,
+          drawerClientHeight,
           drawerVisibleOpen,
           drawerVisibleSyncClose,
           stageTransformSettled,
           stageWillChangeSettled,
-          drawerHiddenSettled,
-          drawerClosingFlagSettled,
-          resetDrawerVisible,
-          reopenDuringCloseVisible,
-          reopenDuringCloseHidden,
-          reopenStageTransform,
-          reopenStageRetreat,
-          reopenSettledHidden,
-          finalClosedHidden,
+          rapid20Mismatch,
+          rapid20FinalVisible,
           finalStageTransform,
         };
       })()`);
     console.info(`[chromium-safe-area] M2-AC2 实际值 ${JSON.stringify(result)}`);
-    // 退让要有真实位移与缩放入账，不接受 identity 矩阵（过渡起点）
     const retreat = parseMatrix2d(result.stageTransformRetreat);
     expect(retreat, `退让态 transform 无法解析：${result.stageTransformRetreat}`).not.toBeNull();
-    expect(Math.abs(retreat!.a - 0.92), `scaleX=${retreat!.a}`).toBeLessThanOrEqual(0.02);
-    expect(Math.abs(retreat!.d - 0.92), `scaleY=${retreat!.d}`).toBeLessThanOrEqual(0.02);
-    // translate3d(54%) 相对舞台宽度 375px ≈ 202.5px，缩放后仍应 > 190px
-    expect(retreat!.e, `translateX=${retreat!.e}`).toBeGreaterThan(190);
-    expect(toNumber(result.stageRadiusRetreat), `圆角=${result.stageRadiusRetreat}`).toBe(24);
+    expect(Math.abs(retreat!.a - 0.925), `scaleX=${retreat!.a}`).toBeLessThanOrEqual(0.015);
+    expect(Math.abs(retreat!.d - 0.925), `scaleY=${retreat!.d}`).toBeLessThanOrEqual(0.015);
+    expect(retreat!.e, `translateX=${retreat!.e}`).toBeGreaterThanOrEqual(230);
+    expect(toNumber(result.stageRadiusRetreat), `圆角=${result.stageRadiusRetreat}`).toBe(26);
     expect(result.stageWillChangeRetreat).toBe('transform');
-    expect(result.drawerHiddenOpen).toBe(false);
+    expect(result.drawerZIndex, '抽屉应位于底层 z-index: 1').toBe('1');
+    const drawerBg = parseRgb(result.drawerBackground);
+    expect(drawerBg).not.toBeNull();
+    expect([drawerBg!.r, drawerBg!.g, drawerBg!.b]).toEqual([239, 233, 218]);
+    expect(result.drawerItemCount, '底层画廊抽屉固定 6 项').toBe(6);
+    expect(
+      result.drawerScrollHeight,
+      `360×740 下抽屉零纵向滚动：scrollHeight=${result.drawerScrollHeight} <= clientHeight=${result.drawerClientHeight}`,
+    ).toBeLessThanOrEqual(result.drawerClientHeight + 1);
     expect(result.drawerVisibleOpen).toBe(true);
     expect(result.drawerVisibleSyncClose, 'toggleDrawer(false) 必须同步回写返回键状态').toBe(false);
     expect(result.stageTransformSettled, '关闭后 stage transform 必须严格复位为 none').toBe('none');
     expect(result.stageWillChangeSettled, '关闭后 will-change 必须回到 auto').toBe('auto');
-    expect(result.drawerHiddenSettled).toBe(true);
-    expect(result.drawerClosingFlagSettled, '关闭结束后 dataset.drawerClosing 应被清除').toBeNull();
-    expect(result.resetDrawerVisible).toBe(false);
-    expect(result.reopenDuringCloseVisible, '关闭动画进行中重开，抽屉必须立即可见').toBe(true);
-    expect(result.reopenDuringCloseHidden).toBe(false);
-    expect(result.reopenStageTransform).not.toBe('none');
-    // 重开后 380ms 必须停在与首次打开同构的退让终态（防旧关闭定时器把舞台提前复位）
-    const reopenRetreat = parseMatrix2d(result.reopenStageRetreat);
-    expect(
-      reopenRetreat,
-      `重开终态 transform 无法解析：${result.reopenStageRetreat}`,
-    ).not.toBeNull();
-    expect(
-      Math.abs(reopenRetreat!.e - retreat!.e),
-      `重开 translateX=${reopenRetreat!.e} vs 首次=${retreat!.e}`,
-    ).toBeLessThanOrEqual(1);
-    expect(Math.abs(reopenRetreat!.a - 0.92)).toBeLessThanOrEqual(0.02);
-    expect(result.reopenSettledHidden, '重开后不得被旧关闭定时器误关').toBe(false);
-    // 收尾：把抽屉关干净，避免影响后续用例
-    expect(result.finalClosedHidden).toBe(true);
+    expect(result.rapid20Mismatch, '连续 20 次快速开关抽屉零状态竞态').toBe(0);
+    expect(result.rapid20FinalVisible).toBe(false);
     expect(result.finalStageTransform).toBe('none');
   }, 120000);
 
-  it('M2-AC3 360px 5-Tab 均分单行与弹簧片', async (context) => {
+  it('M2-AC3 360px 4-Tab 均分单行、弹簧片追随、厨房小搭收起底栏与子页物理返回键', async (context) => {
     if (!requireRuntime()) return;
     if (!safeAreaSupported) {
       console.warn(
@@ -1303,6 +1258,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         try {
           await nextFrame();
           const dock = document.querySelector('.mobile-floating-dock');
+          const fade = document.querySelector('.stage-bottom-fade');
           const tabs = Array.from(document.querySelectorAll('.dock-tab'));
           const tabData = tabs.map((tab) => {
             const rect = tab.getBoundingClientRect();
@@ -1339,32 +1295,44 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
           const pill = readPill();
           const errors = [];
           try {
-            window.switchPage('plans');
+            window.switchPage('shopping');
           } catch (e) {
-            errors.push('plans: ' + String(e));
+            errors.push('shopping: ' + String(e));
           }
-          await new Promise((resolve) => setTimeout(resolve, 500));
-          const pillOnPlans = readPill();
-          try {
-            window.switchPage('settings');
-          } catch (e) {
-            errors.push('settings: ' + String(e));
-          }
+          await new Promise((resolve) => setTimeout(resolve, 460));
+          const pillOnShopping = readPill();
+          // 切到「点菜」再进入侧栏子页「美味统计」：验证隐藏滑块 + 返回键回到上一主 Tab「点菜」
+          window.switchPage('order');
+          await nextFrame();
+          window.switchPage('stats');
           await new Promise((resolve) => setTimeout(resolve, 250));
-          const pillOnSettings = readPill();
-          try {
-            window.switchPage('home');
-          } catch (e) {
-            errors.push('home: ' + String(e));
-          }
-          await new Promise((resolve) => setTimeout(resolve, 250));
+          const pillOnSubpage = readPill();
+          // 进入厨房小搭：整体隐藏底栏与渐隐层
+          window.switchPage('ai');
+          await nextFrame();
+          const aiDockDisplay = getComputedStyle(dock).display;
+          const aiFadeDisplay = getComputedStyle(fade).display;
+          // 物理返回键从厨房小搭返回上一主 Tab「点菜」
+          window.DafanBackButtonHost.perform({ kind: 'close-subpage' });
+          await nextFrame();
+          const restoredDockDisplay = getComputedStyle(dock).display;
+          const backFromSubpagePage = window.DafanBackButtonHost.getState().activePage;
+          // 再按一次返回键从非首栏主 Tab「点菜」回到「吃什么」
+          window.DafanBackButtonHost.perform({ kind: 'go-home' });
+          await nextFrame();
+          const backFromMainTabPage = window.DafanBackButtonHost.getState().activePage;
           return {
             tabs: tabData,
             dockScrollWidth: dock.scrollWidth,
             dockClientWidth: dock.clientWidth,
             pill,
-            pillOnPlans,
-            pillOnSettings,
+            pillOnShopping,
+            pillOnSubpage,
+            aiDockDisplay,
+            aiFadeDisplay,
+            restoredDockDisplay,
+            backFromSubpagePage,
+            backFromMainTabPage,
             errors,
           };
         } catch (e) {
@@ -1373,62 +1341,34 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       })()`);
     expect(result.error, `evaluate 抛错：${result.error}`).toBeUndefined();
     console.info(`[chromium-safe-area] M2-AC3 实际值 ${JSON.stringify(result)}`);
-    expect(result.tabs.length).toBe(5);
-    expect(result.tabs.map((tab) => tab.page)).toEqual([
-      'home',
-      'wheel',
-      'inventory',
-      'plans',
-      'discovery',
-    ]);
+    expect(result.tabs.length).toBe(4);
+    expect(result.tabs.map((tab) => tab.page)).toEqual(['home', 'order', 'utensils', 'shopping']);
     const widths = result.tabs.map((tab) => tab.width);
     expect(
       Math.max(...widths) - Math.min(...widths),
-      `5 格宽度=${widths.join(',')}`,
+      `4 格宽度=${widths.join(',')}`,
     ).toBeLessThanOrEqual(1);
     for (const tab of result.tabs) {
       expect(tab.labelWhiteSpace).toBe('nowrap');
-      expect(
-        tab.labelScrollWidth,
-        `tab=${tab.page} label scrollWidth=${tab.labelScrollWidth} > clientWidth=${tab.labelClientWidth}`,
-      ).toBeLessThanOrEqual(tab.labelClientWidth + 1);
-      // 单行实测：label 实际高度不得超过一行行高（折行会翻倍）
-      expect(
-        tab.labelHeight,
-        `tab=${tab.page} label 高度=${tab.labelHeight}，行高=${tab.labelLineHeight}（疑似折行）`,
-      ).toBeLessThanOrEqual(tab.labelLineHeight + 1.5);
+      expect(tab.labelScrollWidth).toBeLessThanOrEqual(tab.labelClientWidth + 1);
+      expect(tab.labelHeight).toBeLessThanOrEqual(tab.labelLineHeight + 1.5);
       expect(tab.hasIconSvg, `tab=${tab.page} 缺少 1.75px SVG 图标`).toBe(true);
-      // 5 格必须横向排在同一行
-      expect(
-        Math.abs(tab.top - result.tabs[0].top),
-        `tab=${tab.page} top=${tab.top} 与首格 ${result.tabs[0].top} 不在同一行`,
-      ).toBeLessThanOrEqual(1);
+      expect(Math.abs(tab.top - result.tabs[0].top)).toBeLessThanOrEqual(1.5);
     }
-    expect(
-      result.dockScrollWidth,
-      `dock scrollWidth=${result.dockScrollWidth}`,
-    ).toBeLessThanOrEqual(result.dockClientWidth + 1);
+    expect(result.dockScrollWidth).toBeLessThanOrEqual(result.dockClientWidth + 1);
     expect(result.pill).not.toBeNull();
     expect(result.pill.pointerEvents).toBe('none');
-    expect(
-      Math.abs(result.pill.width - widths[0]),
-      `pill 宽=${result.pill.width}`,
-    ).toBeLessThanOrEqual(3);
+    expect(Math.abs(result.pill.width - widths[0])).toBeLessThanOrEqual(3);
     expect(result.pill.isVisible).toBe(true);
-    const pillOnPlans = result.pillOnPlans;
-    expect(pillOnPlans, 'plans 页 pill 应存在').not.toBeNull();
-    expect(pillOnPlans!.isVisible).toBe(true);
-    const plansTab = result.tabs[3];
-    expect(
-      Math.abs(pillOnPlans!.left - plansTab.left),
-      `pill left=${pillOnPlans!.left} vs 第4格 left=${plansTab.left}`,
-    ).toBeLessThanOrEqual(3);
-    const pillOnSettings = result.pillOnSettings;
-    expect(
-      pillOnSettings ? pillOnSettings.isVisible : false,
-      'settings 非 Dock 页面时 pill 应隐藏',
-    ).toBe(false);
-    expect(result.errors ?? [], `switchPage 抛错：${JSON.stringify(result.errors)}`).toEqual([]);
+    expect(result.pillOnShopping?.isVisible).toBe(true);
+    expect(Math.abs(result.pillOnShopping!.left - result.tabs[3].left)).toBeLessThanOrEqual(3);
+    expect(result.pillOnSubpage?.isVisible ?? false, '侧栏独立子页应隐藏底栏滑块').toBe(false);
+    expect(result.aiDockDisplay, '厨房小搭应隐藏底栏').toBe('none');
+    expect(result.aiFadeDisplay, '厨房小搭应隐藏底部渐隐层').toBe('none');
+    expect(result.restoredDockDisplay, '离开厨房小搭应立即恢复底栏').toBe('grid');
+    expect(result.backFromSubpagePage, '子页返回键应回到上一个主 Tab（order）').toBe('order');
+    expect(result.backFromMainTabPage, '非首栏主 Tab 返回键应回到吃什么（home）').toBe('home');
+    expect(result.errors ?? []).toEqual([]);
   }, 120000);
 
   it('M2-AC4 360px 冲突条不溢框且按钮单行', async (context) => {
@@ -1587,7 +1527,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(result.badStrokeWidths, '所有矢量图标必须是 1.75px 线宽').toBe(0);
   }, 120000);
 
-  it('M2-AC6 13 页滚到底末张卡片不被底栏遮挡', async (context) => {
+  it('M2-AC6 v3.0 全部有底栏页面滚到底末张卡片不被底栏遮挡', async (context) => {
     if (!requireRuntime()) return;
     if (!safeAreaSupported) {
       console.warn(
@@ -1601,33 +1541,25 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         const scroller = document.querySelector('.app-scroller');
         const dock = document.querySelector('.mobile-floating-dock');
         const pages = [
-          'home',
-          'wheel',
-          'recipes',
-          'discovery',
-          'plans',
-          'records',
-          'inventory',
-          'tools',
-          'shopping',
-          'calendar',
-          'statistics',
-          'favorites',
-          'settings',
+          { route: 'home', panelId: 'page-home' },
+          { route: 'order', panelId: 'page-order' },
+          { route: 'utensils', panelId: 'page-utensils' },
+          { route: 'shopping', panelId: 'page-shopping' },
+          { route: 'stats', panelId: 'page-stats' },
+          { route: 'wheel', panelId: 'page-wheel' },
+          { route: 'settings', panelId: 'page-settings' },
         ];
         const rows = [];
-        for (const pageId of pages) {
-          window.switchPage(pageId);
+        for (const item of pages) {
+          window.switchPage(item.route);
           await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
           scroller.scrollTop = scroller.scrollHeight;
           await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-          const panel = document.getElementById('page-' + pageId);
-          const cards = Array.from(panel.querySelectorAll('.neo-card, .compact-action-card')).filter(
+          const panel = document.getElementById(item.panelId);
+          const cards = Array.from(panel.querySelectorAll('.lip-card, .lip-card-lg, .neo-card')).filter(
             (el) => el.getBoundingClientRect().height > 0,
           );
-          // 末卡取「视觉最靠下的一张卡片」（max bottom），比 DOM 顺序更能代表用户看到的最后一块内容
-          const anchorRectFallback = panel.getBoundingClientRect();
-          let anchorRect = anchorRectFallback;
+          let anchorRect = panel.getBoundingClientRect();
           for (const card of cards) {
             const rect = card.getBoundingClientRect();
             if (rect.bottom > anchorRect.bottom) anchorRect = rect;
@@ -1635,7 +1567,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
           const dockRect = dock.getBoundingClientRect();
           const scrollerRect = scroller.getBoundingClientRect();
           rows.push({
-            page: pageId,
+            page: item.route,
             gapToDock: dockRect.top - anchorRect.bottom,
             atBottom: Math.abs(scroller.scrollTop + scroller.clientHeight - scroller.scrollHeight) <= 2,
             anchorVisible: anchorRect.bottom <= scrollerRect.bottom + 0.5 && anchorRect.bottom > scrollerRect.top,
@@ -1651,32 +1583,29 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         };
       })()`);
     console.info(`[chromium-safe-area] M2-AC6 实际值 ${JSON.stringify(result)}`);
-    expect(result.rows.length).toBe(13);
+    expect(result.rows.length).toBe(7);
     for (const row of result.rows) {
       expect(row.atBottom, `${row.page} 未能滚到底`).toBe(true);
       expect(row.scrollerPaddingBottom, `${row.page} 底部余量不足`).toBeGreaterThanOrEqual(
         146 - 0.5,
       );
-      // 末张卡片底缘必须完整停在悬浮底栏上方（gap > 0 表示无遮挡）
       expect(row.gapToDock, `${row.page} 末卡底缘与底栏顶缘间距=${row.gapToDock}`).toBeGreaterThan(
         0,
       );
       expect(row.anchorVisible, `${row.page} 末卡未完整落在滚动视区内`).toBe(true);
     }
-    // 至少有一页产生真实滚动，确保 above-the-fold 场景不会让整套断言变成恒真
     expect(
       result.rows.filter((row) => row.contentScrollable).length,
-      '13 页中至少需要一页可滚动，否则末卡遮挡断言无意义',
+      '至少需要一页可滚动以验证末卡防遮挡',
     ).toBeGreaterThan(0);
-    expect(result.dockHeight, `dock 高度=${result.dockHeight}`).toBeGreaterThanOrEqual(63);
+    expect(result.dockHeight, `dock 高度=${result.dockHeight}`).toBeGreaterThanOrEqual(61);
   }, 120000);
 
-  it('M2-AC7 原生宽屏进入满屏移动外壳且冲突条压在顶栏之下', async (context) => {
+  it('M2-AC7 原生宽屏进入满屏移动外壳且冲突条压在安全区与顶栏之下', async (context) => {
     if (!requireRuntime()) return;
     if (!requireSafeArea(context, 'M2-AC7')) return;
 
     await setDeviceMetrics(1024, 768, false, 1);
-    // 在页面脚本运行前注入 Capacitor 原生桩，真实模拟平板/横屏 WebView 冷启动
     const injected = (await chrome!.ws.send('Page.addScriptToEvaluateOnNewDocument', {
       source: 'window.Capacitor = { isNativePlatform: function () { return true; } };',
     })) as { identifier?: string } | null;
@@ -1684,15 +1613,15 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       await navigate(baseUrl);
 
       const result = await chrome!.ws.evaluate<NativeWideResult>(`(async () => {
-        // 原生桩已注入：document.documentElement 由页面初始化脚本自动挂 dafan-native
         const viewport = document.getElementById('appViewport');
         const stage = document.getElementById('appStageShell');
-        const header = document.querySelector('.mobile-header-bar');
+        const scroller = document.querySelector('.app-scroller');
+        const header = document.querySelector('#page-home .page-hdr');
         const dock = document.querySelector('.mobile-floating-dock');
         const conflict = document.getElementById('householdConflictBar');
         conflict.classList.remove('hidden');
         document.getElementById('householdConflictText').textContent =
-          '原生宽屏自检：冲突条必须压在立体顶栏之下，不能压住抽屉圆键。';
+          '原生宽屏自检：冲突条必须压在单行顶栏之下，不能压住抽屉圆键。';
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
         const rect = (el) => {
           const r = el.getBoundingClientRect();
@@ -1704,15 +1633,13 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
           isNativeClass: document.documentElement.classList.contains('dafan-native'),
           viewportHeight: rect(viewport).height,
           stageTransform: getComputedStyle(stage).transform,
-          headerPaddingTop: getComputedStyle(header).paddingTop,
+          headerPaddingTop: getComputedStyle(scroller).paddingTop,
           conflictTop: getComputedStyle(conflict).top,
           conflictRect: rect(conflict),
           headerRect: rect(header),
           dockBottom: getComputedStyle(dock).bottom,
           dockDisplay: getComputedStyle(dock).display,
-          scrollerPaddingBottom: Number.parseFloat(
-            getComputedStyle(document.querySelector('.app-scroller')).paddingBottom,
-          ),
+          scrollerPaddingBottom: Number.parseFloat(getComputedStyle(scroller).paddingBottom),
         };
         conflict.classList.add('hidden');
         return data;
@@ -1721,31 +1648,15 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       expect(result.innerWidth, '本用例需要宽屏视口（>640）').toBeGreaterThan(640);
       expect(result.mobileMode, '原生宽屏也必须进入 mobile-mode 满屏外壳').toBe(true);
       expect(result.isNativeClass).toBe(true);
-      expect(
-        Math.abs(result.viewportHeight - 768),
-        `viewport 高度=${result.viewportHeight}`,
-      ).toBeLessThanOrEqual(1);
+      expect(Math.abs(result.viewportHeight - 768)).toBeLessThanOrEqual(1);
       expect(result.stageTransform).toBe('none');
-      expect(result.headerRect.top, `顶栏顶部=${result.headerRect.top}`).toBeLessThanOrEqual(0.5);
-      expect(result.headerPaddingTop, `顶栏 padding-top=${result.headerPaddingTop}`).toBe('67px');
-      // 冲突条按 64px + inset（=123px）顶距压在顶栏（底缘 114px）之下，留 9px 呼吸缝
-      expect(
-        result.conflictRect.top,
-        `冲突条 top=${result.conflictRect.top}`,
-      ).toBeGreaterThanOrEqual(result.headerRect.bottom - 0.5);
-      expect(
-        Math.abs(result.conflictRect.top - 123),
-        `冲突条 top=${result.conflictRect.top}`,
-      ).toBeLessThanOrEqual(1);
-      expect(result.dockDisplay).toBe('flex');
-      // inset bottom=34 时底距应为 44px（10 + 34），确保 Dock 不吃到手势区
-      expect(
-        toNumber(result.dockBottom),
-        `dock bottom=${result.dockBottom}`,
-      ).toBeGreaterThanOrEqual(43.5);
+      expect(result.headerPaddingTop, `滚区 padding-top=${result.headerPaddingTop}`).toBe('69px');
+      expect(result.conflictRect.top).toBeGreaterThanOrEqual(result.headerRect.bottom - 0.5);
+      expect(Math.abs(result.conflictRect.top - 123)).toBeLessThanOrEqual(1);
+      expect(result.dockDisplay).toBe('grid');
+      expect(toNumber(result.dockBottom)).toBeGreaterThanOrEqual(43.5);
       expect(result.scrollerPaddingBottom).toBeGreaterThanOrEqual(112);
     } finally {
-      // 精确移除注入的桩脚本，再滚动重载，确保后续用例回到纯 Web 环境
       if (injected?.identifier) {
         await chrome!.ws.send('Page.removeScriptToEvaluateOnNewDocument', {
           identifier: injected.identifier,
@@ -2776,18 +2687,6 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
           })()`,
       },
       {
-        label: 'dailyDiary',
-        modalId: 'modalDailyDiary',
-        open: `(() => {
-            const now = new Date();
-            return window.BentoModal.open('dailyDiary', {
-              year: now.getFullYear(),
-              month: now.getMonth() + 1,
-              day: now.getDate()
-            });
-          })()`,
-      },
-      {
         label: 'shoppingCheckinPrompt',
         modalId: 'modalShoppingCheckinPrompt',
         open: `(() => window.openShoppingCheckinPrompt({
@@ -2797,37 +2696,6 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
             ],
             hasStructuredItems: false
           }))()`,
-      },
-      {
-        label: 'expiredPlanAlert',
-        modalId: 'modalExpiredPlanAlert',
-        open: `(() => {
-            const now = new Date();
-            const pad = (n) => String(n).padStart(2, '0');
-            const today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
-            const plan = {
-              id: 'm4-plan-1',
-              date: today,
-              time: '00:00',
-              slot: '午餐',
-              title: '番茄牛腩煲 · 午餐',
-              subtext: '自烹',
-              icon: '🥘',
-              type: 'cook',
-              targetType: 'recipe',
-              channel: 'cook',
-              targetId: 'm4-recipe-1',
-              isCompleted: false,
-              linkedRecordId: null
-            };
-            const list = window.BentoService.plans.data;
-            const idx = list.findIndex((p) => p.id === plan.id);
-            if (idx >= 0) list[idx] = plan; else list.push(plan);
-            window.PlanReminderScheduler.activeReminderOccurrences.add(
-              plan.id + '|' + window.getScheduledTimestamp(plan)
-            );
-            return window.BentoModal.open('expiredPlanAlert');
-          })()`,
       },
       {
         label: 'pantryRecommend',
@@ -2866,9 +2734,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
           expect(iconBtn.h, `${label} 顶栏图标键高 ${iconBtn.h} 应 ≥36`).toBeGreaterThanOrEqual(36);
           expect(iconBtn.hasSvg, `${label} 顶栏图标键必须内含 <svg>`).toBe(true);
         }
-        if (
-          ['recipeDetail', 'storeDetail', 'ingredientDetail', 'dailyDiary'].includes(testCase.label)
-        ) {
+        if (['recipeDetail', 'storeDetail', 'ingredientDetail'].includes(testCase.label)) {
           // 只对「控件」断言零裸 Emoji：详情正文里的记录/食材图标属于业务数据（M5 范围），
           // 不属于本轮 SVG 化的控件范围。
           const buttonEmoji = await chrome!.ws.evaluate<string>(`(() => {
@@ -3487,329 +3353,6 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
 
     await navigate(baseUrl);
   }, 180000);
-
-  it('M5-AC2 滚筒跳字真值变化 · 同值零闪烁 · reduce 降级 · morph 源命中', async () => {
-    if (!requireRuntime()) return;
-
-    await setDeviceMetrics(360, 800, true, 2);
-
-    interface RollerProbe {
-      rolling: number;
-      prev: string;
-      text: string;
-    }
-    interface MotionProbe {
-      lightStable: RollerProbe[];
-      lightChanged: RollerProbe[];
-      lightSettled: RollerProbe[];
-      textAfterSettle: string[];
-      heroSlotStates: string[];
-      errors: string[];
-    }
-
-    const motion = await chrome!.ws.evaluate<MotionProbe>(`(async () => {
-        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        const errors = [];
-        const realFetch = window.fetch.bind(window);
-        const buildDto = ${M5_HOME_DTO_BUILDER};
-        const payload = buildDto(3, 4);
-        window.fetch = async (input, init) => {
-          const url = typeof input === 'string' ? input : (input && input.url) || '';
-          if (url.indexOf('/dashboard') >= 0) {
-            return new Response(JSON.stringify({ success: true, data: payload }), {
-              status: 200,
-              headers: { 'Content-Type': 'application/json' },
-            });
-          }
-          return realFetch(input, init);
-        };
-        const probe = (bindings) =>
-          bindings.map((binding) => {
-            const host = document.querySelector('[data-binding="' + binding + '"]');
-            if (!host) {
-              errors.push('缺少宿主 ' + binding);
-              return { rolling: -1, prev: '', text: '' };
-            }
-            const nums = Array.from(host.querySelectorAll('.home-roller-num'));
-            return {
-              rolling: nums.filter((n) => n.classList.contains('is-rolling')).length,
-              prev: nums.map((n) => n.getAttribute('data-prev') || '').join('|'),
-              text: (host.textContent || '').trim(),
-            };
-          });
-        const bindings = ['weeklyStat-recordedDays', 'inventory-totalIngredients'];
-        window.setAppTheme('light');
-        await window.DafanDashboardAdapter.loadDashboard();
-        await wait(660);
-
-        // ① 同值重刷：sanitize 清空后写回同值，不得误判为变化
-        await window.DafanDashboardAdapter.mapDashboard(buildDto(3, 4));
-        await wait(40);
-        const lightStable = probe(bindings);
-
-        // ② 真值变化：必须起滚，data-prev 记录旧数字
-        await window.DafanDashboardAdapter.mapDashboard(buildDto(6, 9, 9));
-        const lightChanged = probe(bindings);
-        // 生产环境同样必须清场：500ms 后 is-rolling 归零，否则跳字层会常驻
-        await wait(700);
-        const lightSettled = probe(bindings);
-        const changedText = lightChanged.map((r) => r.text);
-        const settledText = lightSettled.map((r) => r.text);
-
-        const heroSlotStates = Array.from(
-          document.querySelectorAll('#homeHeroMeal .home-hero-slot[data-hero-slot]'),
-        ).map((slot) => slot.dataset.heroSlot + ':' + slot.classList.contains('is-current'));
-
-        return {
-          lightStable,
-          lightChanged,
-          lightSettled,
-          textAfterSettle: changedText.concat(settledText),
-          heroSlotStates,
-          errors,
-        };
-      })()`);
-    console.info(`[chromium-safe-area] M5-AC2 motion ${JSON.stringify(motion)}`);
-    expect(motion.errors).toEqual([]);
-
-    // ① 同值重刷零闪烁，textContent 恒定
-    expect(motion.lightStable[0]!.rolling, '同值重刷不得触发滚筒').toBe(0);
-    expect(motion.lightStable[0]!.text).toBe('3/7 天');
-    expect(motion.lightStable[1]!.rolling, '同值重刷不得触发滚筒').toBe(0);
-    expect(motion.lightStable[1]!.text).toBe('12');
-
-    // ② 真值变化起滚 + 旧值落 data-prev + 文本恒为新值
-    expect(motion.lightChanged[0]!.rolling, '真值变化必须起滚').toBe(1);
-    expect(motion.lightChanged[0]!.prev, 'data-prev 必须承载旧数字').toContain('3');
-    expect(motion.lightChanged[0]!.text).toBe('6/7 天');
-    // 库存读数同样是纯数字滚筒：真值变了就必须一起起滚，不能只验周统计
-    expect(motion.lightChanged[1]!.text).toBe('9');
-    expect(motion.lightChanged[1]!.prev, '库存 data-prev 必须是旧值 12').toContain('12');
-    expect(motion.lightChanged[1]!.rolling, '库存真值变化必须起滚').toBe(1);
-    // 动画结束必须清场
-    expect(motion.lightSettled[0]!.rolling, '落定后不得残留 is-rolling').toBe(0);
-    expect(motion.lightSettled[1]!.rolling, '落定后不得残留 is-rolling').toBe(0);
-    expect(motion.textAfterSettle).toEqual(['6/7 天', '9', '6/7 天', '9']);
-
-    // Hero 当前餐次唯一高亮
-    expect(motion.heroSlotStates.filter((s) => s.endsWith(':true'))).toHaveLength(1);
-
-    // ③ prefers-reduced-motion：滚筒/绿芽/氛围过渡全部静态降级
-    await chrome!.ws.send('Emulation.setEmulatedMedia', {
-      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
-    });
-    await navigate(baseUrl);
-    await installM4RemoteStubs();
-    const reduced = await chrome!.ws.evaluate<{
-      rolling: number;
-      text: string;
-      sprout: string;
-      transition: string;
-      period: string;
-    }>(`(async () => {
-        const realFetch = window.fetch.bind(window);
-        const buildDto = ${M5_HOME_DTO_BUILDER};
-        const payload = buildDto(4, 5);
-        window.fetch = async (input, init) => {
-          const url = typeof input === 'string' ? input : (input && input.url) || '';
-          if (url.indexOf('/dashboard') >= 0) {
-            return new Response(JSON.stringify({ success: true, data: payload }), {
-              status: 200,
-              headers: { 'Content-Type': 'application/json' },
-            });
-          }
-          return realFetch(input, init);
-        };
-        await window.DafanDashboardAdapter.loadDashboard();
-        await window.DafanDashboardAdapter.mapDashboard(buildDto(7, 8));
-        await new Promise((r) => setTimeout(r, 120));
-        const host = document.querySelector('[data-binding="weeklyStat-recordedDays"]');
-        const card = document.getElementById('homeGreetingCard');
-        return {
-          rolling: host.querySelectorAll('.home-roller-num.is-rolling').length,
-          text: (host.textContent || '').trim(),
-          sprout: getComputedStyle(card.querySelector('.home-sprout')).animationName,
-          transition: getComputedStyle(card).transitionDuration,
-          period: card.getAttribute('data-home-period') || '',
-        };
-      })()`);
-    console.info(`[chromium-safe-area] M5-AC2 reduced ${JSON.stringify(reduced)}`);
-    expect(reduced.rolling, 'reduce 下不得触发滚筒位移').toBe(0);
-    expect(reduced.text, 'reduce 下必须直出精确文案').toBe('7/7 天');
-    expect(reduced.sprout, 'reduce 下绿芽摆动必须停用').toBe('none');
-    // 全局降级契约把过渡压到 0.01ms（计算值 1e-05s，逗号列表可能多项）：
-    // 必须逐项换算，parseFloat 只读第一项会放过后面的正常时长项。
-    const transitionDurations = reduced.transition
-      .split(',')
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .map((part) =>
-        part.endsWith('ms') ? Number.parseFloat(part) / 1000 : Number.parseFloat(part),
-      );
-    expect(transitionDurations.length, 'reduce 下过渡必须仍有声明').toBeGreaterThan(0);
-    for (const duration of transitionDurations) {
-      expect(
-        duration,
-        `reduce 下氛围过渡=${reduced.transition} 每一项都必须归零级`,
-      ).toBeLessThanOrEqual(0.001);
-    }
-    expect(['morning', 'noon', 'dusk', 'night']).toContain(reduced.period);
-
-    // ④ 恢复默认媒体特性 + 深色态：morph 源全部命中、零溢出、书签唯一
-    await chrome!.ws.send('Emulation.setEmulatedMedia', { features: [] });
-    await navigate(baseUrl);
-    await installM4RemoteStubs();
-    const morphResult = await chrome!.ws.evaluate<{
-      recipeCardLip: boolean;
-      calendarLip: boolean;
-      expiringLip: boolean;
-      quickLip: boolean;
-      recipeCardMorph: boolean;
-      calendarMorph: boolean;
-      recipeMorphMatchesClick: boolean;
-      calendarMorphMatchesClick: boolean;
-      darkOverflowDocument: number;
-      darkRibbon: number;
-      darkBoardCount: number;
-      darkEmoji: string;
-      darkButtons: Array<{ label: string; whiteSpace: string; overflow: number }>;
-      errors: string[];
-    }>(`(async () => {
-        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        const errors = [];
-        const realFetch = window.fetch.bind(window);
-        const buildDto = ${M5_HOME_DTO_BUILDER};
-        const payload = buildDto(3, 4);
-        window.fetch = async (input, init) => {
-          const url = typeof input === 'string' ? input : (input && input.url) || '';
-          if (url.indexOf('/dashboard') >= 0) {
-            return new Response(JSON.stringify({ success: true, data: payload }), {
-              status: 200,
-              headers: { 'Content-Type': 'application/json' },
-            });
-          }
-          return realFetch(input, init);
-        };
-        // 夹具：把 6 个推荐菜谱写进本地缓存，保证详情弹窗可打开
-        const recipes = window.BentoService.recipes.getAll();
-        for (let i = 0; i < 6; i += 1) {
-          const seed = {
-            id: 'm5-recipe-' + i,
-            name: '首页推荐菜谱' + i,
-            category: '快手家常',
-            icon: '🥘',
-            cookTimeMinutes: 15,
-            difficulty: '简单',
-            calories: 300,
-            favorite: false,
-            ingredients: [{ name: '鸡蛋', amount: '2 个', ingredientId: null }],
-            steps: [{ title: '翻炒', desc: '快速翻炒。', timerMinutes: 2 }],
-            version: 1,
-          };
-          const idx = recipes.findIndex((r) => r.id === seed.id);
-          if (idx >= 0) recipes[idx] = seed; else recipes.unshift(seed);
-        }
-        window.setAppTheme('light');
-        await window.DafanDashboardAdapter.loadDashboard();
-        await wait(660);
-
-        const card = document.querySelector('#page-home .recommend-card:not([hidden])');
-        // 移动端桌面 7 格是 display:none，真正可见的是 mobile-week-row：
-        // 必须点可见的那一个（真实用户行为），否则 rect 全 0 会被 morph 合法性过滤拒绝。
-        const weekCandidates = [
-          document.querySelector('#page-home [data-binding="mobileCalendarDay-0"]'),
-          document.querySelector('#page-home [data-binding="calendarDay-0"]'),
-        ].filter(Boolean);
-        const calendarCell = weekCandidates.find((el) => {
-          const r = el.getBoundingClientRect();
-          return r.width > 24 && r.height > 24;
-        }) || weekCandidates[0];
-        const expiringRow = document.querySelector('#page-home [data-binding="expiringIngredient-0"]');
-        const quickCard = document.querySelector('#page-home .home-quick-card');
-        const recipeCardLip = Boolean(card && card.classList.contains('lip-card'));
-        const calendarLip = Boolean(calendarCell && calendarCell.classList.contains('lip-card'));
-        const expiringLip = Boolean(expiringRow && expiringRow.classList.contains('lip-card'));
-        const quickLip = Boolean(quickCard && quickCard.classList.contains('lip-card'));
-        if (!card) errors.push('推荐卡缺失');
-        if (!calendarCell) errors.push('周历格缺失');
-
-        let recipeCardMorph = false;
-        let recipeMorphMatchesClick = false;
-        if (card) {          card.click();
-          await wait(380);
-          const origin = window.BentoModal.getTop()?.morphOrigin;
-          recipeCardMorph = Boolean(origin);
-          // 只验「有 origin」会放过指向别处的错误源：必须确认源就是刚点的卡片
-          recipeMorphMatchesClick = Boolean(origin && origin.element === card);
-          window.BentoModal.close(true);
-          await wait(280);
-        }
-        let calendarMorph = false;
-        let calendarMorphMatchesClick = false;
-        if (calendarCell) {
-          // morphOrigin 合法性过滤要求源卡片与视口有交集：真实用户必须先滚动看到才能点。
-          calendarCell.scrollIntoView({ block: 'center' });
-          await wait(420);
-          calendarCell.click();
-          await wait(380);
-          const origin = window.BentoModal.getTop()?.morphOrigin;
-          calendarMorph = Boolean(origin);
-          calendarMorphMatchesClick = Boolean(origin && origin.element === calendarCell);
-          window.BentoModal.close(true);
-          await wait(280);
-        }
-
-        window.setAppTheme('dark');
-        await wait(460);
-        const page = document.getElementById('page-home');
-        const clone = page.cloneNode(true);
-        clone.querySelectorAll('.h-24').forEach((el) => el.remove());
-        const buttons = Array.from(page.querySelectorAll('button')).map((btn) => ({
-          label: (btn.textContent || '').trim().slice(0, 10),
-          whiteSpace: getComputedStyle(btn).whiteSpace,
-          overflow: btn.scrollWidth - btn.clientWidth,
-        }));
-        return {
-          recipeCardLip,
-          calendarLip,
-          expiringLip,
-          quickLip,
-          recipeCardMorph,
-          calendarMorph,
-          recipeMorphMatchesClick,
-          calendarMorphMatchesClick,
-          darkOverflowDocument: document.body.scrollWidth - document.documentElement.clientWidth,
-          darkRibbon: page.querySelectorAll('.home-hero-ribbon').length,
-          darkBoardCount: page.querySelectorAll('[data-home-board]').length,
-          darkEmoji: ((clone.textContent || '').match(/\\p{Extended_Pictographic}/gu) || []).join(''),
-          darkButtons: buttons.filter((b) => b.whiteSpace !== 'nowrap' || b.overflow > 1),
-          errors,
-        };
-      })()`);
-    console.info(`[chromium-safe-area] M5-AC2 morph/dark ${JSON.stringify(morphResult)}`);
-    expect(morphResult.errors, `页面内错误：${morphResult.errors.join('; ')}`).toEqual([]);
-    expect(morphResult.recipeCardLip, '推荐卡必须挂 .lip-card').toBe(true);
-    expect(morphResult.calendarLip, '周历格必须挂 .lip-card').toBe(true);
-    expect(morphResult.expiringLip, '临期行必须挂 .lip-card').toBe(true);
-    expect(morphResult.quickLip, '快捷入口必须挂 .lip-card').toBe(true);
-    expect(morphResult.recipeCardMorph, '点击推荐卡必须命中 morphOrigin').toBe(true);
-    expect(
-      morphResult.recipeMorphMatchesClick,
-      'morphOrigin 必须指向被点击的推荐卡，而不是任意卡片',
-    ).toBe(true);
-    expect(morphResult.calendarMorph, '点击周历格必须命中 morphOrigin').toBe(true);
-    expect(morphResult.calendarMorphMatchesClick, 'morphOrigin 必须指向被点击的周历格').toBe(true);
-    expect(morphResult.darkBoardCount).toBe(7);
-    expect(morphResult.darkOverflowDocument, '暗色态文档级横向溢出').toBeLessThanOrEqual(1);
-    expect(morphResult.darkRibbon, '暗色态黄油书签仍唯一').toBe(1);
-    expect(morphResult.darkEmoji, '暗色态零骨架 Emoji').toBe('');
-    expect(
-      morphResult.darkButtons,
-      `暗色态折行按钮=${JSON.stringify(morphResult.darkButtons)}`,
-    ).toEqual([]);
-
-    await navigate(baseUrl);
-  }, 240000);
 
   /** 统计全文档重复 ID（出现 >1 次的 id 数量）。 */
   const M4_DUPLICATE_ID_PROBE = `(() => {
@@ -4673,2689 +4216,6 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
 
     await navigate(baseUrl);
   }, 240000);
-  /** 首页 dashboard 夹具：7 天日历 + 3 餐 + 6 推荐 + 库存/统计，四态齐全。 */
-  const M5_HOME_DTO_BUILDER = `(recordedDays, totalMeals, totalIngredients = 12) => ({
-    branding: { appName: '搭饭小馆' },
-    currentDate: '2026-12-13',
-    greetingPeriod: 'morning',
-    greetingTitle: '早上好，馆主',
-    greetingText: '今天也要好好吃饭呀～',
-    tip: '记得记录今天吃过的每一餐。',
-    recommendedRecipes: Array.from({ length: 6 }, (_, i) => ({
-      id: 'm5-recipe-' + i,
-      name: '短标题' + (i + 1),
-      imagePath: null,
-      category: i === 0 ? null : '快手家常',
-      cookingTimeMinutes: 15 + i,
-      rating: i === 5 ? null : 4.5,
-      tags: ['快手'],
-    })),
-    todayRecords: [
-      { mealType: 'BREAKFAST', label: '早餐', recorded: true, title: '小米粥', status: 'recorded' },
-      { mealType: 'LUNCH', label: '午餐', recorded: false, title: null, status: 'empty' },
-      { mealType: 'DINNER', label: '晚餐', recorded: false, title: null, status: 'empty' },
-    ],
-    inventory: {
-      totalIngredients,
-      expiringSoon: 2,
-      insufficient: 1,
-      expiringIngredients: [
-        { id: 'm5-ing-1', name: '嫩豆腐', expiryDate: '2026-12-15' },
-        { id: 'm5-ing-2', name: '菠菜', expiryDate: '2026-12-16' },
-      ],
-    },
-    weeklyStats: {
-      recordedDays: recordedDays,
-      streakDays: 3,
-      totalMeals: totalMeals,
-      averageRating: 4.5,
-      consumedIngredientCount: 5,
-    },
-    calendarDays: [
-      ['2026-12-07', '一', 7, true, 'recorded'],
-      ['2026-12-08', '二', 8, false, 'planned'],
-      ['2026-12-09', '三', 9, false, 'recorded'],
-      ['2026-12-10', '四', 10, false, 'empty'],
-      ['2026-12-11', '五', 11, false, 'empty'],
-      ['2026-12-12', '六', 12, false, 'empty'],
-      ['2026-12-13', '日', 13, false, 'empty'],
-    ].map((row) => ({
-      date: row[0],
-      weekday: row[1],
-      dayOfMonth: row[2],
-      isToday: row[3],
-      status: row[4],
-    })),
-  })`;
-
-  /**
-   * T-M5-1 首页概览专项：真实 adapter + 360×800 明暗双态契约。
-   * 覆盖 AC1（TDZ / 四态 / 数据契约）、AC2（时段氛围）、AC3（书签 / 2×2 / morph 源）、
-   * AC4（滚筒跳字 / 减动效降级）。
-   */
-  it('M5-AC1 首页 7 板块布局 · 时段氛围 · Hero 书签 · 360px 双态零溢出', async () => {
-    if (!requireRuntime()) return;
-
-    await setDeviceMetrics(360, 800, true, 2);
-    await navigate(baseUrl);
-    await installM4RemoteStubs();
-    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
-    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 460))`);
-
-    const dtoFor = (recordedDays: number, totalMeals: number) => `(() => ({
-        branding: { appName: '搭饭小馆' },
-        currentDate: '2026-12-13',
-        greetingPeriod: 'morning',
-        greetingTitle: '早上好，馆主',
-        greetingText: '今天也要好好吃饭呀～',
-        tip: '记得记录今天吃过的每一餐。',
-        recommendedRecipes: Array.from({ length: 6 }, (_, i) => ({
-          id: 'm5-recipe-' + i,
-          name: '短标题' + (i + 1),
-          imagePath: null,
-          category: i === 0 ? null : '快手家常',
-          cookingTimeMinutes: 15 + i,
-          rating: i === 5 ? null : 4.5,
-          tags: ['快手'],
-        })),
-        todayRecords: [
-          { mealType: 'BREAKFAST', label: '早餐', recorded: true, title: '小米粥', status: 'recorded' },
-          { mealType: 'LUNCH', label: '午餐', recorded: false, title: null, status: 'empty' },
-          { mealType: 'DINNER', label: '晚餐', recorded: false, title: null, status: 'empty' },
-        ],
-        inventory: {
-          totalIngredients: 12,
-          expiringSoon: 2,
-          insufficient: 1,
-          expiringIngredients: [
-            { id: 'm5-ing-1', name: '嫩豆腐', expiryDate: '2026-12-15' },
-            { id: 'm5-ing-2', name: '菠菜', expiryDate: '2026-12-16' },
-          ],
-        },
-        weeklyStats: {
-          recordedDays: ${recordedDays},
-          streakDays: 3,
-          totalMeals: ${totalMeals},
-          averageRating: 4.5,
-          consumedIngredientCount: 5,
-        },
-        calendarDays: [
-          ['2026-12-07', '一', 7, true, 'recorded'],
-          ['2026-12-08', '二', 8, false, 'planned'],
-          ['2026-12-09', '三', 9, false, 'recorded'],
-          ['2026-12-10', '四', 10, false, 'empty'],
-          ['2026-12-11', '五', 11, false, 'empty'],
-          ['2026-12-12', '六', 12, false, 'empty'],
-          ['2026-12-13', '日', 13, false, 'empty'],
-        ].map(([date, weekday, dayOfMonth, isToday, status]) => ({
-          date: date,
-          weekday: weekday,
-          dayOfMonth: dayOfMonth,
-          isToday: isToday,
-          status: status,
-        })),
-      }))()`;
-
-    interface HomeSnapshot {
-      innerWidth: number;
-      overflowX: number;
-      boards: Array<{ name: string; left: number; right: number }>;
-      boardCount: number;
-      buttons: Array<{ label: string; whiteSpace: string; overflow: number }>;
-      quick: { columns: number; rows: number; minWidth: number; minHeight: number };
-      hero: {
-        count: number;
-        radius: string;
-        lip: string;
-        ribbon: number;
-        ribbonGap: number;
-        ribbonFill: string;
-        currentSlots: number;
-      };
-      greeting: {
-        period: string;
-        label: string;
-        bubbleRadius: string;
-        bubbleShadow: string;
-        bubbleBorder: string;
-        bubbleStyle: string;
-        bubbleColor: string;
-        sprout: string;
-        transition: string;
-        mascotSvg: boolean;
-      };
-      week: {
-        states: string[];
-        nav: Array<{
-          w: number;
-          h: number;
-          svg: boolean;
-          aria: string;
-          title: string;
-          onclick: string;
-        }>;
-        range: string;
-        rangeSingleLine: boolean;
-      };
-      documentOverflowX: number;
-      railScrollable: boolean;
-      skeletonEmoji: string;
-      coverIconFilters: string[];
-      coverIconCount: number;
-      coverStraySpanCount: number;
-      coverImageFiltered: boolean;
-      fontBlack: number;
-      oldGlyphs: string;
-      themeAttr: string | null;
-    }
-
-    const snapshot = (theme: 'light' | 'dark') => `(async () => {
-        window.setAppTheme('${theme}');
-        await new Promise((r) => setTimeout(r, 460));
-        const page = document.getElementById('page-home');
-        const boards = Array.from(page.querySelectorAll('[data-home-board]')).map((el) => {
-          const r = el.getBoundingClientRect();
-          return { name: el.dataset.homeBoard, left: r.left, right: r.right };
-        });
-        const buttons = Array.from(page.querySelectorAll('button')).map((btn) => ({
-          label: (btn.textContent || '').trim().slice(0, 10),
-          whiteSpace: getComputedStyle(btn).whiteSpace,
-          overflow: btn.scrollWidth - btn.clientWidth,
-        }));
-        const quickBoxes = Array.from(page.querySelectorAll('.home-quick-card')).map((el) => {
-          const r = el.getBoundingClientRect();
-          return { top: Math.round(r.top), left: Math.round(r.left), width: r.width, height: r.height };
-        });
-        const hero = document.getElementById('homeHeroMeal');
-        const heroRect = hero.getBoundingClientRect();
-        const ribbon = hero.querySelector('.home-hero-ribbon');
-        const ribbonSvg = ribbon ? ribbon.querySelector('svg') : null;
-        const ribbonRect = ribbon ? ribbon.getBoundingClientRect() : null;
-        const card = document.getElementById('homeGreetingCard');
-        const bubbleCs = getComputedStyle(card.querySelector('.home-greeting-bubble'));
-        const sproutCs = getComputedStyle(card.querySelector('.home-sprout'));
-        const weekCells = Array.from(
-          page.querySelectorAll('[data-binding="calendarDays"] [data-binding^="calendarDay-"]'),
-        );
-        const range = document.getElementById('weeklyCalendarRange');
-        const clone = page.cloneNode(true);
-        clone.querySelectorAll('.h-24').forEach((el) => el.remove());
-        // 推荐卡兜底 Emoji 的色相：Windows 下 🥘 自带紫色圆底，必须被压成低饱和暖色，
-        // 否则会直接违反「无蓝紫」硬约束。这里读计算滤镜，确保样式真的生效。
-        const coverSpans = Array.from(
-          page.querySelectorAll('.home-recommend-cover > span.home-recommend-fallback-icon'),
-        ).filter((el) => (el.textContent || '').trim() !== '');
-        // 封面容器里若出现非兜底 span，说明滤镜选择器可能误伤：必须是 0
-        const strayCoverSpans = page.querySelectorAll(
-          '.home-recommend-cover > span:not(.home-recommend-fallback-icon)',
-        ).length;
-        const coverImgFiltered = Array.from(
-          page.querySelectorAll('.home-recommend-cover > img'),
-        ).some((img) => getComputedStyle(img).filter !== 'none');
-        return {
-          innerWidth: window.innerWidth,
-          overflowX: page.scrollWidth - page.clientWidth,
-          boards: boards.filter((b) => b.left < -0.5 || b.right > window.innerWidth + 0.5),
-          boardCount: boards.length,
-          buttons: buttons.filter((b) => b.whiteSpace !== 'nowrap' || b.overflow > 1),
-          quick: {
-            columns: new Set(quickBoxes.map((b) => b.left)).size,
-            rows: new Set(quickBoxes.map((b) => b.top)).size,
-            minWidth: Math.min.apply(null, quickBoxes.map((b) => b.width)),
-            minHeight: Math.min.apply(null, quickBoxes.map((b) => b.height)),
-          },
-          hero: {
-            count: page.querySelectorAll('#homeHeroMeal').length,
-            radius: getComputedStyle(hero).borderRadius,
-            lip: getComputedStyle(hero).boxShadow,
-            ribbon: page.querySelectorAll('.home-hero-ribbon').length,
-            ribbonGap: heroRect.top - (ribbonRect ? ribbonRect.top : heroRect.top),
-            ribbonFill: ribbonSvg ? getComputedStyle(ribbonSvg).fill : '',
-            currentSlots: hero.querySelectorAll('.home-hero-slot.is-current').length,
-          },
-          greeting: {
-            period: card.getAttribute('data-home-period') || '',
-            label: (card.querySelector('.home-period-label').textContent || '').trim(),
-            bubbleRadius: bubbleCs.borderRadius,
-            bubbleShadow: bubbleCs.boxShadow,
-            bubbleBorder: bubbleCs.borderTopWidth,
-            bubbleStyle: bubbleCs.borderTopStyle,
-            bubbleColor: bubbleCs.borderTopColor,
-            sprout: sproutCs.animationName + '/' + sproutCs.animationDuration,
-            transition: getComputedStyle(card).transitionDuration,
-            mascotSvg: Boolean(card.querySelector('[data-dafan-illustration="mascot-pip"] svg')),
-          },
-          week: {
-            states: weekCells.map((c) => c.dataset.weekState || ''),
-            nav: Array.from(page.querySelectorAll('.home-week-nav .lip-icon-btn')).map((btn) => {
-              const r = btn.getBoundingClientRect();
-              return {
-                w: r.width,
-                h: r.height,
-                svg: Boolean(btn.querySelector('svg')),
-                aria: btn.getAttribute('aria-label') || '',
-                title: btn.getAttribute('title') || '',
-                onclick: btn.getAttribute('onclick') || '',
-              };
-            }),
-            range: (range.textContent || '').trim(),
-            rangeSingleLine:
-              range.scrollWidth <= range.clientWidth + 1 &&
-              getComputedStyle(range).whiteSpace === 'nowrap',
-          },
-          skeletonEmoji: ((clone.textContent || '').match(/\\p{Extended_Pictographic}/gu) || []).join(''),
-          coverIconFilters: Array.from(new Set(coverSpans.map((el) => getComputedStyle(el).filter))),
-          coverIconCount: coverSpans.length,
-          coverStraySpanCount: strayCoverSpans,
-          coverImageFiltered: coverImgFiltered,
-          // 推荐轨道是设计上的横向滑动区（scroll-snap）：页面级零溢出以 body 为准，
-          // 轨道自身则必须真的可横向滚动且不撑破页面。
-          documentOverflowX: document.body.scrollWidth - document.documentElement.clientWidth,
-          railScrollable: (() => {
-            const rail = document.querySelector('[data-binding="recommendedRecipes"]');
-            if (!rail) return false;
-            return rail.scrollWidth > rail.clientWidth && getComputedStyle(rail).overflowX !== 'visible';
-          })(),
-          fontBlack: Array.from(page.querySelectorAll('*')).filter(
-            (el) => getComputedStyle(el).fontWeight === '900',
-          ).length,
-          oldGlyphs: ['◀', '▶', '💡', '⚡', '🎲', '🧺', '🥫'].filter((g) =>
-            (page.textContent || '').includes(g),
-          ).join(''),
-          themeAttr: document.documentElement.getAttribute('data-theme'),
-        };
-      })()`;
-
-    const injectDashboard = (dto: string) => `(async () => {
-        const realFetch = window.fetch.bind(window);
-        const payload = ${dto};
-        window.fetch = async (input, init) => {
-          const url = typeof input === 'string' ? input : (input && input.url) || '';
-          if (url.indexOf('/dashboard') >= 0) {
-            return new Response(JSON.stringify({ success: true, data: payload }), {
-              status: 200,
-              headers: { 'Content-Type': 'application/json' },
-            });
-          }
-          return realFetch(input, init);
-        };
-        try {
-          await window.DafanDashboardAdapter.loadDashboard();
-          return null;
-        } catch (error) {
-          return String(error && error.message ? error.message : error);
-        }
-      })()`;
-
-    const lightError = await chrome!.ws.evaluate<string | null>(injectDashboard(dtoFor(3, 4)));
-    const light = await chrome!.ws.evaluate<HomeSnapshot>(snapshot('light'));
-    console.info(`[chromium-safe-area] M5-AC1 light ${JSON.stringify(light)}`);
-    expect(lightError, `mapDashboard 不得抛 TDZ：${lightError}`).toBeNull();
-
-    // AC1：7 板块 + 四态周历 + 单行周区间
-    expect(light.boardCount, '首页必须 7 个板块').toBe(7);
-    expect(light.week.states.slice(0, 3)).toEqual(['today', 'planned', 'recorded']);
-    expect(light.week.states.slice(3)).toEqual(['normal', 'normal', 'normal', 'normal']);
-    expect(light.week.range, `周区间=${light.week.range}`).toMatch(/\d+月\d+日 – \d+月\d+日/);
-    expect(light.week.rangeSingleLine, '周区间必须单行不折字').toBe(true);
-
-    // AC1/AC3：360px 零横向溢出、零折字、2×2 快捷入口
-    expect(light.innerWidth).toBe(360);
-    expect(light.documentOverflowX, '#page-home 不得撑破文档宽度').toBeLessThanOrEqual(1);
-    expect(light.railScrollable, '推荐轨道必须自身横向可滑动，不撑破页面').toBe(true);
-    expect(light.boards, `越界板块=${JSON.stringify(light.boards)}`).toEqual([]);
-    expect(light.buttons, `折行/溢出按钮=${JSON.stringify(light.buttons)}`).toEqual([]);
-    expect(light.quick.columns, '快捷入口必须 2 列').toBe(2);
-    expect(light.quick.rows, '快捷入口必须 2 行').toBe(2);
-    expect(light.quick.minWidth, `双列卡宽=${light.quick.minWidth}`).toBeGreaterThan(140);
-    expect(light.quick.minHeight, '快捷入口热区 ≥48px').toBeGreaterThanOrEqual(48);
-
-    // AC3：Hero 28px 圆角 + 4px 下唇 + 唯一黄油书签伸出卡顶 6~11px
-    expect(light.hero.count).toBe(1);
-    expect(light.hero.radius, `Hero 圆角=${light.hero.radius}`).toBe('28px');
-    expect(light.hero.lip, `Hero 下唇=${light.hero.lip}`).toContain('4px');
-    expect(light.hero.ribbon, '首页黄油书签必须且仅一处').toBe(1);
-    expect(light.hero.ribbonGap, `书签伸出=${light.hero.ribbonGap}px`).toBeGreaterThanOrEqual(6);
-    expect(light.hero.ribbonGap, `书签伸出=${light.hero.ribbonGap}px`).toBeLessThanOrEqual(11);
-    expect(light.hero.ribbonFill, '书签填色必须是黄油 #F8E098').toBe('rgb(248, 224, 152)');
-    expect(light.hero.currentSlots, 'Hero 必须唯一高亮当前餐次').toBe(1);
-
-    // AC2：时段氛围 + 小羊绿芽 + 18px 无下唇气泡
-    expect(['morning', 'noon', 'dusk', 'night']).toContain(light.greeting.period);
-    expect(light.greeting.label, '时段文案必须就位').not.toBe('');
-    expect(light.greeting.bubbleRadius, '气泡 18px 圆角').toBe('18px');
-    expect(light.greeting.bubbleShadow, '气泡必须无下唇投影').toBe('none');
-    // 浏览器会把 1.5px 描边吸附到设备像素栅格（2x 下实测 1px），只校验区间与存在性
-    expect(
-      Number.parseFloat(light.greeting.bubbleBorder),
-      `气泡边框=${light.greeting.bubbleBorder} 必须为 1~1.5px 实线`,
-    ).toBeGreaterThanOrEqual(1);
-    expect(Number.parseFloat(light.greeting.bubbleBorder)).toBeLessThanOrEqual(1.5);
-    // 区间断言只能证明宽度：实线/描边色必须单独校验，否则虚线或无色也会通过
-    expect(light.greeting.bubbleStyle, '气泡边框必须是实线 solid').toBe('solid');
-    expect(
-      light.greeting.bubbleColor,
-      `气泡描边色=${light.greeting.bubbleColor} 必须是 lip 描边`,
-    ).not.toBe('rgba(0, 0, 0, 0)');
-    expect(light.greeting.mascotSvg, '小羊吉祥物必须挂载 SVG').toBe(true);
-    expect(light.greeting.sprout, `绿芽动画=${light.greeting.sprout}`).toBe(
-      'home-sprout-sway/3.2s',
-    );
-    expect(light.greeting.transition, `氛围过渡=${light.greeting.transition}`).toBe('0.6s');
-
-    // 覆写四/二：零骨架 Emoji、零 900 字重、零旧箭头
-    expect(light.skeletonEmoji, `残留骨架 Emoji：${light.skeletonEmoji}`).toBe('');
-    expect(light.fontBlack, '首页禁止 font-weight 900').toBe(0);
-    expect(light.oldGlyphs, `残留旧骨架字形：${light.oldGlyphs}`).toBe('');
-
-    // 推荐卡兜底图标必须去色：Windows 的 🥘/🍳 自带紫色圆底，属于「无蓝紫」禁令的红线。
-    expect(light.coverIconCount, '6 张推荐卡都必须有兜底分类图标').toBe(6);
-    for (const filter of light.coverIconFilters) {
-      expect(filter, `封面图标滤镜=${filter} 必须含 grayscale`).toContain('grayscale');
-    }
-    expect(light.coverImageFiltered, '受控上传封面 <img> 不得被去色').toBe(false);
-    expect(light.coverStraySpanCount, '封面内的非兜底 span 不得混入').toBe(0);
-
-    // 暗色快照：同一套滤镜会把图标压黑，必须有独立的暗色覆盖且同样是去色的
-    const dark = await chrome!.ws.evaluate<HomeSnapshot>(snapshot('dark'));
-    console.info(`[chromium-safe-area] M5-AC1 dark ${JSON.stringify(dark)}`);
-    expect(dark.themeAttr).toBe('dark');
-    expect(dark.boardCount, '暗色态首页必须 7 个板块').toBe(7);
-    expect(dark.documentOverflowX, '暗色态不得撑破文档宽度').toBeLessThanOrEqual(1);
-    expect(dark.buttons, `暗色态折行/溢出按钮=${JSON.stringify(dark.buttons)}`).toEqual([]);
-    expect(dark.hero.ribbon, '暗色态黄油书签仍唯一').toBe(1);
-    expect(dark.quick.columns, '暗色态快捷入口仍 2 列').toBe(2);
-    expect(dark.skeletonEmoji, `暗色态残留骨架 Emoji：${dark.skeletonEmoji}`).toBe('');
-    expect(dark.fontBlack, '暗色态禁止 font-weight 900').toBe(0);
-    expect(dark.greeting.bubbleStyle, `暗色态气泡边框=${dark.greeting.bubbleStyle} 必须实线`).toBe(
-      'solid',
-    );
-    for (const filter of dark.coverIconFilters) {
-      expect(filter, `暗色封面图标滤镜=${filter} 必须含 grayscale`).toContain('grayscale');
-      // 亮色与暗色的滤镜必须不同：只写一套会在对侧主题下失真
-      expect(light.coverIconFilters, '亮/暗必须使用不同亮度补偿的封面滤镜').not.toContain(filter);
-    }
-
-    // AC3：周历导航键 ≥36px 且 SVG 化；两个键语义必须与真实行为一致
-    expect(light.week.nav).toHaveLength(2);
-    for (const nav of light.week.nav) {
-      expect(nav.w, `导航键宽 ${nav.w}`).toBeGreaterThanOrEqual(36);
-      expect(nav.h, `导航键高 ${nav.h}`).toBeGreaterThanOrEqual(36);
-      expect(nav.svg, `导航键「${nav.aria}」必须 SVG`).toBe(true);
-      expect(nav.aria, '导航键必须有 aria-label').not.toBe('');
-      // 首页周历由 adapter 按本周数据渲染，客户端无法翻周：不得承诺「上一周/下一周」
-      expect(nav.aria, `导航键不得谎称可翻周：${nav.aria}`).not.toMatch(/上一?周|下一?周/);
-      // 语义必须与真实行为一一对应：两个键都只能「打开饮食日历」，不能有其它动作
-      expect(nav.aria, `导航键语义=${nav.aria}`).toBe('打开饮食日历，查看完整月份');
-      expect(nav.title, `导航键 title=${nav.title}`).toBe('打开饮食日历');
-      expect(nav.onclick, `导航键动作=${nav.onclick}`).toBe("switchPage('calendar')");
-    }
-    // 两键必须同源同义，避免出现「看起来能翻周」的不对称设计
-    expect(light.week.nav[0]!.aria).toBe(light.week.nav[1]!.aria);
-    expect(light.week.nav[0]!.title).toBe(light.week.nav[1]!.title);
-    expect(light.week.nav[0]!.onclick).toBe(light.week.nav[1]!.onclick);
-  }, 180000);
-
-  /**
-   * T-M5-2 三内容页（菜谱 / 觅食小馆 / 我的收藏）专项：360×800 明暗双态 + 动效 + 无障碍。
-   * 覆盖：零横向溢出 / 按钮单行 / 零 900 字重 / 零骨架 Emoji / Figure Strip 三列同高 /
-   * Squiggle 边界 / 书签-收藏对齐 / 动效 #8 搜索聚焦与错峰 / 动效 #14 星屑粒子 /
-   * morph 源命中 / 深色态回归 / prefers-reduced-motion 全量降级。
-   * 页面内所有错误收集进 errors 数组，最后统一 expect(errors).toEqual([])。
-   */
-  const M5AC3_FIXTURE_RECIPE = (id: string, name: string, favorite: boolean) => ({
-    id,
-    name,
-    category: '快手家常',
-    icon: '🥘',
-    cookTimeMinutes: 25,
-    difficulty: '简单',
-    calories: 320,
-    favorite,
-    ingredients: [
-      { name: '鸡蛋', amount: '2 个', ingredientId: null },
-      { name: '番茄', amount: '1 个', ingredientId: null },
-    ],
-    steps: [{ title: '翻炒', desc: '热锅快炒。', timerMinutes: 3 }],
-    version: 1,
-  });
-
-  const M5AC3_FIXTURE_STORE = (id: string, name: string, favorite: boolean) => ({
-    id,
-    name,
-    category: '滋补靓汤',
-    icon: '🍲',
-    price: 38,
-    rating: 4.8,
-    phone: '021-12345678',
-    hours: '11:00-21:00',
-    address: '长宁区某某路 123 号 1 层（近地铁站）',
-    dishes: '菌菇老鸭汤、山药排骨汤',
-    supportsDineIn: true,
-    supportsTakeout: true,
-    favorite,
-    menuItems: [
-      { name: '菌菇老鸭汤（大份）', price: 45, icon: '🍲', desc: null, isSignature: true },
-    ],
-    history: [],
-    version: 1,
-  });
-
-  const M5AC3_SEED_SCRIPT = `(() => {
-        const recipes = window.BentoService.recipes.getAll();
-        const seeds = [
-          ${JSON.stringify(M5AC3_FIXTURE_RECIPE('m5ac3-recipe-1', '家常番茄鸡蛋面', true))},
-          ${JSON.stringify(M5AC3_FIXTURE_RECIPE('m5ac3-recipe-2', '黑木耳虾仁滑蛋豆腐煲（超长菜名防溢出断行压测）', false))},
-          ${JSON.stringify(M5AC3_FIXTURE_RECIPE('m5ac3-recipe-3', '快手清炒时蔬', false))},
-        ];
-        for (const seed of seeds) {
-          const idx = recipes.findIndex((r) => r.id === seed.id);
-          if (idx >= 0) recipes[idx] = seed; else recipes.unshift(seed);
-        }
-        const stores = window.BentoService.stores.getAll();
-        const storeSeeds = [
-          ${JSON.stringify(M5AC3_FIXTURE_STORE('m5ac3-store-1', '巷口老灶炖汤铺', true))},
-          ${JSON.stringify(M5AC3_FIXTURE_STORE('m5ac3-store-2', '陈记砂锅粥铺（超长店铺名防溢出断行压测）', false))},
-          ${JSON.stringify(M5AC3_FIXTURE_STORE('m5ac3-store-3', '深夜食堂小馆', false))},
-        ];
-        for (const seed of storeSeeds) {
-          const idx = stores.findIndex((s) => s.id === seed.id);
-          if (idx >= 0) stores[idx] = seed; else stores.unshift(seed);
-        }
-        // headless 环境没有本地后端：真实 adapter 的 toggleFavorite 会打失败请求，
-        // 而实现要求「异步请求成功后才喷粒」。这里只把「写库成功」这一步收敛为内存翻转，
-        // adapter 的 await → 重新读取 → false→true 判定全链路保持真实执行。
-        const stubToggleFavorite = (service, changedEvent) => {
-          service.toggleFavorite = async (id) => {
-            const item = service.getById(id);
-            if (!item) return null;
-            item.favorite = !item.favorite;
-            window.BentoBus.emit(changedEvent);
-            window.BentoBus.emit('favorites:changed');
-            return item;
-          };
-        };
-        stubToggleFavorite(window.BentoService.recipes, 'recipes:changed');
-        stubToggleFavorite(window.BentoService.stores, 'stores:changed');
-        window.switchPage('recipes');
-        window.renderRecipes();
-        window.switchPage('discovery');
-        window.renderStores();
-        window.switchPage('favorites');
-        window.renderFavorites();
-        return null;
-      })()`;
-
-  it('M5-AC3 三内容页 360×800 明暗双态 · 动效 #8/#14 · Squiggle Tab · 书签角标 · morph 源', async () => {
-    if (!requireRuntime()) return;
-
-    await setDeviceMetrics(360, 800, true, 2);
-    await navigate(baseUrl);
-    await installM4RemoteStubs();
-
-    interface M5Ac3Snapshot {
-      theme: string;
-      pages: Record<
-        string,
-        {
-          documentOverflowX: number;
-          pageOverflowX: number;
-          buttonViolations: Array<{
-            sel: string;
-            text: string;
-            whiteSpace: string;
-            overflow: number;
-          }>;
-          font900: number;
-          skeletonEmoji: string;
-        }
-      >;
-      figureStrip: { cells: number; tops: number[]; sameRow: boolean; statNums: boolean };
-      squiggle: { favVisible: number; favInActiveTab: boolean; others: number };
-      bookmarks: { ribbons: number; favorites: number; unfavoriteStray: boolean; match: boolean };
-      motion8: {
-        searchTransform: string;
-        transitionDuration: string;
-        enterCount: number;
-        firstDelay: string;
-        secondDelay: string;
-      };
-      errors: string[];
-    }
-
-    /** 页面内几何/红线探测（①~⑧）。 */
-    const probeContentPages = (theme: 'light' | 'dark') => `(async () => {
-        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        const errors = [];
-        const pages = ['recipes', 'discovery', 'favorites'];
-        const pageIds = { recipes: 'page-recipes', discovery: 'page-discovery', favorites: 'page-favorites' };
-        const result = { theme: '${theme}', pages: {}, errors };
-
-        for (const pageKey of pages) {
-          window.switchPage(pageKey);
-          if (pageKey === 'recipes') window.renderRecipes();
-          if (pageKey === 'discovery') window.renderStores();
-          if (pageKey === 'favorites') window.renderFavorites();
-          await wait(80);
-          const page = document.getElementById(pageIds[pageKey]);
-          if (!page) { errors.push(pageKey + ': 页面缺失'); continue; }
-
-          // ① 文档级 + 页面级横向溢出（360px 零溢出）
-          const documentOverflowX = document.body.scrollWidth - document.documentElement.clientWidth;
-          const pageOverflowX = page.scrollWidth - page.clientWidth;
-          if (documentOverflowX > 1) errors.push(pageKey + ': 文档横向溢出 ' + documentOverflowX + 'px');
-          if (pageOverflowX > 1) errors.push(pageKey + ': 页面横向溢出 ' + pageOverflowX + 'px');
-
-          // ② 所有按钮单行 nowrap 且不溢出
-          const buttonViolations = Array.from(page.querySelectorAll('button')).map((btn) => ({
-            sel: btn.id ? '#' + btn.id : String(btn.className || btn.tagName),
-            text: (btn.textContent || '').trim().slice(0, 12),
-            whiteSpace: getComputedStyle(btn).whiteSpace,
-            overflow: btn.scrollWidth - btn.clientWidth,
-          })).filter((b) => b.whiteSpace !== 'nowrap' || b.overflow > 1);
-          if (buttonViolations.length > 0) {
-            errors.push(pageKey + ': 折行/溢出按钮 ' + JSON.stringify(buttonViolations));
-          }
-
-          // ③ 零 font-weight: 900
-          const font900 = Array.from(page.querySelectorAll('*')).filter(
-            (el) => getComputedStyle(el).fontWeight === '900',
-          ).length;
-          if (font900 > 0) errors.push(pageKey + ': font-weight 900 元素 ' + font900 + ' 个');
-
-          // ④ 零骨架 Emoji：移除数据层受控 Emoji 槽后扫描
-          const clone = page.cloneNode(true);
-          clone.querySelectorAll('.m5-cover-fallback, .m5-store-icon > span, .m5-fav-icon-tile > span').forEach((el) => el.remove());
-          const skeletonEmoji = ((clone.textContent || '').match(/\\p{Extended_Pictographic}/gu) || []).join('');
-          if (skeletonEmoji !== '') errors.push(pageKey + ': 骨架 Emoji "' + skeletonEmoji + '"');
-
-          result.pages[pageKey] = { documentOverflowX, pageOverflowX, buttonViolations, font900, skeletonEmoji };
-
-          // ①b 标题不得被右上角绝对定位的收藏键遮挡（360px 下最容易被压住）
-          const overlapViolations = [];
-          for (const card of Array.from(page.querySelectorAll('.m5-recipe-card, .m5-store-card, .m5-fav-card'))) {
-            const favBtn = card.querySelector('.m5-fav-btn');
-            const titleEl = card.querySelector('.m5-card-title, .m5-store-name, .m5-fav-title');
-            if (!favBtn || !titleEl) continue;
-            const btnRect = favBtn.getBoundingClientRect();
-            const titleRect = titleEl.getBoundingClientRect();
-            if (btnRect.width === 0 || titleRect.width === 0) continue;
-            const horizontal = titleRect.right > btnRect.left + 0.5 && titleRect.left < btnRect.right - 0.5;
-            const vertical = titleRect.bottom > btnRect.top + 0.5 && titleRect.top < btnRect.bottom - 0.5;
-            if (horizontal && vertical) {
-              overlapViolations.push({
-                title: (titleEl.textContent || '').trim().slice(0, 14),
-                titleRight: Math.round(titleRect.right),
-                btnLeft: Math.round(btnRect.left),
-              });
-            }
-          }
-          if (overlapViolations.length > 0) {
-            errors.push(pageKey + ': 标题被收藏键遮挡 ' + JSON.stringify(overlapViolations));
-          }
-        }
-
-        // ⑤ 收藏页 Figure Strip：3 单元格同一行同顶
-        window.switchPage('favorites');
-        await wait(80);
-        const strip = document.querySelector('#page-favorites .m5-figure-strip');
-        const cells = strip ? Array.from(strip.querySelectorAll('.m5-figure-cell')) : [];
-        const tops = cells.map((c) => Math.round(c.getBoundingClientRect().top));
-        const sameRow = cells.length === 3 && new Set(tops).size === 1;
-        if (!sameRow) errors.push('favorites: Figure Strip cells=' + cells.length + ' tops=' + tops.join(','));
-        const statNums = ['favCountStatCook', 'favCountStatTakeout', 'favCountStatDineIn'].every((id) => {
-          const el = document.getElementById(id);
-          return Boolean(el) && /^\\d+$/.test((el.textContent || '').trim());
-        });
-        if (!statNums) errors.push('favorites: favCountStat* 含非数字文本');
-
-        // ⑥ Squiggle 边界：收藏页仅 is-active Tab 内 1 条可见；另两页为 0
-        const favLines = Array.from(document.querySelectorAll('#page-favorites .m5-squiggle-line'));
-        const favVisible = favLines.filter((l) => getComputedStyle(l).visibility === 'visible').length;
-        const activeTab = document.querySelector('#page-favorites .m5-squiggle-tab.is-active');
-        const favInActiveTab = Boolean(activeTab && activeTab.querySelector('.m5-squiggle-line'));
-        if (favVisible !== 1) errors.push('favorites: 可见 squiggle=' + favVisible + '（应为 1）');
-        if (!favInActiveTab) errors.push('favorites: 可见 squiggle 不在 is-active Tab 内');
-        window.switchPage('discovery');
-        await wait(80);
-        const discoveryLines = document.querySelectorAll('#page-discovery .m5-squiggle-line').length;
-        window.switchPage('recipes');
-        await wait(80);
-        const recipesLines = document.querySelectorAll('#page-recipes .m5-squiggle-line').length;
-        const others = discoveryLines + recipesLines;
-        if (others !== 0) errors.push('squiggle 越界：discovery=' + discoveryLines + ' recipes=' + recipesLines);
-
-        // ⑦ 书签-收藏对齐：书签数 = 已收藏卡数，未收藏卡零书签
-        const bookmarkProbe = (gridId) => {
-          const grid = document.getElementById(gridId);
-          if (!grid) { errors.push(gridId + ' 缺失'); return { ribbons: 0, favorites: 0, unfavoriteStray: false }; }
-          const cards = Array.from(grid.children);
-          let ribbons = 0;
-          let favorites = 0;
-          let unfavoriteStray = false;
-          for (const card of cards) {
-            const favBtn = card.querySelector('.m5-fav-btn');
-            const isFav = Boolean(favBtn && favBtn.classList.contains('is-favorite'));
-            const hasRibbon = Boolean(card.querySelector('.m5-bookmark'));
-            if (isFav) favorites += 1;
-            if (hasRibbon) ribbons += 1;
-            if (!isFav && hasRibbon) unfavoriteStray = true;
-          }
-          return { ribbons, favorites, unfavoriteStray };
-        };
-        const recipesBookmarks = bookmarkProbe('recipesCardGrid');
-        const storesBookmarks = bookmarkProbe('storeCardGrid');
-        const favoritesBookmarks = bookmarkProbe('favoritesCardGrid');
-        const bookmarks = {
-          ribbons: recipesBookmarks.ribbons + storesBookmarks.ribbons + favoritesBookmarks.ribbons,
-          favorites: recipesBookmarks.favorites + storesBookmarks.favorites + favoritesBookmarks.favorites,
-          unfavoriteStray: recipesBookmarks.unfavoriteStray || storesBookmarks.unfavoriteStray || favoritesBookmarks.unfavoriteStray,
-          match:
-            recipesBookmarks.ribbons === recipesBookmarks.favorites &&
-            storesBookmarks.ribbons === storesBookmarks.favorites &&
-            favoritesBookmarks.ribbons === favoritesBookmarks.favorites,
-        };
-        if (!bookmarks.match) {
-          errors.push('书签数 ≠ 已收藏卡数：recipes=' + JSON.stringify(recipesBookmarks) + ' stores=' + JSON.stringify(storesBookmarks) + ' favorites=' + JSON.stringify(favoritesBookmarks));
-        }
-        if (bookmarks.unfavoriteStray) errors.push('未收藏卡带书签');
-
-        // ⑧ 动效 #8：搜索聚焦放大 + 260ms 过渡；.m5-enter 首项 0ms / 第 2 项 30ms
-        window.switchPage('recipes');
-        await wait(80);
-        const searchField = document.querySelector('#page-recipes .m5-search-field');
-        const input = document.getElementById('recipeSearchInput');
-        let motion8 = { searchTransform: '', transitionDuration: '', enterCount: 0, firstDelay: '', secondDelay: '' };
-        let searchTransformFocused = 'missing';
-        if (!searchField || !input) {
-          errors.push('recipes: 搜索域缺失');
-        } else {
-          input.focus();
-          await wait(360);
-          const fieldCs = getComputedStyle(searchField);
-          // 聚焦瞬间记录（blur 之后 transform 会归零，不能拿 blur 后的值当证据）
-          searchTransformFocused = fieldCs.transform;
-          if (fieldCs.transform === 'none') errors.push('动效#8: 聚焦后搜索框 transform=none');
-          const durations = fieldCs.transitionDuration.split(',').map((s) => s.trim());
-          if (!durations.some((d) => Math.abs(parseFloat(d) - 0.26) < 0.02)) {
-            errors.push('动效#8: transitionDuration=' + fieldCs.transitionDuration + ' 缺 0.26s');
-          }
-          input.blur();
-        }
-        await wait(320);
-        const enterNodes = Array.from(document.querySelectorAll('#recipesCardGrid .m5-enter'));
-        if (enterNodes.length === 0) errors.push('动效#8: .m5-enter 数量为 0');
-        const firstDelay = enterNodes.length > 0 ? getComputedStyle(enterNodes[0]).animationDelay : '';
-        const secondDelay = enterNodes.length > 1 ? getComputedStyle(enterNodes[1]).animationDelay : '';
-        if (firstDelay !== '0ms' && firstDelay !== '0s') {
-          errors.push('动效#8: 首项 animationDelay=' + firstDelay);
-        }
-        if (secondDelay !== '30ms' && secondDelay !== '0.03s') {
-          errors.push('动效#8: 第 2 项 animationDelay=' + secondDelay);
-        }
-        motion8 = {
-          searchTransform: searchTransformFocused,
-          transitionDuration: searchField ? getComputedStyle(searchField).transitionDuration : '',
-          enterCount: enterNodes.length,
-          firstDelay,
-          secondDelay,
-        };
-
-        return {
-          ...result,
-          figureStrip: { cells: cells.length, tops, sameRow, statNums },
-          squiggle: { favVisible, favInActiveTab, others },
-          bookmarks,
-          motion8,
-        };
-      })()`;
-
-    /** 动效 #14 星屑粒子 + morph 源探测（独立运行，避免粒子时序被几何探测干扰）。 */
-    const probeParticlesAndMorph = () => `(async () => {
-        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        const errors = [];
-        const countParticles = () => document.getElementById('m5FxLayer')?.children.length ?? -1;
-
-        // ⑨a 列表心形键收藏（未收藏 → 已收藏）：喷 1..16 粒，900ms 后归 0
-        window.switchPage('recipes');
-        window.renderRecipes();
-        await wait(120);
-        const targetCard = Array.from(document.querySelectorAll('#recipesCardGrid .neo-card')).find((card) => {
-          const btn = card.querySelector('.m5-fav-btn');
-          return btn && !btn.classList.contains('is-favorite');
-        });
-        if (!targetCard) {
-          errors.push('动效#14a: 未找到未收藏菜谱卡');
-        } else {
-          const favButton = targetCard.querySelector('.m5-fav-btn');
-          const favKey = favButton ? favButton.getAttribute('data-favorite-key') : '';
-          const originRect = favButton ? favButton.getBoundingClientRect() : null;
-          favButton.click();
-          await wait(120);
-          const burst = countParticles();
-          if (burst < 1 || burst > 16) errors.push('动效#14a: 收藏瞬间粒子数=' + burst + '（应在 1..16）');
-          // 粒子必须喷在按钮附近，不能因为列表重绘退化到视口左上角
-          if (originRect && burst > 0) {
-            const particles = Array.from(document.getElementById('m5FxLayer').children);
-            const near = particles.filter((p) => {
-              const m = /translate3d\\(([-0-9.]+)px,\\s*([-0-9.]+)px/.exec(p.style.transform || '');
-              if (!m) return false;
-              const px = Number(m[1]);
-              const py = Number(m[2]);
-              return (
-                Math.abs(px - (originRect.left + originRect.width / 2)) < 80 &&
-                Math.abs(py - (originRect.top + originRect.height / 2)) < 80
-              );
-            }).length;
-            if (near < Math.ceil(burst / 2)) {
-              errors.push('动效#14a: 粒子落点偏离按钮 ' + near + '/' + burst);
-            }
-          }
-          // 收藏后必须重绘出同键的已收藏心形，并带 Q 弹回弹类。
-          // 必须限定在可见按钮上：同一键可能同时存在于隐藏页，取全局首个会断言到错误对象。
-          const sameKeyButtons = favKey
-            ? Array.from(document.querySelectorAll('[data-favorite-key]')).filter(
-                (node) => node.getAttribute('data-favorite-key') === favKey,
-              )
-            : [];
-          const visibleSameKey = sameKeyButtons.filter((node) => node.getClientRects().length > 0);
-          const redrawn = visibleSameKey[0] ?? null;
-          if (!redrawn) {
-            errors.push(
-              '动效#14a: 收藏后未重绘出可见同键心形键 ' +
-                favKey +
-                '（同键总数=' +
-                sameKeyButtons.length +
-                '）',
-            );
-          } else {
-            if (!redrawn.classList.contains('is-favorite')) {
-              errors.push('动效#14a: 重绘后的心形键未进入已收藏态');
-            }
-            if (!redrawn.classList.contains('is-fav-pop')) {
-              errors.push('动效#14a: 重绘后的心形键缺少 is-fav-pop 回弹（回弹打在了隐藏页按钮上）');
-            }
-          }
-          await wait(900);
-          const settled = countParticles();
-          if (settled !== 0) errors.push('动效#14a: 900ms 后残留粒子=' + settled);
-        }
-
-        // ⑨c 取消收藏（确认弹窗）零粒子；⑨b 详情顶栏收藏喷粒
-        window.switchPage('recipes');
-        window.renderRecipes();
-        await wait(120);
-        const detailCard = Array.from(document.querySelectorAll('#recipesCardGrid .neo-card')).find((card) => {
-          const btn = card.querySelector('.m5-fav-btn');
-          return btn && btn.classList.contains('is-favorite');
-        });
-        if (!detailCard) {
-          errors.push('动效#14b/c: 未找到已收藏菜谱卡');
-        } else {
-          const recipeId = detailCard.getAttribute('data-recipe-id');
-          detailCard.querySelector('.m5-fav-btn').click();
-          await wait(80);
-          const okBtn = document.getElementById('mobileConfirmOkBtn');
-          if (!okBtn) {
-            errors.push('动效#14c: 确认弹窗按钮缺失');
-          } else {
-            okBtn.click();
-            await wait(120);
-            const cancelBurst = countParticles();
-            if (cancelBurst !== 0) errors.push('动效#14c: 取消收藏喷粒=' + cancelBurst + '（应为 0）');
-          }
-          // 该卡已回到未收藏：打开详情，点顶栏按钮重新收藏
-          await wait(900);
-          window.BentoModal.open('recipeDetail', recipeId);
-          await wait(420);
-          const detailFavBtn = document.getElementById('btnRecipeDetailFav');
-          if (!detailFavBtn) {
-            errors.push('动效#14b: 详情顶栏按钮缺失');
-          } else {
-            detailFavBtn.click();
-            await wait(120);
-            const detailBurst = countParticles();
-            if (detailBurst < 1 || detailBurst > 16) errors.push('动效#14b: 详情收藏粒子数=' + detailBurst + '（应在 1..16）');
-            await wait(900);
-            if (countParticles() !== 0) errors.push('动效#14b: 详情收藏 900ms 后残留粒子=' + countParticles());
-          }
-          window.BentoModal.close(true);
-          await wait(320);
-        }
-
-        // ⑩ morph 源：三页各点一张卡，morphOrigin.element 必须指向被点卡片
-        const morphCases = [
-          { page: 'recipes', grid: 'recipesCardGrid', selector: '.neo-card' },
-          { page: 'discovery', grid: 'storeCardGrid', selector: '.lip-card' },
-          { page: 'favorites', grid: 'favoritesCardGrid', selector: '.lip-card' },
-        ];
-        for (const item of morphCases) {
-          window.switchPage(item.page);
-          window.renderRecipes();
-          window.renderStores();
-          window.renderFavorites();
-          await wait(160);
-          const card = document.querySelector('#' + item.grid + ' ' + item.selector);
-          if (!card) { errors.push('morph: ' + item.page + ' 卡片缺失'); continue; }
-          card.scrollIntoView({ block: 'center' });
-          await wait(420);
-          card.click();
-          await wait(380);
-          const origin = window.BentoModal.getTop()?.morphOrigin;
-          if (!origin) errors.push('morph: ' + item.page + ' 未命中 morphOrigin');
-          else if (origin.element !== card) errors.push('morph: ' + item.page + ' origin.element ≠ 被点卡片');
-          window.BentoModal.close(true);
-          await wait(320);
-        }
-        return { errors };
-      })()`;
-
-    // ---------- 亮色态 ----------
-    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
-    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 460))`);
-    await chrome!.ws.evaluate<void>(M5AC3_SEED_SCRIPT);
-
-    const light = await chrome!.ws.evaluate<M5Ac3Snapshot>(probeContentPages('light'));
-    console.info(`[chromium-safe-area] M5-AC3 light ${JSON.stringify(light)}`);
-    expect(light.theme).toBe('light');
-    // ①②③④：逐页零溢出 / 单行 / 零 900 / 零 Emoji（页面内已收集进 errors）
-    for (const [pageKey, metrics] of Object.entries(light.pages)) {
-      expect(
-        metrics.documentOverflowX,
-        `${pageKey} 文档横向溢出=${metrics.documentOverflowX}px`,
-      ).toBeLessThanOrEqual(1);
-      expect(
-        metrics.pageOverflowX,
-        `${pageKey} 页面横向溢出=${metrics.pageOverflowX}px`,
-      ).toBeLessThanOrEqual(1);
-      expect(
-        metrics.buttonViolations,
-        `${pageKey} 折行/溢出按钮=${JSON.stringify(metrics.buttonViolations)}`,
-      ).toEqual([]);
-      expect(metrics.font900, `${pageKey} font-weight 900 元素=${metrics.font900}`).toBe(0);
-      expect(metrics.skeletonEmoji, `${pageKey} 骨架 Emoji="${metrics.skeletonEmoji}"`).toBe('');
-    }
-    // ⑤ Figure Strip
-    expect(light.figureStrip.sameRow, `Figure Strip=${JSON.stringify(light.figureStrip)}`).toBe(
-      true,
-    );
-    expect(light.figureStrip.cells, `Figure Strip 单元格=${light.figureStrip.cells}`).toBe(3);
-    expect(light.figureStrip.statNums, 'favCountStat* 必须为纯数字').toBe(true);
-    // ⑥ Squiggle
-    expect(light.squiggle.favVisible, `可见 squiggle=${light.squiggle.favVisible}`).toBe(1);
-    expect(light.squiggle.favInActiveTab, '可见 squiggle 必须在 is-active Tab 内').toBe(true);
-    expect(light.squiggle.others, `另两页 squiggle=${light.squiggle.others}`).toBe(0);
-    // ⑦ 书签
-    expect(light.bookmarks.match, `书签统计=${JSON.stringify(light.bookmarks)}`).toBe(true);
-    expect(light.bookmarks.unfavoriteStray, '未收藏卡不得带书签').toBe(false);
-    // ⑧ 动效 #8
-    expect(light.motion8.enterCount, `.m5-enter=${light.motion8.enterCount}`).toBeGreaterThan(0);
-    // 聚焦瞬间必须真实放大（scale(1.015)），不是靠 blur 后的 none 蒙混
-    expect(
-      light.motion8.searchTransform,
-      `聚焦瞬间搜索框 transform=${light.motion8.searchTransform} 必须为有效缩放矩阵`,
-    ).not.toBe('none');
-    expect(
-      light.motion8.transitionDuration,
-      `搜索框过渡=${light.motion8.transitionDuration} 必须含 0.26s`,
-    ).toContain('0.26s');
-    // Chrome 把 0 值的 computed animationDelay 序列化为 '0s'（非 '0ms'），30ms 归一为 '0.03s'：
-    // 与页面内探针同一容差，两种等价写法都接受，避免把浏览器序列化差异误判为动效缺失。
-    expect(
-      ['0ms', '0s'],
-      `首项动画延迟=${light.motion8.firstDelay} 必须为 0ms（或等价的 0s）`,
-    ).toContain(light.motion8.firstDelay);
-    expect(
-      ['30ms', '0.03s'],
-      `第 2 项延迟=${light.motion8.secondDelay} 必须为 30ms（或等价的 0.03s）`,
-    ).toContain(light.motion8.secondDelay);
-    expect(light.errors, `亮色态页面内错误：${light.errors.join('; ')}`).toEqual([]);
-
-    // ⑨⑩ 动效 #14 + morph（亮色）
-    const lightMotion = await chrome!.ws.evaluate<{ errors: string[] }>(probeParticlesAndMorph());
-    console.info(`[chromium-safe-area] M5-AC3 light motion ${JSON.stringify(lightMotion)}`);
-    expect(lightMotion.errors, `亮色动效错误：${lightMotion.errors.join('; ')}`).toEqual([]);
-
-    // ---------- 深色态：重复 ①~⑦ 关键断言 ----------
-    await chrome!.ws.evaluate<void>(`window.setAppTheme('dark')`);
-    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 460))`);
-    const dark = await chrome!.ws.evaluate<M5Ac3Snapshot>(probeContentPages('dark'));
-    console.info(`[chromium-safe-area] M5-AC3 dark ${JSON.stringify(dark)}`);
-    expect(dark.theme).toBe('dark');
-    expect(dark.figureStrip.sameRow, `暗色 Figure Strip=${JSON.stringify(dark.figureStrip)}`).toBe(
-      true,
-    );
-    expect(dark.squiggle.favVisible, `暗色可见 squiggle=${dark.squiggle.favVisible}`).toBe(1);
-    expect(dark.squiggle.others, `暗色越界 squiggle=${dark.squiggle.others}`).toBe(0);
-    expect(dark.bookmarks.match, `暗色书签统计=${JSON.stringify(dark.bookmarks)}`).toBe(true);
-    expect(dark.bookmarks.unfavoriteStray, '暗色未收藏卡不得带书签').toBe(false);
-    expect(
-      dark.errors,
-      `暗色态页面内错误（含逐页溢出/单行/900/Emoji）：${dark.errors.join('; ')}`,
-    ).toEqual([]);
-
-    // ---------- prefers-reduced-motion 全量降级 ----------
-    await chrome!.ws.send('Emulation.setEmulatedMedia', {
-      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
-    });
-    await navigate(baseUrl);
-    await installM4RemoteStubs();
-    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
-    await chrome!.ws.evaluate<void>(M5AC3_SEED_SCRIPT);
-
-    interface M5Ac3Reduced {
-      particleBurst: number;
-      enterAnimationName: string;
-      enterDuration: number;
-      searchTransform: string;
-      favFilterWorks: boolean;
-      cookOnly: boolean;
-      cookCount: number;
-      totalCards: number;
-      errors: string[];
-    }
-    const reduced = await chrome!.ws.evaluate<M5Ac3Reduced>(`(async () => {
-        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        const errors = [];
-        const countParticles = () => document.getElementById('m5FxLayer')?.children.length ?? -1;
-
-        // reduce：收藏瞬间必须 0 粒
-        window.switchPage('recipes');
-        window.renderRecipes();
-        await wait(120);
-        const targetCard = Array.from(document.querySelectorAll('#recipesCardGrid .neo-card')).find((card) => {
-          const btn = card.querySelector('.m5-fav-btn');
-          return btn && !btn.classList.contains('is-favorite');
-        });
-        if (!targetCard) {
-          errors.push('reduce: 未找到未收藏菜谱卡');
-        } else {
-          const reduceBtn = targetCard.querySelector('.m5-fav-btn');
-          const reduceKey = reduceBtn ? reduceBtn.getAttribute('data-favorite-key') : '';
-          reduceBtn.click();
-          await wait(120);
-          if (countParticles() !== 0) errors.push('reduce: 收藏瞬间粒子=' + countParticles() + '（应为 0）');
-          // reduce 下连回归弹动画都要为 none（CSS 媒体查询已置 animation:none）
-          const reduceVisible = reduceKey
-            ? Array.from(document.querySelectorAll('[data-favorite-key]')).filter(
-                (node) =>
-                  node.getAttribute('data-favorite-key') === reduceKey &&
-                  node.getClientRects().length > 0,
-              )
-            : [];
-          const reduceRedrawn = reduceVisible[0] ?? null;
-          if (!reduceRedrawn) {
-            errors.push('reduce: 收藏后未重绘出可见同键心形键 ' + reduceKey);
-          } else {
-            const popAnimation = getComputedStyle(reduceRedrawn).animationName;
-            if (popAnimation !== 'none') {
-              errors.push('reduce: 收藏按钮回弹动画=' + popAnimation + '（应为 none）');
-            }
-          }
-        }
-
-        // reduce：.m5-enter 动画关闭（name=none 或时长 ≤0.001s）、搜索框 transform none
-        const enterNode = document.querySelector('#recipesCardGrid .m5-enter');
-        const enterCs = enterNode ? getComputedStyle(enterNode) : null;
-        const enterAnimationName = enterCs ? enterCs.animationName : 'missing';
-        const enterDuration = enterCs ? parseFloat(enterCs.animationDuration) || 0 : 0;
-        if (enterAnimationName !== 'none' && enterDuration > 0.001) {
-          errors.push('reduce: .m5-enter 动画=' + enterAnimationName + '/' + (enterCs ? enterCs.animationDuration : ''));
-        }
-        const searchField = document.querySelector('#page-recipes .m5-search-field');
-        if (!searchField) {
-          errors.push('reduce: 搜索域缺失');
-        } else {
-          const input = document.getElementById('recipeSearchInput');
-          input.focus();
-          await wait(120);
-          if (getComputedStyle(searchField).transform !== 'none') {
-            errors.push('reduce: 聚焦后搜索框 transform=' + getComputedStyle(searchField).transform);
-          }
-          input.blur();
-        }
-
-        // reduce：收藏/筛选功能仍可用（tabFav-cook 过滤后只剩 cook 项且数量与统计一致）
-        window.switchPage('favorites');
-        await wait(120);
-        const totalCards = document.querySelectorAll('#favoritesCardGrid > *').length;
-        document.getElementById('tabFav-cook')?.click();
-        await wait(200);
-        const grid = document.getElementById('favoritesCardGrid');
-        const afterCards = grid ? Array.from(grid.children) : [];
-        const cookOnly = afterCards.length > 0 && afterCards.every((card) => {
-          const kind = card.querySelector('.m5-fav-kind');
-          return kind && (kind.textContent || '').includes('自烹');
-        });
-        const cookCount = Number((document.getElementById('favCountStatCook')?.textContent || '0').trim());
-        window.setFavoriteFilter('all');
-        return {
-          particleBurst: countParticles(),
-          enterAnimationName,
-          enterDuration,
-          searchTransform: searchField ? getComputedStyle(searchField).transform : 'missing',
-          favFilterWorks: afterCards.length > 0 && cookOnly && afterCards.length === cookCount,
-          cookOnly,
-          cookCount,
-          totalCards,
-          errors,
-        };
-      })()`);
-    console.info(`[chromium-safe-area] M5-AC3 reduced ${JSON.stringify(reduced)}`);
-    expect(reduced.particleBurst, `reduce 下粒子=${reduced.particleBurst}`).toBe(0);
-    expect(reduced.enterAnimationName, `reduce 下动画名=${reduced.enterAnimationName}`).toBe(
-      'none',
-    );
-    expect(reduced.searchTransform, `reduce 下搜索框 transform=${reduced.searchTransform}`).toBe(
-      'none',
-    );
-    expect(
-      reduced.favFilterWorks,
-      `reduce 下筛选可用=${JSON.stringify({ cookOnly: reduced.cookOnly, cookCount: reduced.cookCount, totalCards: reduced.totalCards })}`,
-    ).toBe(true);
-    expect(reduced.errors, `reduce 页面内错误：${reduced.errors.join('; ')}`).toEqual([]);
-
-    // 恢复默认媒体特性并导航回首页态
-    await chrome!.ws.send('Emulation.setEmulatedMedia', { features: [] });
-    await navigate(baseUrl);
-  }, 240000);
-
-  // -------------------------------------------------------------------------
-  // M5-3（VAN-273 / VAN-274）：五业务列表页专项几何 + 动效 #13/#15 + 记录表单五星与拍立得
-  // -------------------------------------------------------------------------
-  const M5AC4_SEED_SCRIPT = `(() => {
-        const pad = (n) => String(n).padStart(2, '0');
-        const now = new Date();
-        const today = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate());
-        const pixel = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
-
-        window.BentoService.pantry.data = [
-          { id: 'm5ac4-pantry-fresh', name: '有机小番茄', category: '蔬菜', icon: '🍅', stock: 12, unit: '个', storageLocation: '冷藏室', expireDaysLeft: 6, version: 1 },
-          { id: 'm5ac4-pantry-today', name: '嫩豆腐', category: '蛋奶豆制', icon: '🫘', stock: 2, unit: '盒', storageLocation: '冷藏室', expireDaysLeft: 0, version: 1 },
-          { id: 'm5ac4-pantry-expired', name: '内蒙草原牛腩（真空包装）', category: '肉禽', icon: '🥩', stock: 800, unit: 'g', storageLocation: '冷冻室', expireDaysLeft: -3, version: 1 },
-        ];
-        window.BentoService.shopping.data = [
-          { id: 'm5ac4-shop-1', name: '散养土鸡蛋（可生食）', amount: '10 个', category: '蛋奶豆制', source: '菜谱缺料', isChecked: false },
-          { id: 'm5ac4-shop-2', name: '有机番茄', amount: '500g', category: '蔬菜', source: '手动备忘', isChecked: false },
-        ];
-        const toolSeeds = [
-          { id: 'm5ac4-tool-1', name: '北鼎珐琅铸铁炖锅（24cm 加厚款长名称压测）', icon: '🍲', category: '慢炖', status: '状态良好', notes: '每周保养一次，避免空烧。' },
-          { id: 'm5ac4-tool-2', name: '破壁料理机', icon: '🥤', category: '备菜', status: '需检修', notes: '' },
-        ];
-        localStorage.setItem('mochi_tools', JSON.stringify(toolSeeds));
-        window.BentoService.tools.data = toolSeeds;
-        window.BentoService.plans.data = [
-          { id: 'm5ac4-plan-overdue', date: today, time: '00:00', slot: '午餐', title: '番茄牛腩煲配糙米饭（超长菜名防竖排压测）', subtext: '自烹营养餐 · 预估 520 kcal', icon: '🍱', isCompleted: false, targetType: 'recipe', targetId: 'm5ac4-recipe', linkedRecordId: null },
-          { id: 'm5ac4-plan-done', date: today, time: '08:00', slot: '早餐', title: '燕麦牛奶粥', subtext: '自烹营养餐', icon: '🍱', isCompleted: true, targetType: 'recipe', targetId: 'm5ac4-recipe', linkedRecordId: null },
-        ];
-        window.BentoService.records.data = [
-          { id: 'm5ac4-rec-note', date: today, slot: '午餐', title: '番茄牛腩煲配糙米饭（超长菜名防竖排压测）', type: '自烹', calories: 520, cost: 38, satiety: 8, rating: 4.5, notes: '收汁时加了一勺番茄膏，酸甜更集中。', photos: [pixel, pixel, pixel], status: 'CONFIRMED', icon: '🍱' },
-          { id: 'm5ac4-rec-empty-note', date: today, slot: '早餐', title: '燕麦牛奶粥', type: '自烹', calories: 320, satiety: 7, rating: 3, notes: '   ', photos: [], status: 'CONFIRMED', icon: '🍱' },
-          { id: 'm5ac4-rec-draft', date: today, slot: '晚餐', title: '计划打卡草稿餐', type: '自烹', calories: 480, satiety: 8, rating: 4, notes: '', photos: [], status: 'DRAFT', icon: '🍱' },
-        ];
-        // 不写 plans._hydrated：该私有标记只用于 syncSystemNotifications 的注入门禁，
-        // 与列表页渲染无关；数据夹具通过公开 data + reload 桩保持稳定即可。
-        // 断开 adapter 的异步 reload 覆盖：本用例只验证列表页渲染与交互契约，
-        // 数据夹具必须在本用例执行期间保持稳定（否则后台 reload 会重绘 DOM、旧引用归零）。
-        ['pantry', 'shopping', 'plans', 'records', 'tools'].forEach((name) => {
-          const service = window.BentoService[name];
-          if (!service) return;
-          service.reload = async () => service.data;
-          service.getByIdRemote =
-            service.getByIdRemote ||
-            (async (id) => service.getById(id) ?? { id, version: 1 });
-        });
-        // 可控失败的勾选：失败路径走真实 rollback，成功路径只翻转内存并广播总线
-        const shoppingService = window.BentoService.shopping;
-        shoppingService.__failToggle = false;
-        shoppingService.toggle = async function (id) {
-          if (this.__failToggle) throw new Error('模拟网络失败');
-          const item = this.data.find((x) => x.id === id);
-          if (item) item.isChecked = !item.isChecked;
-          window.BentoBus.emit('shopping:changed');
-          return item;
-        };
-        return null;
-      })()`;
-
-  /** M5-AC4 页面内探针：分段拼接，避免单条 TS 模板过长。 */
-  const M5AC4_PROBE_A = `(async () => {
-        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        const errors = [];
-        const rectOf = (el) => el.getBoundingClientRect();
-        const intersects = (a, b) =>
-          a.width > 0 && b.width > 0 &&
-          a.right > b.left + 0.5 && a.left < b.right - 0.5 &&
-          a.bottom > b.top + 0.5 && a.top < b.bottom - 0.5;
-        /**
-         * 入场动效 #8 的 m5-rise 只做 translateY，但卡片同时带 transition:transform；
-         * Chrome 在动画/过渡运行期会把渲染变换量化成 26.6 定点数，令子树纵向尺寸出现
-         * 0.999999576 的亚像素缩放（36px → 35.99998，实测 60 轮复现 9 次）。
-         * 这里在测量静态几何前只快进入场关键帧动画（不触碰按压过渡），再等两帧，
-         * 消除量化抖动的同时不改变 36px 热区门槛本身。
-         */
-        const settleEnterMotion = async (gridSelector) => {
-          const grid = document.querySelector(gridSelector);
-          if (!grid) return;
-          for (const node of Array.from(grid.querySelectorAll('.m5-enter'))) {
-            if (typeof node.getAnimations !== 'function') continue;
-            for (const animation of node.getAnimations()) {
-              if (animation.animationName !== 'm5-rise') continue;
-              try {
-                animation.finish();
-              } catch {}
-            }
-          }
-          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        };
-
-        // ---------- ① 冰箱食材库 ----------
-        window.switchPage('inventory');
-        window.setInventoryFilter('all');
-        await wait(140);
-        const invGrid = document.getElementById('inventoryCardGrid');
-        const chips = Array.from(document.querySelectorAll('#inventoryFilterGroup .lip-chip'));
-        const chipTops = chips.map((c) => Math.round(rectOf(c).top));
-        const track = document.getElementById('inventoryFilterGroup');
-        const trackCs = getComputedStyle(track);
-        const fillOf = (id) => {
-          const card = invGrid.querySelector('[data-pantry-id="' + id + '"]');
-          return card ? card.querySelector('.m5-meter-fill') : null;
-        };
-        const fillFresh = fillOf('m5ac4-pantry-fresh');
-        const fillToday = fillOf('m5ac4-pantry-today');
-        const fillExpired = fillOf('m5ac4-pantry-expired');
-        const freshToneClass = fillFresh ? fillFresh.className : '';
-        const todayToneClass = fillToday ? fillToday.className : '';
-        const expiredToneClass = fillExpired ? fillExpired.className : '';
-        const cardFresh = invGrid.querySelector('[data-pantry-id="m5ac4-pantry-fresh"]');
-
-        // morph 源命中：点击食材卡 → 详情弹窗 morphOrigin 必须指向该卡
-        let morphHit = false;
-        if (cardFresh) {
-          cardFresh.scrollIntoView({ block: 'center' });
-          await wait(140);
-          cardFresh.click();
-          await wait(420);
-          const origin = window.BentoModal.getTop()?.morphOrigin;
-          morphHit = Boolean(origin && origin.element === cardFresh);
-          window.BentoModal.close(true);
-          await wait(280);
-        } else {
-          errors.push('inventory: 种子食材卡缺失');
-        }
-
-        // 分类空态：切到无食材的「其他」→ 全宽 col-span-full + empty-fridge 96px 插画
-        window.setInventoryFilter('其他');
-        await wait(140);
-        const invEmpty = invGrid.querySelector('.m5-empty');
-        const emptyWidth = invEmpty ? rectOf(invEmpty).width : 0;
-        const gridWidth = invGrid ? rectOf(invGrid).width : 0;
-        const emptyIllustration = invEmpty
-          ? invEmpty.querySelectorAll('[data-dafan-illustration="empty-fridge"] svg').length
-          : 0;
-        if (!invEmpty || !invEmpty.classList.contains('col-span-full')) {
-          errors.push('inventory: 空态缺少 col-span-full');
-        }
-        if (Math.abs(emptyWidth - gridWidth) > 2) {
-          errors.push('inventory: 空态未占满容器宽 ' + emptyWidth + '/' + gridWidth);
-        }
-        if (emptyIllustration !== 1) errors.push('inventory: 空态 empty-fridge 插画数=' + emptyIllustration);
-        window.setInventoryFilter('all');
-        await wait(140);
-
-        const entry = invGrid.querySelector('.m5-enter');
-        const entryAnimation = entry ? getComputedStyle(entry).animationName : 'missing';
-        // 列表重绘后重新取样：旧引用已脱离文档，computedStyle 会返回空串
-        const fillFreshFinal = fillOf('m5ac4-pantry-fresh');
-        const fillFinalCs = fillFreshFinal ? getComputedStyle(fillFreshFinal) : null;
-        const meterTransition = fillFinalCs ? fillFinalCs.transitionDuration : '';
-        const meterProperty = fillFinalCs ? fillFinalCs.transitionProperty : '';
-        const meterScale = fillFreshFinal
-          ? fillFreshFinal.style.getPropertyValue('--m5-meter-scale')
-          : '';
-        const freshToneFinal = fillFreshFinal ? fillFreshFinal.className : '';
-
-        const inventory = {
-          chips: chips.length,
-          sameRow: chips.length === 8 && new Set(chipTops).size === 1,
-          trackOverflowX: trackCs.overflowX,
-          trackFlexWrap: trackCs.flexWrap,
-          trackScrollable: track.scrollWidth > track.clientWidth,
-          freshTone: freshToneFinal || freshToneClass,
-          todayTone: todayToneClass,
-          expiredTone: expiredToneClass,
-          meterTransition,
-          meterProperty,
-          meterScale,
-          cardIsLipCard: Boolean(cardFresh && cardFresh.classList.contains('lip-card')),
-          morphHit,
-          emptySpan: { width: emptyWidth, gridWidth, illustration: emptyIllustration },
-          entryAnimation,
-        };
-        if (!inventory.sameRow) errors.push('inventory: 8 颗胶囊不在同一行 tops=' + chipTops.join(','));
-        if (inventory.trackOverflowX !== 'auto') errors.push('inventory: 胶囊轨道 overflowX=' + inventory.trackOverflowX);
-        if (inventory.trackFlexWrap !== 'nowrap') errors.push('inventory: 胶囊轨道 flexWrap=' + inventory.trackFlexWrap);
-        if (!inventory.trackScrollable) errors.push('inventory: 胶囊轨道未横向溢出');
-        if (!inventory.freshTone.includes('tone-good')) errors.push('inventory: 新鲜水位未走 tone-good');
-        if (!inventory.todayTone.includes('tone-warn')) errors.push('inventory: 今日到期水位未走 tone-warn');
-        if (!inventory.expiredTone.includes('tone-danger')) errors.push('inventory: 已过期水位未走 tone-danger');
-        if (!inventory.meterTransition.includes('0.42s')) errors.push('inventory: 水位过渡=' + inventory.meterTransition);
-        if (!inventory.meterProperty.includes('transform')) errors.push('inventory: 水位动画属性=' + inventory.meterProperty);
-        if (!inventory.meterScale) errors.push('inventory: 缺少 --m5-meter-scale');
-        if (!inventory.cardIsLipCard) errors.push('inventory: 食材卡缺少 lip-card');
-        if (entryAnimation !== 'm5-rise') errors.push('inventory: 列表错峰入场上浮 animation=' + entryAnimation);
-`;
-
-  const M5AC4_PROBE_C = `
-        // ---------- ④ 饮食计划与排餐 ----------
-        window.switchPage('plans');
-        window.renderPlans();
-        await wait(160);
-        const planCards = Array.from(document.querySelectorAll('#plansListContainer .m5-plan-card'));
-        const planTitleWidths = planCards.map((card) =>
-          Math.round(rectOf(card.querySelector('.m5-row-title')).width),
-        );
-        const planActionNowrap = Array.from(
-          document.querySelectorAll('#plansListContainer .m5-plan-btn'),
-        ).map((btn) => getComputedStyle(btn).whiteSpace);
-        const overdueSvg = Boolean(document.querySelector('#plansListContainer .plan-overdue-badge svg'));
-        const checkSvg = Boolean(document.querySelector('#plansListContainer .m5-plan-btn .m5-meta-icon svg'));
-        const upperRows = document.querySelectorAll('#plansListContainer .m5-row-head').length;
-        const actionBars = document.querySelectorAll('#plansListContainer .m5-plan-actionbar').length;
-        const plansSnapshot = {
-          cards: planCards.length,
-          upperRows,
-          actionBars,
-          titleWidths: planTitleWidths,
-          actionNowrap: planActionNowrap,
-          overdueBadgeSvg: overdueSvg,
-          checkSvg,
-          emptyIllustration: false,
-        };
-        if (planCards.length !== 2) errors.push('plans: 排餐卡数量=' + planCards.length);
-        if (upperRows !== planCards.length) errors.push('plans: 上层行数=' + upperRows);
-        if (actionBars !== planCards.length) errors.push('plans: 下层行动条=' + actionBars);
-        for (const width of planTitleWidths) {
-          if (width < 140) errors.push('plans: 餐品标题宽度=' + width + '（疑似竖排挤压）');
-        }
-        for (const ws of planActionNowrap) {
-          if (ws !== 'nowrap') errors.push('plans: 行动条按钮 whiteSpace=' + ws);
-        }
-        if (!overdueSvg) errors.push('plans: 逾期徽标缺少 alert-triangle SVG');
-        if (!checkSvg) errors.push('plans: 已打卡按钮缺少 check-circle SVG');
-        const savedPlans = window.BentoService.plans.data;
-        window.BentoService.plans.data = [];
-        window.renderPlans();
-        await wait(140);
-        const plansEmpty = document.querySelector('#plansListContainer .m5-empty');
-        plansSnapshot.emptyIllustration = Boolean(
-          plansEmpty && plansEmpty.querySelector('[data-dafan-illustration="empty-plan"] svg'),
-        );
-        if (!plansSnapshot.emptyIllustration) errors.push('plans: 空态缺少 empty-plan 插画');
-        window.BentoService.plans.data = savedPlans;
-        window.renderPlans();
-        await wait(140);
-
-        // ---------- ⑤ 饮食记录 / 日记 ----------
-        window.switchPage('records');
-        window.renderRecords();
-        await wait(180);
-        const recordCards = Array.from(document.querySelectorAll('#recordsListContainer .m5-record-card'));
-        const noteCards = document.querySelectorAll('#recordsListContainer .m5-note-card');
-        const polaroids = Array.from(document.querySelectorAll('#recordsListContainer .m5-polaroid'));
-        const polaroidTilt = polaroids.map((p) => getComputedStyle(p).transform);
-        const ratingCells = document.querySelectorAll('#recordsListContainer .m5-rating-fill');
-        const recordTitleWidths = recordCards.map((card) =>
-          Math.round(rectOf(card.querySelector('.m5-row-title')).width),
-        );
-        const draftBars = document.querySelectorAll('#recordsListContainer .m5-record-draftbar').length;
-        let polaroidOverlap = false;
-        for (const polaroid of polaroids) {
-          const pRect = rectOf(polaroid);
-          const card = polaroid.closest('.m5-record-card');
-          const neighbours = Array.from(
-            card.querySelectorAll(
-              '.m5-row-title, .m5-row-actions button, .m5-record-meta, .m5-note-card, .m5-record-draftbar button',
-            ),
-          );
-          for (const neighbour of neighbours) {
-            if (intersects(pRect, rectOf(neighbour))) polaroidOverlap = true;
-          }
-        }
-        if (noteCards.length !== 1) {
-          errors.push('records: 非空心得便签数=' + noteCards.length + '（空备注不得渲染便签）');
-        }
-        if (polaroids.length !== 3) errors.push('records: 拍立得数量=' + polaroids.length);
-        if (draftBars !== 1) errors.push('records: 草稿行动条=' + draftBars);
-        if (ratingCells.length < 4) errors.push('records: 星级填充节点=' + ratingCells.length);
-        for (const width of recordTitleWidths) {
-          if (width < 140) errors.push('records: 记录标题宽度=' + width);
-        }
-        if (polaroidOverlap) errors.push('records: 拍立得贴纸与相邻文字/按钮 BoundingRect 重叠');
-        if (polaroids.some((p) => !p.querySelector('img'))) errors.push('records: 拍立得内缺失真实照片 img');
-        const savedRecords = window.BentoService.records.data;
-        window.BentoService.records.data = [];
-        window.renderRecords();
-        await wait(140);
-        const recordsEmpty = document.querySelector('#recordsListContainer .m5-empty');
-        const recordEmptyIllustration = Boolean(
-          recordsEmpty && recordsEmpty.querySelector('[data-dafan-illustration="empty-record"] svg'),
-        );
-        if (!recordEmptyIllustration) errors.push('records: 空态缺少 empty-record 插画');
-        window.BentoService.records.data = savedRecords;
-        window.renderRecords();
-        await wait(140);
-
-        const recordsSnapshot = {
-          cards: recordCards.length,
-          noteNodes: noteCards.length,
-          polaroids: polaroids.length,
-          polaroidOverlap,
-          polaroidTilt,
-          ratingFilled: ratingCells.length,
-          titleWidths: recordTitleWidths,
-          draftBars,
-          emptyIllustration: recordEmptyIllustration,
-        };
-`;
-  const M5AC4_PROBE_B = `
-        // ---------- ② 购物补货清单 ----------
-        window.switchPage('shopping');
-        window.renderShoppingList();
-        await wait(160);
-        const shopToolbar = document.getElementById('shoppingBulkToolbar');
-        const importBtn = document.getElementById('btnShoppingImport');
-        const clearBtn = document.getElementById('btnShoppingClear');
-        const checkWrap = document.querySelector('#shoppingListContainer .m5-check');
-        const checkInput = checkWrap ? checkWrap.querySelector('input[type="checkbox"]') : null;
-        let iconButtons = [];
-
-        let checkPopAnimation = 'missing';
-        let rollbackWorks = false;
-        if (checkInput) {
-          const boxEl = checkWrap.querySelector('.m5-check-box');
-          const observer = new MutationObserver(() => {
-            if (checkWrap.classList.contains('is-check-pop')) {
-              checkPopAnimation = boxEl ? getComputedStyle(boxEl).animationName : 'no-box';
-            }
-          });
-          observer.observe(checkWrap, { attributes: true, attributeFilter: ['class'] });
-          window.BentoService.shopping.__failToggle = true;
-          checkInput.click();
-          await wait(180);
-          rollbackWorks = checkInput.checked === false;
-          window.BentoService.shopping.__failToggle = false;
-          observer.disconnect();
-        } else {
-          errors.push('shopping: 未渲染原生 checkbox');
-        }
-
-        const bulkDisabledAtZero =
-          Boolean(importBtn && importBtn.disabled) &&
-          Boolean(clearBtn && clearBtn.disabled) &&
-          importBtn.getAttribute('aria-disabled') === 'true' &&
-          clearBtn.getAttribute('aria-disabled') === 'true';
-        const disabledAttrs = [importBtn, clearBtn].map((b) =>
-          b ? b.getAttribute('aria-disabled') : 'missing',
-        );
-
-        const savedShop = window.BentoService.shopping.data;
-        window.BentoService.shopping.data = [];
-        window.renderShoppingList();
-        await wait(140);
-        const toolbarHiddenWhenEmpty = shopToolbar.classList.contains('hidden');
-        const shopEmpty = document.querySelector('#shoppingListContainer .m5-empty');
-        const emptyHasIllustration = Boolean(
-          shopEmpty && shopEmpty.querySelector('[data-dafan-illustration="empty-basket"] svg'),
-        );
-        if (!toolbarHiddenWhenEmpty) errors.push('shopping: 空清单未隐藏批量工具栏');
-        if (!emptyHasIllustration) errors.push('shopping: 空态缺少 empty-basket 插画');
-        window.BentoService.shopping.data = savedShop;
-        window.renderShoppingList();
-        await wait(140);
-
-        if (!bulkDisabledAtZero) errors.push('shopping: 零勾选时批量按钮未禁用 ' + JSON.stringify(disabledAttrs));
-        // 重绘后旧引用会脱离文档：热区测量必须重新查询当前 DOM
-        await settleEnterMotion('#shoppingListContainer');
-        const liveCheck = document.querySelector('#shoppingListContainer .m5-check');
-        iconButtons = Array.from(
-          document.querySelectorAll('#shoppingListContainer .m5-row-actions .lip-icon-btn'),
-        ).map((b) => {
-          const r = rectOf(b);
-          return { w: r.width, h: r.height };
-        });
-        const wrapRect = liveCheck ? rectOf(liveCheck) : { width: 0, height: 0 };
-        if (wrapRect.width < 36 || wrapRect.height < 36) {
-          errors.push('shopping: 勾选热区 <36 ' + JSON.stringify({ w: wrapRect.width, h: wrapRect.height }));
-        }
-        for (const box of iconButtons) {
-          if (box.w < 36 || box.h < 36) errors.push('shopping: 编辑/删除圆键 <36 ' + JSON.stringify(box));
-        }
-        if (checkPopAnimation !== 'm5-check-pop') errors.push('shopping: 勾选弹簧动画=' + checkPopAnimation);
-        if (!rollbackWorks) errors.push('shopping: 失败后 checkbox 未回滚');
-
-        const shopping = {
-          toolbarHiddenWhenEmpty,
-          bulkDisabledAtZero,
-          disabledAttrs,
-          checkBoxHot: { w: wrapRect.width, h: wrapRect.height },
-          iconBtnHot: iconButtons,
-          checkPopAnimation,
-          rollbackWorks,
-          emptyHasIllustration,
-        };
-
-        // ---------- ③ 厨房工具与设备库 ----------
-        window.switchPage('tools');
-        window.renderTools();
-        await wait(160);
-        await settleEnterMotion('#toolsCardGrid');
-        const toolCard = document.querySelector('#toolsCardGrid .m5-tool-card');
-        let toolOverlap = false;
-        let toolTitleRect = { width: 0, height: 0 };
-        const toolIconHot = Array.from(
-          document.querySelectorAll('#toolsCardGrid .m5-row-actions .lip-icon-btn'),
-        ).map((b) => {
-          const r = rectOf(b);
-          return { w: r.width, h: r.height };
-        });
-        if (toolCard) {
-          const titleRect = rectOf(toolCard.querySelector('.m5-row-title'));
-          toolTitleRect = { width: titleRect.width, height: titleRect.height };
-          for (const btn of Array.from(toolCard.querySelectorAll('.m5-row-actions .lip-icon-btn'))) {
-            if (intersects(titleRect, rectOf(btn))) toolOverlap = true;
-          }
-          if (titleRect.width < 120) {
-            errors.push('tools: 长设备名标题宽度=' + titleRect.width + '（疑似被圆键挤压）');
-          }
-        } else {
-          errors.push('tools: 工具卡缺失');
-        }
-        for (const box of toolIconHot) {
-          if (box.w < 36 || box.h < 36) errors.push('tools: 圆键 <36 ' + JSON.stringify(box));
-        }
-        if (toolOverlap) errors.push('tools: 编辑删除圆键与长标题 BoundingRect 重叠');
-        const savedTools = localStorage.getItem('mochi_tools');
-        localStorage.removeItem('mochi_tools');
-        window.BentoService.tools.data = [];
-        window.renderTools();
-        await wait(140);
-        const toolEmpty = document.querySelector('#toolsCardGrid .m5-empty');
-        const toolEmptyIllustration = Boolean(
-          toolEmpty && toolEmpty.querySelector('[data-dafan-illustration="empty-tool"] svg'),
-        );
-        const emptyButton = toolEmpty
-          ? (toolEmpty.querySelector('.m5-empty-actions button')?.textContent || '').trim()
-          : '';
-        if (!toolEmptyIllustration) errors.push('tools: 空态缺少 empty-tool 插画');
-        if (emptyButton !== '录入设备') errors.push('tools: 空态按钮=' + emptyButton);
-        if (savedTools) localStorage.setItem('mochi_tools', savedTools);
-        window.BentoService.tools.data = JSON.parse(savedTools || '[]');
-        window.renderTools();
-        await wait(140);
-
-        const tools = {
-          iconBtnHot: toolIconHot,
-          titleRect: toolTitleRect,
-          overlap: toolOverlap,
-          emptyIllustration: toolEmptyIllustration,
-          emptyButton,
-        };
-`;
-
-  const M5AC4_PROBE_D = `
-        // ---------- ⑥ #modalRecordForm 五星（动效 #15）+ 3 槽拍立得 ----------
-        window.BentoModal.open('recordForm');
-        await wait(460);
-        const modal = document.getElementById('modalRecordForm');
-        const star4 = document.querySelector('#recordRatingStars [data-star="4"]');
-        const ratingSelect = document.getElementById('formRecordRating');
-        star4.click();
-        await wait(120);
-        const valueAfterStar4 = ratingSelect.value;
-        const stateAfterStar4 = ratingSelect.dataset.valueState || '';
-        const pressedCount = document.querySelectorAll('#recordRatingStars .m5-star-btn[aria-pressed="true"]').length;
-        const popAnimations = Array.from(document.querySelectorAll('#recordRatingStars .m5-star-btn')).map(
-          (btn) => getComputedStyle(btn).animationName,
-        );
-        if (valueAfterStar4 !== '4') errors.push('modal: 点击第 4 星后 select.value=' + valueAfterStar4);
-        if (stateAfterStar4 !== 'filled') errors.push('modal: 点击第 4 星后 valueState=' + stateAfterStar4);
-        if (pressedCount !== 4) errors.push('modal: 高亮星数=' + pressedCount);
-        if (!popAnimations.some((name) => name === 'm5-star-pop')) {
-          errors.push('modal: 未触发 m5-star-pop：' + JSON.stringify(popAnimations));
-        }
-        await wait(560);
-
-        const dialog = modal.querySelector('.modal-dialog');
-        const dialogRect = rectOf(dialog);
-        const buttons = Array.from(dialog.querySelectorAll('button'))
-          .filter((btn) => {
-            const style = getComputedStyle(btn);
-            if (style.display === 'none' || style.visibility === 'hidden') return false;
-            const r = rectOf(btn);
-            return r.width > 0 && r.height > 0;
-          })
-          .map((btn) => ({
-            sel: btn.id ? '#' + btn.id : String(btn.className || btn.tagName),
-            text: (btn.textContent || '').trim().slice(0, 24),
-            scrollWidth: btn.scrollWidth,
-            clientWidth: btn.clientWidth,
-            whiteSpace: getComputedStyle(btn).whiteSpace,
-          }));
-        const starHot = Array.from(document.querySelectorAll('#recordRatingStars .m5-star-btn')).map((btn) => {
-          const r = rectOf(btn);
-          return { w: r.width, h: r.height };
-        });
-        for (const box of starHot) {
-          if (box.w < 36 || box.h < 36) errors.push('modal: 星键热区 <36 ' + JSON.stringify(box));
-        }
-        for (const btn of buttons) {
-          if (btn.whiteSpace !== 'nowrap') errors.push('modal: 按钮 ' + btn.sel + ' whiteSpace=' + btn.whiteSpace);
-          if (btn.scrollWidth > btn.clientWidth + 1) {
-            errors.push('modal: 按钮 ' + btn.sel + ' 横向溢出 ' + btn.scrollWidth + '>' + btn.clientWidth);
-          }
-        }
-
-        // 清除评分：回到未评（select 空值 + 五星全空心）
-        document.getElementById('btnClearRecordRating').click();
-        await wait(120);
-        const valueAfterClear = ratingSelect.value;
-        const stateAfterClear = ratingSelect.dataset.valueState || '';
-        if (valueAfterClear !== '' || stateAfterClear !== 'empty') {
-          errors.push('modal: 清除后 value=' + valueAfterClear + ' state=' + stateAfterClear);
-        }
-        if (document.querySelectorAll('#recordRatingStars .m5-star-btn[aria-pressed="true"]').length !== 0) {
-          errors.push('modal: 清除后仍有高亮星');
-        }
-
-        // 不可表示评分 4.5：编辑真实记录，必须 selectedIndex=-1 / unrepresentable / 高亮 floor=4 星
-        window.BentoModal.close(true);
-        await wait(320);
-        window.BentoModal.open('recordForm', window.BentoService.records.getById('m5ac4-rec-note'));
-        await wait(460);
-        const fracSelect = document.getElementById('formRecordRating');
-        const fracState = fracSelect.dataset.valueState || '';
-        const fracSelectedIndex = fracSelect.selectedIndex;
-        const fracUnrepresentable = fracSelect.dataset.unrepresentableValue || '';
-        const fracStateText = (document.getElementById('recordRatingState')?.textContent || '').trim();
-        const fracPressed = document.querySelectorAll(
-          '#recordRatingStars .m5-star-btn[aria-pressed="true"]',
-        ).length;
-        const fracHighlight = fracPressed;
-        // 重新编辑已有照片的记录：三个槽位都必须保持 is-polaroid-filled（reset 不得一律置空）
-        const filledSlotsAfterEditOpen = document.querySelectorAll(
-          '#modalRecordForm .m4-photo-slot.is-polaroid-filled',
-        ).length;
-        const filledImgSlotsAfterEditOpen = ['photoSlotView-0', 'photoSlotView-1', 'photoSlotView-2'].filter(
-          (id) => document.getElementById(id)?.querySelector('img'),
-        ).length;
-        if (filledSlotsAfterEditOpen !== 3) {
-          errors.push('modal: 编辑开窗 filled 槽数=' + filledSlotsAfterEditOpen);
-        }
-        if (filledImgSlotsAfterEditOpen !== 3) {
-          errors.push('modal: 编辑开窗回显 img 槽数=' + filledImgSlotsAfterEditOpen);
-        }
-        if (fracState !== 'unrepresentable') errors.push('modal: 4.5 评分 valueState=' + fracState);
-        if (fracSelectedIndex !== -1) errors.push('modal: 4.5 评分 selectedIndex=' + fracSelectedIndex);
-        if (fracUnrepresentable !== '4.5') {
-          errors.push('modal: 4.5 原值未保留 =' + fracUnrepresentable);
-        }
-        if (fracHighlight !== 4) errors.push('modal: 4.5 高亮星数=' + fracHighlight + '（应为 floor=4）');
-        if (!fracStateText.includes('4.5')) {
-          errors.push('modal: 4.5 状态文案=' + fracStateText);
-        }
-        const fractionalRating = {
-          valueState: fracState,
-          selectedIndex: fracSelectedIndex,
-          unrepresentableValue: fracUnrepresentable,
-          highlighted: fracHighlight,
-          stateText: fracStateText,
-          filledSlotsAfterEditOpen,
-          filledImgSlotsAfterEditOpen,
-        };
-        window.BentoModal.close(true);
-        await wait(320);
-        window.BentoModal.open('recordForm');
-        await wait(420);
-
-        // 选图回显：真实压缩链路 → 相框进入拍立得有图态 + 弹性贴入
-        const slotBox = document.querySelector('#modalRecordForm .m4-photo-slot[data-polaroid-index="1"]');
-        const slotView = document.getElementById('photoSlotView-0');
-        let polaroidPopObserved = false;
-        const popObserver = new MutationObserver(() => {
-          if (slotBox.classList.contains('is-polaroid-pop')) polaroidPopObserved = true;
-        });
-        popObserver.observe(slotBox, { attributes: true, attributeFilter: ['class'] });
-        const canvas = document.createElement('canvas');
-        canvas.width = 24;
-        canvas.height = 24;
-        const ctx = canvas.getContext('2d');
-        ctx.fillStyle = '#1F4D40';
-        ctx.fillRect(0, 0, 24, 24);
-        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
-        const photoFile = new File([blob], 'm5ac4.jpg', { type: 'image/jpeg' });
-        const transfer = new DataTransfer();
-        transfer.items.add(photoFile);
-        const fileInput = document.getElementById('recordFileInput');
-        window.triggerRecordPhoto(0);
-        fileInput.files = transfer.files;
-        fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-        const deadline = Date.now() + 6000;
-        while (Date.now() < deadline && !slotView.querySelector('img')) {
-          await wait(80);
-        }
-        await wait(100);
-        popObserver.disconnect();
-        const photoImg = slotView.querySelector('img');
-        const polaroidFilled = slotBox.classList.contains('is-polaroid-filled');
-        const polaroidBackground = getComputedStyle(slotBox).backgroundColor;
-        const imageSrcPrefix = Boolean(
-          photoImg && (photoImg.getAttribute('src') || '').startsWith('data:image/jpeg'),
-        );
-        if (!photoImg) errors.push('modal: 选图后相框未回显 img');
-        if (!polaroidFilled) errors.push('modal: 选图后缺少 is-polaroid-filled');
-        if (!polaroidPopObserved) errors.push('modal: 选图后未观察到 is-polaroid-pop 贴入动画');
-        if (!imageSrcPrefix) errors.push('modal: 回显 img[src] 契约异常');
-        if (!/rgb\\(253, 252, 247\\)|rgb\\(232, 228, 216\\)/.test(polaroidBackground)) {
-          errors.push('modal: 拍立得纸底=' + polaroidBackground);
-        }
-
-        // ① 移除照片点「取消」：确认框取消后 img 与 is-polaroid-filled 必须原样保留
-        window.removeRecordPhoto(new Event('click'), 0);
-        await wait(160);
-        const cancelOverlay = document.getElementById('mobileDestructiveConfirmOverlay');
-        const cancelBtn = document.getElementById('mobileConfirmCancelBtn');
-        const cancelOverlayShown = Boolean(
-          cancelOverlay && !cancelOverlay.classList.contains('hidden') && cancelBtn,
-        );
-        if (cancelOverlayShown && cancelBtn) cancelBtn.click();
-        await wait(240);
-        const cancelKeptImg = Boolean(slotView.querySelector('img'));
-        const cancelKeptFilled = slotBox.classList.contains('is-polaroid-filled');
-        const removeCancel = {
-          overlayShown: cancelOverlayShown,
-          imgKept: cancelKeptImg,
-          filledKept: cancelKeptFilled,
-        };
-        if (!cancelOverlayShown) errors.push('modal: 移除照片未弹出破坏性确认框（取消路径）');
-        if (!cancelKeptImg) errors.push('modal: 点「取消」后照片 img 被清空');
-        if (!cancelKeptFilled) errors.push('modal: 点「取消」后拍立得 is-polaroid-filled 被剥离');
-
-        // 真实移除路径：走 removeRecordPhoto -> 破坏性确认 -> 清空 img / 圆键隐藏 / filled 撤除
-        const removeBefore = Boolean(slotView.querySelector('img'));
-        window.removeRecordPhoto(new Event('click'), 0);
-        await wait(160);
-        const confirmOk = document.getElementById('mobileConfirmOkBtn');
-        const removeOverlayShown = Boolean(
-          document.getElementById('mobileDestructiveConfirmOverlay') &&
-            !document
-              .getElementById('mobileDestructiveConfirmOverlay')
-              .classList.contains('hidden') &&
-            confirmOk,
-        );
-        if (removeOverlayShown && confirmOk) {
-          confirmOk.click();
-        }
-        await wait(320);
-        const removeAfterImg = slotView.querySelector('img');
-        const removeAfterFilled = slotBox.classList.contains('is-polaroid-filled');
-        const removeBtnHidden = Boolean(
-          slotBox.querySelector('button.m4-photo-remove')?.classList.contains('hidden'),
-        );
-        const polaroidRemove = {
-          removeBefore,
-          overlayShown: removeOverlayShown,
-          imgCleared: removeAfterImg == null,
-          filledCleared: !removeAfterFilled,
-          removeBtnHidden,
-          popClassCleared: !slotBox.classList.contains('is-polaroid-pop'),
-        };
-        if (!removeBefore) errors.push('modal: 移除前照片缺失');
-        if (!removeOverlayShown) errors.push('modal: 移除未走破坏性确认');
-        if (!polaroidRemove.imgCleared) errors.push('modal: 移除后仍残留 img');
-        if (!polaroidRemove.filledCleared) errors.push('modal: 移除后未撤 is-polaroid-filled');
-        if (!polaroidRemove.removeBtnHidden) errors.push('modal: 移除后移除圆键未隐藏');
-        if (!polaroidRemove.popClassCleared) errors.push('modal: 移除后弹跳类未清理');
-        window.BentoModal.close(true);
-        await wait(320);
-
-        // ---------- ⑦ 脏表单拦截：继续编辑必须保住照片与日记选中日期 ----------
-        // 真实链路：日记（2026-05-01）→ 补记一餐 → 传图 → BentoModal.close() 被 FormGuard
-        // 拦下 → 点「继续编辑」。修复前 adapter 会无条件清空三槽与日记日期。
-        const captured = [];
-        const realFetch = window.fetch.bind(window);
-        const jsonOk = (data) =>
-          new Response(JSON.stringify({ success: true, data }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        window.fetch = async (input, init) => {
-          const raw = typeof input === 'string' ? input : (input && input.url) || '';
-          let url = null;
-          try {
-            url = new URL(raw, location.origin);
-          } catch (e) {
-            url = null;
-          }
-          if (!url || url.origin !== location.origin || url.pathname.indexOf('/api/v1/') !== 0) {
-            return realFetch(input, init);
-          }
-          const method = String(
-            (init && init.method) || (input && input.method) || 'GET',
-          ).toUpperCase();
-          let body = null;
-          try {
-            body = init && typeof init.body === 'string' ? JSON.parse(init.body) : null;
-          } catch (e) {
-            body = null;
-          }
-          if (url.pathname === '/api/v1/uploads/images') {
-            return jsonOk({ url: '/uploads/m5ac4-guard.jpg' });
-          }
-          if (url.pathname === '/api/v1/records' && method === 'POST') {
-            captured.push({ method, path: url.pathname, body });
-            const photos = Array.isArray(body.photos) ? body.photos : [];
-            return jsonOk({
-              id: 'm5ac4-rec-guard',
-              recordDate: body.recordDate || null,
-              mealType: body.mealType || 'LUNCH',
-              sourceType: body.sourceType || 'HOMEMADE',
-              title: body.title || '',
-              rating: body.rating === undefined ? null : body.rating,
-              calories: body.calories == null ? 550 : body.calories,
-              cost: body.cost == null ? 0 : body.cost,
-              satiety: body.satiety == null ? 8 : body.satiety,
-              notes: body.notes || null,
-              photos,
-              imagePath: photos[0] || null,
-              version: 1,
-            });
-          }
-          const recordMatch = url.pathname.match(/^\\/api\\/v1\\/records\\/([^/]+)$/);
-          if (recordMatch) {
-            captured.push({ method, path: url.pathname, body });
-            const id = decodeURIComponent(recordMatch[1]);
-            const photos = Array.isArray(body.photos) ? body.photos : [];
-            // rating 被省略 = 后端保留原值（4.5），如实模拟后端语义
-            return jsonOk({
-              id,
-              recordDate: body.recordDate || '2026-12-13',
-              mealType: body.mealType || 'LUNCH',
-              sourceType: body.sourceType || 'HOMEMADE',
-              title: body.title || '',
-              rating: Object.prototype.hasOwnProperty.call(body, 'rating') ? body.rating : 4.5,
-              calories: body.calories == null ? 400 : body.calories,
-              cost: body.cost == null ? 20 : body.cost,
-              satiety: body.satiety == null ? 8 : body.satiety,
-              notes: body.notes || null,
-              photos,
-              imagePath: photos[0] || null,
-              version: 2,
-            });
-          }
-          return realFetch(input, init);
-        };
-
-        window.BentoModal.closeAll();
-        await wait(240);
-        await window.BentoModal.open('dailyDiary', { year: 2026, month: 5, day: 1 });
-        await wait(320);
-        const diaryVisible = !document
-          .getElementById('modalDailyDiary')
-          .classList.contains('hidden');
-        await window.BentoModal.open('recordForm', null, '__dailyDiaryEntry__');
-        await wait(360);
-        const dirtyModal = document.getElementById('modalRecordForm');
-        const dirtySlotBox = document.querySelector(
-          '#modalRecordForm .m4-photo-slot[data-polaroid-index="1"]',
-        );
-        const dirtySlotView = document.getElementById('photoSlotView-0');
-        // 必填标题先填好（否则浏览器约束校验会直接拦下 requestSubmit）
-        document.getElementById('formRecordTitle').value = '补记：五月的番茄牛腩';
-        // 先让表单真正变脏：标题输入 + 照片，二者都不依赖 adapter 的额外状态。
-        document.getElementById('formRecordCalories').value = '480';
-        const dirtyCanvas = document.createElement('canvas');
-        dirtyCanvas.width = 24;
-        dirtyCanvas.height = 24;
-        const dirtyCtx = dirtyCanvas.getContext('2d');
-        dirtyCtx.fillStyle = '#3D6B52';
-        dirtyCtx.fillRect(0, 0, 24, 24);
-        const dirtyBlob = await new Promise((resolve) =>
-          dirtyCanvas.toBlob(resolve, 'image/jpeg', 0.9),
-        );
-        const dirtyTransfer = new DataTransfer();
-        dirtyTransfer.items.add(new File([dirtyBlob], 'm5ac4-guard.jpg', { type: 'image/jpeg' }));
-        const dirtyInput = document.getElementById('recordFileInput');
-        window.triggerRecordPhoto(0);
-        dirtyInput.files = dirtyTransfer.files;
-        dirtyInput.dispatchEvent(new Event('change', { bubbles: true }));
-        const dirtyPhotoDeadline = Date.now() + 6000;
-        while (Date.now() < dirtyPhotoDeadline && !dirtySlotView.querySelector('img')) {
-          await wait(80);
-        }
-        await wait(120);
-        const photoBeforeGuard = Boolean(dirtySlotView.querySelector('img'));
-        const filledBeforeGuard = dirtySlotBox.classList.contains('is-polaroid-filled');
-        // 非 force 关闭：脏表单必须被 FormGuard 拦下，弹窗保持打开
-        window.BentoModal.close();
-        await wait(260);
-        const guardOverlay = document.getElementById('modalFormGuardConfirm');
-        const guardShown = Boolean(guardOverlay && !guardOverlay.classList.contains('hidden'));
-        document.getElementById('btnFormGuardStay')?.click();
-        await wait(220);
-        const stillOpenAfterStay = !dirtyModal.classList.contains('hidden');
-        const photoAfterStay = Boolean(dirtySlotView.querySelector('img'));
-        const filledAfterStay = dirtySlotBox.classList.contains('is-polaroid-filled');
-        const topAfterStay = window.BentoModal.getTop()?.name || '';
-        // 提交入口：test 侧先同步 preventDefault，再派发可取消的 submit 事件。
-        // 原因：inline onsubmit → adapter 的 handleRecordFormSubmit 在微任务里才 preventDefault，
-        // 浏览器会在事件派发结束时同步检查 defaultPrevented 并执行原生表单导航；
-        // 这里只验证请求载荷，不需要真实导航，因此测试侧显式阻止默认跳转。
-        const fireRecordSubmit = () => {
-          const form = document.querySelector('#modalRecordForm form');
-          const submitEvent = new Event('submit', { bubbles: true, cancelable: true });
-          submitEvent.preventDefault();
-          form.dispatchEvent(submitEvent);
-        };
-        // 继续编辑后真实提交：请求体日期必须仍是日记选中的 2026-05-01
-        fireRecordSubmit();
-        const dirtySubmitDeadline = Date.now() + 8000;
-        while (
-          Date.now() < dirtySubmitDeadline &&
-          !captured.some((entry) => entry.method === 'POST' && entry.path === '/api/v1/records')
-        ) {
-          await wait(80);
-        }
-        const dirtySubmit = captured.find(
-          (entry) => entry.method === 'POST' && entry.path === '/api/v1/records',
-        );
-        const dirtyRecordBody = dirtySubmit ? dirtySubmit.body : null;
-        await wait(360);
-        window.BentoModal.closeAll();
-        await wait(220);
-        const dirtyGuard = {
-          diaryVisible,
-          photoBeforeGuard,
-          filledBeforeGuard,
-          guardShown,
-          stillOpenAfterStay,
-          photoAfterStay,
-          filledAfterStay,
-          topAfterStay,
-          submitDate: dirtyRecordBody ? dirtyRecordBody.recordDate : null,
-          submitPhotos:
-            dirtyRecordBody && Array.isArray(dirtyRecordBody.photos)
-              ? dirtyRecordBody.photos
-              : [],
-        };
-        if (!diaryVisible) errors.push('dirty: 日记弹窗未打开');
-        if (!photoBeforeGuard) errors.push('dirty: 传图后相框未回显 img');
-        if (!filledBeforeGuard) errors.push('dirty: 传图后缺少 is-polaroid-filled');
-        if (!guardShown) errors.push('dirty: 脏表单关闭未弹出 FormGuard 确认框');
-        if (!stillOpenAfterStay) errors.push('dirty: 点「继续编辑」后记录表单被关闭');
-        if (!photoAfterStay) errors.push('dirty: 点「继续编辑」后照片 img 丢失');
-        if (!filledAfterStay) errors.push('dirty: 点「继续编辑」后 is-polaroid-filled 丢失');
-        if (topAfterStay !== 'recordForm') errors.push('dirty: 栈顶=' + topAfterStay);
-        if (!dirtyRecordBody) errors.push('dirty: 未捕获到真实 POST /records 请求体');
-        if (dirtyRecordBody && dirtyRecordBody.recordDate !== '2026-05-01') {
-          errors.push('dirty: 提交日期被重置为 ' + dirtyRecordBody.recordDate);
-        }
-        if (!dirtyGuard.submitPhotos.some((src) => String(src).indexOf('/uploads/') === 0)) {
-          errors.push('dirty: 继续编辑后提交体未携带已选照片');
-        }
-
-        // ---------- ⑧ 4.5 分不可表示星级：三条真实提交载荷 ----------
-        const pad2 = (n) => String(n).padStart(2, '0');
-        const todayKey = (() => {
-          const d = new Date();
-          return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
-        })();
-        window.BentoService.records.data = [
-          {
-            id: 'm5ac4-rec-frac',
-            date: todayKey,
-            slot: '午餐',
-            title: '四点半分记录',
-            type: '自烹',
-            calories: 400,
-            cost: 20,
-            satiety: 8,
-            rating: 4.5,
-            notes: '',
-            photos: [],
-            status: 'CONFIRMED',
-            icon: '🍱',
-            version: 1,
-          },
-          ...window.BentoService.records.data.filter((item) => item.id !== 'm5ac4-rec-frac'),
-        ];
-        const openFractional = async () => {
-          await window.BentoModal.open('recordForm', 'm5ac4-rec-frac');
-          await wait(380);
-        };
-        const submitFractional = async (marker) => {
-          fireRecordSubmit();
-          const deadline = Date.now() + 8000;
-          while (Date.now() < deadline) {
-            const found = captured.find(
-              (entry, index) =>
-                index >= marker &&
-                entry.method === 'PUT' &&
-                entry.path.indexOf('/api/v1/records/m5ac4-rec-frac') === 0,
-            );
-            if (found) return found;
-            await wait(80);
-          }
-          return null;
-        };
-
-        // [MINOR-3] 4.5 编辑态仅点「清除」：valueState unrepresentable → empty 也必须算脏
-        await openFractional();
-        document.getElementById('btnClearRecordRating').click();
-        await wait(180);
-        window.BentoModal.close();
-        await wait(260);
-        const fracGuardOverlay = document.getElementById('modalFormGuardConfirm');
-        const fracGuardShown = Boolean(
-          fracGuardOverlay && !fracGuardOverlay.classList.contains('hidden'),
-        );
-        document.getElementById('btnFormGuardStay')?.click();
-        await wait(180);
-        const fracStillOpen = !document
-          .getElementById('modalRecordForm')
-          .classList.contains('hidden');
-        window.BentoModal.close(true);
-        await wait(320);
-
-        // a) 不触碰星级直接提交 → rating 字段必须被省略（后端保留 4.5）
-        await openFractional();
-        const untouchedState = document.getElementById('formRecordRating').dataset.valueState || '';
-        const markerA = captured.length;
-        const entryA = await submitFractional(markerA);
-        const payloadUntouched = entryA
-          ? {
-              hasRating: Object.prototype.hasOwnProperty.call(entryA.body, 'rating'),
-              rating: entryA.body.rating === undefined ? 'undefined' : entryA.body.rating,
-              valueState: untouchedState,
-            }
-          : null;
-        await wait(360);
-
-        // b) 点击第 5 颗星提交 → rating === 5
-        await openFractional();
-        document.querySelector('#recordRatingStars [data-star="5"]').click();
-        await wait(180);
-        const star5State = document.getElementById('formRecordRating').dataset.valueState || '';
-        const star5Value = document.getElementById('formRecordRating').value;
-        const markerB = captured.length;
-        const entryB = await submitFractional(markerB);
-        const payloadStar5 = entryB
-          ? {
-              hasRating: Object.prototype.hasOwnProperty.call(entryB.body, 'rating'),
-              rating: entryB.body.rating === undefined ? 'undefined' : entryB.body.rating,
-              valueState: star5State,
-              selectValue: star5Value,
-            }
-          : null;
-        await wait(360);
-
-        // c) 点清除后提交 → rating === null（真实清空）
-        await openFractional();
-        document.getElementById('btnClearRecordRating').click();
-        await wait(180);
-        const clearedState = document.getElementById('formRecordRating').dataset.valueState || '';
-        const markerC = captured.length;
-        const entryC = await submitFractional(markerC);
-        const payloadCleared = entryC
-          ? {
-              hasRating: Object.prototype.hasOwnProperty.call(entryC.body, 'rating'),
-              rating: entryC.body.rating === undefined ? 'undefined' : entryC.body.rating,
-              valueState: clearedState,
-            }
-          : null;
-        await wait(360);
-        window.BentoModal.closeAll();
-        window.fetch = realFetch;
-
-        const fractionalPayloads = {
-          guard: { shown: fracGuardShown, stillOpen: fracStillOpen },
-          untouched: payloadUntouched,
-          star5: payloadStar5,
-          cleared: payloadCleared,
-        };
-        if (!fracGuardShown) {
-          errors.push('rating: 仅点清除后关闭未触发脏检查（valueState 未纳入快照）');
-        }
-        if (!fracStillOpen) errors.push('rating: 清除后继续编辑，记录表单被关闭');
-        if (!payloadUntouched) errors.push('rating: 未捕获「不触碰星级」提交载荷');
-        if (payloadUntouched && payloadUntouched.hasRating) {
-          errors.push('rating: 不触碰星级提交却带上了 rating=' + payloadUntouched.rating);
-        }
-        if (payloadUntouched && payloadUntouched.valueState !== 'unrepresentable') {
-          errors.push('rating: 4.5 回显 valueState=' + payloadUntouched.valueState);
-        }
-        if (!payloadStar5) errors.push('rating: 未捕获「点击第 5 星」提交载荷');
-        if (payloadStar5 && (payloadStar5.rating !== 5 || !payloadStar5.hasRating)) {
-          errors.push('rating: 点击第 5 星提交 rating=' + payloadStar5.rating);
-        }
-        if (!payloadCleared) errors.push('rating: 未捕获「清除后」提交载荷');
-        if (payloadCleared && (!payloadCleared.hasRating || payloadCleared.rating !== null)) {
-          errors.push('rating: 清除后提交 rating=' + payloadCleared.rating);
-        }
-
-        return {
-          inventory,
-          shopping,
-          tools,
-          plans: plansSnapshot,
-          records: recordsSnapshot,
-          modal: {
-            valueAfterStar4,
-            stateAfterStar4,
-            pressedCount,
-            popAnimations,
-            valueAfterClear,
-            stateAfterClear,
-            starHot,
-            buttons,
-            dialog: {
-              left: dialogRect.left,
-              right: dialogRect.right,
-              width: dialogRect.width,
-              viewportWidth: window.innerWidth,
-            },
-            polaroidFilled,
-            polaroidPopObserved,
-            polaroidBackground,
-            imageSrcPrefix,
-            polaroidRemove,
-            removeCancel,
-            fractionalRating,
-            dirtyGuard,
-            fractionalPayloads,
-          },
-          errors,
-        };
-      })()`;
-
-  interface M5Ac4Snapshot {
-    inventory: {
-      chips: number;
-      sameRow: boolean;
-      trackOverflowX: string;
-      trackFlexWrap: string;
-      trackScrollable: boolean;
-      freshTone: string;
-      todayTone: string;
-      expiredTone: string;
-      meterTransition: string;
-      meterProperty: string;
-      meterScale: string;
-      cardIsLipCard: boolean;
-      morphHit: boolean;
-      emptySpan: { width: number; gridWidth: number; illustration: number };
-      entryAnimation: string;
-    };
-    shopping: {
-      toolbarHiddenWhenEmpty: boolean;
-      bulkDisabledAtZero: boolean;
-      disabledAttrs: string[];
-      checkBoxHot: { w: number; h: number };
-      iconBtnHot: Array<{ w: number; h: number }>;
-      checkPopAnimation: string;
-      rollbackWorks: boolean;
-      emptyHasIllustration: boolean;
-    };
-    tools: {
-      iconBtnHot: Array<{ w: number; h: number }>;
-      titleRect: { width: number; height: number };
-      overlap: boolean;
-      emptyIllustration: boolean;
-      emptyButton: string;
-    };
-    plans: {
-      cards: number;
-      upperRows: number;
-      actionBars: number;
-      titleWidths: number[];
-      actionNowrap: string[];
-      overdueBadgeSvg: boolean;
-      checkSvg: boolean;
-      emptyIllustration: boolean;
-    };
-    records: {
-      cards: number;
-      noteNodes: number;
-      polaroids: number;
-      polaroidOverlap: boolean;
-      polaroidTilt: string[];
-      ratingFilled: number;
-      titleWidths: number[];
-      draftBars: number;
-      emptyIllustration: boolean;
-    };
-    modal: {
-      valueAfterStar4: string;
-      stateAfterStar4: string;
-      pressedCount: number;
-      popAnimations: string[];
-      valueAfterClear: string;
-      stateAfterClear: string;
-      starHot: Array<{ w: number; h: number }>;
-      buttons: Array<{
-        sel: string;
-        text: string;
-        scrollWidth: number;
-        clientWidth: number;
-        whiteSpace: string;
-      }>;
-      dialog: { left: number; right: number; width: number; viewportWidth: number };
-      polaroidFilled: boolean;
-      polaroidPopObserved: boolean;
-      polaroidBackground: string;
-      imageSrcPrefix: boolean;
-      polaroidRemove: {
-        removeBefore: boolean;
-        overlayShown: boolean;
-        imgCleared: boolean;
-        filledCleared: boolean;
-        removeBtnHidden: boolean;
-        popClassCleared: boolean;
-      };
-      removeCancel: {
-        overlayShown: boolean;
-        imgKept: boolean;
-        filledKept: boolean;
-      };
-      dirtyGuard: {
-        diaryVisible: boolean;
-        photoBeforeGuard: boolean;
-        filledBeforeGuard: boolean;
-        guardShown: boolean;
-        stillOpenAfterStay: boolean;
-        photoAfterStay: boolean;
-        filledAfterStay: boolean;
-        topAfterStay: string;
-        submitDate: string | null;
-        submitPhotos: string[];
-      };
-      fractionalPayloads: {
-        guard: { shown: boolean; stillOpen: boolean };
-        untouched: {
-          hasRating: boolean;
-          rating: number | string | null;
-          valueState: string;
-        } | null;
-        star5: {
-          hasRating: boolean;
-          rating: number | string | null;
-          valueState: string;
-          selectValue: string;
-        } | null;
-        cleared: { hasRating: boolean; rating: number | string | null; valueState: string } | null;
-      };
-      fractionalRating: {
-        valueState: string;
-        selectedIndex: number;
-        unrepresentableValue: string;
-        highlighted: number;
-        stateText: string;
-        filledSlotsAfterEditOpen: number;
-        filledImgSlotsAfterEditOpen: number;
-      };
-    };
-    errors: string[];
-  }
-
-  it('M5-AC4 五业务列表页 360×800 专项几何 + 动效 #13/#15 + 记录表单五星拍立得', async () => {
-    if (!requireRuntime()) return;
-
-    await setDeviceMetrics(360, 800, true, 2);
-    await navigate(baseUrl);
-    await installM4RemoteStubs();
-    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
-    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 460))`);
-    await chrome!.ws.evaluate<void>(M5AC4_SEED_SCRIPT);
-
-    const result = await chrome!.ws.evaluate<M5Ac4Snapshot>(
-      M5AC4_PROBE_A + M5AC4_PROBE_B + M5AC4_PROBE_C + M5AC4_PROBE_D,
-    );
-    console.info(`[chromium-safe-area] M5-AC4 实测 ${JSON.stringify(result)}`);
-
-    expect(result.inventory.chips, '分类胶囊数量').toBe(8);
-    expect(result.inventory.sameRow, '8 颗胶囊必须单行横滑').toBe(true);
-    expect(result.inventory.trackOverflowX).toBe('auto');
-    expect(result.inventory.trackFlexWrap).toBe('nowrap');
-    expect(result.inventory.trackScrollable, '胶囊轨道应可横向滑动').toBe(true);
-    expect(result.inventory.meterScale, '水位比例必须写入 --m5-meter-scale').not.toBe('');
-    expect(result.inventory.emptySpan.width).toBeGreaterThan(0);
-    expect(
-      Math.abs(result.inventory.emptySpan.width - result.inventory.emptySpan.gridWidth),
-      `空态宽度 ${result.inventory.emptySpan.width} vs 容器 ${result.inventory.emptySpan.gridWidth}`,
-    ).toBeLessThanOrEqual(2);
-    expect(result.inventory.morphHit, '食材卡点击必须命中 morphOrigin').toBe(true);
-    expect(result.shopping.rollbackWorks, '勾选失败必须回滚').toBe(true);
-    expect(result.shopping.checkPopAnimation).toBe('m5-check-pop');
-    expect(result.shopping.iconBtnHot.length).toBeGreaterThan(0);
-    for (const box of result.shopping.iconBtnHot) {
-      expect(box.w).toBeGreaterThanOrEqual(36);
-      expect(box.h).toBeGreaterThanOrEqual(36);
-    }
-    expect(result.tools.overlap, '工具卡圆键不得与长标题重叠').toBe(false);
-    expect(result.tools.titleRect.width).toBeGreaterThanOrEqual(120);
-    for (const box of result.tools.iconBtnHot) {
-      expect(box.w, '工具卡圆键宽').toBeGreaterThanOrEqual(36);
-      expect(box.h, '工具卡圆键高').toBeGreaterThanOrEqual(36);
-    }
-    expect(result.plans.cards).toBe(2);
-    expect(result.plans.actionBars).toBe(2);
-    expect(result.plans.overdueBadgeSvg).toBe(true);
-    expect(result.plans.checkSvg).toBe(true);
-    for (const width of result.plans.titleWidths) expect(width).toBeGreaterThanOrEqual(140);
-    expect(result.records.noteNodes, '空备注不得渲染便签').toBe(1);
-    expect(result.records.polaroids).toBe(3);
-    expect(result.records.polaroidOverlap, '拍立得不得遮挡相邻文字/按钮').toBe(false);
-    expect(result.records.draftBars).toBe(1);
-    for (const width of result.records.titleWidths) expect(width).toBeGreaterThanOrEqual(140);
-    expect(result.modal.valueAfterStar4).toBe('4');
-    expect(result.modal.stateAfterStar4).toBe('filled');
-    expect(result.modal.pressedCount).toBe(4);
-    expect(result.modal.valueAfterClear).toBe('');
-    expect(result.modal.stateAfterClear).toBe('empty');
-    expect(result.modal.dialog.left).toBeGreaterThanOrEqual(-0.5);
-    expect(result.modal.dialog.right).toBeLessThanOrEqual(result.modal.dialog.viewportWidth + 0.5);
-    expect(result.modal.polaroidFilled).toBe(true);
-    expect(result.modal.polaroidPopObserved, '选图必须触发拍立得贴入动画').toBe(true);
-    expect(result.modal.imageSrcPrefix, 'img[src] data URL 契约').toBe(true);
-    expect(result.modal.polaroidRemove.removeBefore, '移除前应有照片').toBe(true);
-    expect(result.modal.polaroidRemove.overlayShown, '移除必须走破坏性确认').toBe(true);
-    expect(result.modal.polaroidRemove.imgCleared, '移除后不得残留 img').toBe(true);
-    expect(result.modal.polaroidRemove.filledCleared, '移除后应撤 is-polaroid-filled').toBe(true);
-    expect(result.modal.polaroidRemove.removeBtnHidden, '移除后移除圆键应隐藏').toBe(true);
-    expect(result.modal.polaroidRemove.popClassCleared, '移除后弹跳类应清理').toBe(true);
-    expect(result.modal.fractionalRating.valueState, '4.5 应标记 unrepresentable').toBe(
-      'unrepresentable',
-    );
-    expect(result.modal.fractionalRating.selectedIndex, '4.5 不得落到某个选项').toBe(-1);
-    expect(result.modal.fractionalRating.unrepresentableValue).toBe('4.5');
-    expect(result.modal.fractionalRating.highlighted, '4.5 应高亮 floor=4 星').toBe(4);
-    expect(result.modal.fractionalRating.stateText, '4.5 状态文案应保留原值').toContain('4.5');
-    expect(
-      result.modal.fractionalRating.filledSlotsAfterEditOpen,
-      '编辑已有照片记录时三槽均应保持 filled',
-    ).toBe(3);
-    expect(
-      result.modal.fractionalRating.filledImgSlotsAfterEditOpen,
-      '编辑已有照片记录时三槽均应回显 img',
-    ).toBe(3);
-    expect(result.modal.removeCancel.overlayShown, '点取消前应弹出确认框').toBe(true);
-    expect(result.modal.removeCancel.imgKept, '点「取消」后照片 img 必须保留').toBe(true);
-    expect(result.modal.removeCancel.filledKept, '点「取消」后 is-polaroid-filled 必须保留').toBe(
-      true,
-    );
-    expect(result.modal.dirtyGuard.diaryVisible, '日记弹窗应已打开').toBe(true);
-    expect(result.modal.dirtyGuard.photoBeforeGuard, '传图后相框应回显 img（前置条件）').toBe(true);
-    expect(result.modal.dirtyGuard.guardShown, '脏表单关闭必须被 FormGuard 拦下').toBe(true);
-    expect(result.modal.dirtyGuard.stillOpenAfterStay, '点「继续编辑」后记录表单必须保持打开').toBe(
-      true,
-    );
-    expect(result.modal.dirtyGuard.photoAfterStay, '点「继续编辑」后照片 img 必须保留').toBe(true);
-    expect(
-      result.modal.dirtyGuard.filledAfterStay,
-      '点「继续编辑」后 is-polaroid-filled 必须保留',
-    ).toBe(true);
-    expect(result.modal.dirtyGuard.topAfterStay).toBe('recordForm');
-    expect(result.modal.dirtyGuard.submitDate, '继续编辑后提交日期必须仍是日记选中的历史日期').toBe(
-      '2026-05-01',
-    );
-    expect(
-      result.modal.dirtyGuard.submitPhotos.some((src) => src.startsWith('/uploads/')),
-      '继续编辑后提交体必须携带已上传照片',
-    ).toBe(true);
-    expect(
-      result.modal.fractionalPayloads.guard.shown,
-      '4.5 记录仅点清除后关闭也必须触发脏检查',
-    ).toBe(true);
-    expect(result.modal.fractionalPayloads.guard.stillOpen, '脏检查后表单应保持打开').toBe(true);
-    expect(result.modal.fractionalPayloads.untouched, '未捕获不触碰星级的提交载荷').not.toBeNull();
-    expect(
-      result.modal.fractionalPayloads.untouched!.hasRating,
-      '不触碰星级提交必须省略 rating 字段',
-    ).toBe(false);
-    expect(result.modal.fractionalPayloads.untouched!.valueState).toBe('unrepresentable');
-    expect(result.modal.fractionalPayloads.star5, '未捕获第 5 星提交载荷').not.toBeNull();
-    expect(result.modal.fractionalPayloads.star5!.hasRating).toBe(true);
-    expect(result.modal.fractionalPayloads.star5!.rating).toBe(5);
-    expect(result.modal.fractionalPayloads.cleared, '未捕获清除后提交载荷').not.toBeNull();
-    expect(result.modal.fractionalPayloads.cleared!.hasRating).toBe(true);
-    expect(result.modal.fractionalPayloads.cleared!.rating).toBeNull();
-    expect(result.errors, `M5-AC4 页面内错误：${result.errors.join('; ')}`).toEqual([]);
-  }, 240000);
-
-  it('M5-AC5 M5 全 9 页 360×800 明暗双态 + reduce 巡检：零溢出 / 按钮单行 / 零 fixed', async () => {
-    if (!requireRuntime()) return;
-
-    const NINE_PAGES = [
-      'home',
-      'recipes',
-      'discovery',
-      'favorites',
-      'inventory',
-      'shopping',
-      'tools',
-      'plans',
-      'records',
-    ];
-
-    interface M5Ac5PageMetrics {
-      missing?: boolean;
-      documentOverflowX: number;
-      pageOverflowX: number;
-      viewportOverflowX: number;
-      pageLeft: number;
-      pageRight: number;
-      fixedDescendantCount: number;
-      buttonViolations: Array<{ sel: string; text: string; whiteSpace: string; overflow: number }>;
-      font900: number;
-      skeletonEmoji: string;
-    }
-
-    const probeNine = (theme: 'light' | 'dark') => `(async () => {
-        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        window.setAppTheme('${theme}');
-        await wait(320);
-        const pages = ${JSON.stringify(NINE_PAGES)};
-        const out = {};
-        const stage = document.getElementById('appStageShell');
-        for (const key of pages) {
-          window.switchPage(key);
-          if (key === 'recipes') window.renderRecipes();
-          if (key === 'discovery') window.renderStores();
-          if (key === 'favorites') window.renderFavorites();
-          if (key === 'inventory') window.renderInventory();
-          if (key === 'shopping') window.renderShoppingList();
-          if (key === 'tools') window.renderTools();
-          if (key === 'plans') window.renderPlans();
-          if (key === 'records') window.renderRecords();
-          await wait(180);
-          const page = document.getElementById('page-' + key);
-          if (!page) { out[key] = { missing: true }; continue; }
-          page.scrollIntoView({ block: 'start' });
-          await wait(80);
-          // 逐页重算：fixed 后代可能在 render 后动态插入，不能沿用进循环前的一次性快照
-          const fixedDescendantCount = stage
-            ? Array.from(stage.querySelectorAll('*')).filter(
-                (el) => getComputedStyle(el).position === 'fixed',
-              ).length
-            : -1;
-          const pageRect = page.getBoundingClientRect();
-          const viewportOverflowX = Math.max(
-            0,
-            Math.ceil(pageRect.left * -1),
-            Math.ceil(pageRect.right - window.innerWidth),
-          );
-          const buttonViolations = Array.from(page.querySelectorAll('button'))
-            .filter((btn) => {
-              const style = getComputedStyle(btn);
-              if (style.display === 'none' || style.visibility === 'hidden') return false;
-              const rect = btn.getBoundingClientRect();
-              return rect.width > 0 && rect.height > 0;
-            })
-            .map((btn) => ({
-              sel: btn.id ? '#' + btn.id : String(btn.className || btn.tagName),
-              text: (btn.textContent || '').trim().slice(0, 12),
-              whiteSpace: getComputedStyle(btn).whiteSpace,
-              overflow: btn.scrollWidth - btn.clientWidth,
-            }))
-            .filter((b) => b.whiteSpace !== 'nowrap' || b.overflow > 1);
-          // 骨架 Emoji：剔除数据层受控槽位（首页推荐/五页图标槽）与记录卡拍立得（真实照片）
-          const clone = page.cloneNode(true);
-          clone.querySelectorAll(
-            '.m5-row-icon > span, .m5-cover-fallback, .m5-store-icon > span, .m5-fav-icon-tile > span, .m5-polaroid, .home-recommend-fallback-icon',
-          ).forEach((el) => el.remove());
-          const skeletonEmoji = ((clone.textContent || '').match(/\\p{Extended_Pictographic}/gu) || []).join('');
-          out[key] = {
-            documentOverflowX: document.body.scrollWidth - document.documentElement.clientWidth,
-            pageOverflowX: page.scrollWidth - page.clientWidth,
-            // 页面级真实几何：page 自身的左右边界相对视口，避免全局/隐藏节点污染归因
-            viewportOverflowX,
-            pageLeft: Math.round(pageRect.left * 10) / 10,
-            pageRight: Math.round(pageRect.right * 10) / 10,
-            fixedDescendantCount,
-            buttonViolations,
-            font900: Array.from(page.querySelectorAll('*')).filter(
-              (el) => getComputedStyle(el).fontWeight === '900',
-            ).length,
-            skeletonEmoji,
-          };
-        }
-        return out;
-      })()`;
-
-    await setDeviceMetrics(360, 800, true, 2);
-    await navigate(baseUrl);
-    await installM4RemoteStubs();
-    await chrome!.ws.evaluate<void>(M5AC4_SEED_SCRIPT);
-
-    for (const theme of ['light', 'dark'] as const) {
-      const metrics = await chrome!.ws.evaluate<Record<string, M5Ac5PageMetrics>>(probeNine(theme));
-      console.info(`[chromium-safe-area] M5-AC5 ${theme} ${JSON.stringify(metrics)}`);
-      for (const key of NINE_PAGES) {
-        const page = metrics[key];
-        expect(page, `${theme}/#page-${key} 未返回巡检结果`).toBeDefined();
-        expect(page!.missing, `${theme}/#page-${key} 页面缺失`).toBeUndefined();
-        expect(page!.documentOverflowX, `${theme}/#page-${key} 文档横向溢出`).toBeLessThanOrEqual(
-          1,
-        );
-        expect(page!.pageOverflowX, `${theme}/#page-${key} 页面横向溢出`).toBeLessThanOrEqual(1);
-        expect(
-          page!.viewportOverflowX,
-          `${theme}/#page-${key} 页面盒越出视口 left=${page!.pageLeft} right=${page!.pageRight}`,
-        ).toBeLessThanOrEqual(1);
-        expect(page!.pageLeft, `${theme}/#page-${key} 页面左边界`).toBeGreaterThanOrEqual(-1);
-        expect(page!.pageRight, `${theme}/#page-${key} 页面右边界`).toBeLessThanOrEqual(361);
-        expect(page!.skeletonEmoji, `${theme}/#page-${key} 骨架 Emoji`).toBe('');
-        expect(
-          page!.buttonViolations,
-          `${theme}/#page-${key} 折行/溢出按钮 ${JSON.stringify(page!.buttonViolations)}`,
-        ).toEqual([]);
-        expect(page!.font900, `${theme}/#page-${key} font-weight 900`).toBe(0);
-        expect(page!.fixedDescendantCount, `${theme}/#page-${key} 舞台内 position: fixed`).toBe(0);
-      }
-    }
-
-    // ---------- reduce 降级：动效 #13/#15 关闭，业务交互仍可用 ----------
-    await chrome!.ws.send('Emulation.setEmulatedMedia', {
-      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
-    });
-    await navigate(baseUrl);
-    await installM4RemoteStubs();
-    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
-    await chrome!.ws.evaluate<void>(M5AC4_SEED_SCRIPT);
-
-    interface M5Ac5Reduced {
-      meterTransition: string;
-      meterScale: string;
-      enterAnimationName: string;
-      starPopAnimation: string;
-      starValue: string;
-      starState: string;
-      checkPopAnimation: string;
-      polaroidPopAnimation: string;
-      polaroidFilled: boolean;
-      filterWorks: boolean;
-      errors: string[];
-    }
-
-    const reduced = await chrome!.ws.evaluate<M5Ac5Reduced>(`(async () => {
-        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        const errors = [];
-
-        window.switchPage('inventory');
-        window.setInventoryFilter('all');
-        await wait(160);
-        const fill = document.querySelector('#inventoryCardGrid .m5-meter-fill');
-        const meterTransition = fill ? getComputedStyle(fill).transitionDuration : 'missing';
-        const meterDurationSeconds = (() => {
-          const raw = String(meterTransition).split(',')[0].trim();
-          if (raw.endsWith('ms')) return Number.parseFloat(raw) / 1000;
-          if (raw.endsWith('s')) return Number.parseFloat(raw);
-          return Number.parseFloat(raw);
-        })();
-        const meterScale = fill ? fill.style.getPropertyValue('--m5-meter-scale') : '';
-        const enterNode = document.querySelector('#inventoryCardGrid .m5-enter');
-        const enterAnimationName = enterNode ? getComputedStyle(enterNode).animationName : 'missing';
-        if (!Number.isFinite(meterDurationSeconds) || meterDurationSeconds > 0.001) {
-          errors.push('reduce: 水位过渡=' + meterTransition);
-        }
-        if (!meterScale) errors.push('reduce: 水位比例缺失（应直出最终态）');
-        if (enterAnimationName !== 'none') errors.push('reduce: 列表入场动画=' + enterAnimationName);
-
-        window.setInventoryFilter('肉禽');
-        await wait(160);
-        const meatCards = Array.from(document.querySelectorAll('#inventoryCardGrid .m5-inventory-card'));
-        const filterWorks =
-          meatCards.length === 1 &&
-          meatCards[0].getAttribute('data-pantry-id') === 'm5ac4-pantry-expired';
-        if (!filterWorks) errors.push('reduce: 分类筛选失效 cards=' + meatCards.length);
-        window.setInventoryFilter('all');
-        await wait(140);
-
-        // 勾选弹簧关闭，但勾选仍可切换
-        window.switchPage('shopping');
-        window.renderShoppingList();
-        await wait(160);
-        const check = document.querySelector('#shoppingListContainer .m5-check input');
-        let checkPopAnimation = 'none';
-        if (check) {
-          let popClassSeen = false;
-          const checkObserver = new MutationObserver(() => {
-            if (document.querySelector('#shoppingListContainer .m5-check.is-check-pop')) {
-              popClassSeen = true;
-            }
-          });
-          checkObserver.observe(document.getElementById('shoppingListContainer'), {
-            attributes: true,
-            subtree: true,
-            attributeFilter: ['class'],
-          });
-          window.BentoService.shopping.toggle = function (id) {
-            const item = this.data.find((x) => x.id === id);
-            if (item) item.isChecked = !item.isChecked;
-            window.BentoBus.emit('shopping:changed');
-            return Promise.resolve(item);
-          };
-          check.click();
-          await wait(180);
-          checkObserver.disconnect();
-          // reduce 下不得添加弹簧弹跳类；即便存在也必须解析为 animation none
-          const liveBox = document.querySelector('#shoppingListContainer .m5-check-box');
-          const liveAnimation = liveBox ? getComputedStyle(liveBox).animationName : 'none';
-          if (popClassSeen || (liveAnimation !== 'none' && liveAnimation !== '')) {
-            checkPopAnimation = 'm5-check-pop';
-          }
-          if (checkPopAnimation !== 'none') errors.push('reduce: 勾选动画=' + checkPopAnimation);
-        } else {
-          errors.push('reduce: checkbox 缺失');
-        }
-
-        // 五星：点击后数值同步，弹跳动画关闭
-        window.switchPage('records');
-        window.BentoModal.open('recordForm');
-        await wait(420);
-        const star4 = document.querySelector('#recordRatingStars [data-star="4"]');
-        star4.click();
-        await wait(180);
-        const select = document.getElementById('formRecordRating');
-        const starValue = select.value;
-        const starState = select.dataset.valueState || '';
-        const starPopAnimation = getComputedStyle(star4).animationName;
-        if (starValue !== '4' || starState !== 'filled') {
-          errors.push('reduce: 星级同步 ' + starValue + '/' + starState);
-        }
-        if (starPopAnimation !== 'none') errors.push('reduce: 星级弹跳=' + starPopAnimation);
-
-        // 拍立得：走真实选图链路（triggerRecordPhoto -> file change -> adapter 压缩 -> 同步 API）
-        const slotBox = document.querySelector('#modalRecordForm .m4-photo-slot[data-polaroid-index="1"]');
-        const slotView = document.getElementById('photoSlotView-0');
-        const canvas = document.createElement('canvas');
-        canvas.width = 24;
-        canvas.height = 24;
-        const ctx = canvas.getContext('2d');
-        ctx.fillStyle = '#2E5B4B';
-        ctx.fillRect(0, 0, 24, 24);
-        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9));
-        const transfer = new DataTransfer();
-        transfer.items.add(new File([blob], 'm5ac5-reduce.jpg', { type: 'image/jpeg' }));
-        const fileInput = document.getElementById('recordFileInput');
-        window.triggerRecordPhoto(0);
-        fileInput.files = transfer.files;
-        fileInput.dispatchEvent(new Event('change', { bubbles: true }));
-        const photoDeadline = Date.now() + 6000;
-        while (Date.now() < photoDeadline && !slotView.querySelector('img')) {
-          await wait(80);
-        }
-        await wait(140);
-        const polaroidImg = Boolean(
-          slotView.querySelector('img[src^="data:image/jpeg"]'),
-        );
-        const liveSlotBox = document.querySelector('#modalRecordForm .m4-photo-slot[data-polaroid-index="1"]');
-        const polaroidPopAnimation = liveSlotBox
-          ? getComputedStyle(liveSlotBox).animationName
-          : 'missing';
-        const polaroidFilled = Boolean(liveSlotBox && liveSlotBox.classList.contains('is-polaroid-filled'));
-        if (!polaroidImg) errors.push('reduce: 选图后未回显真实 img');
-        if (polaroidPopAnimation !== 'none') errors.push('reduce: 拍立得贴入动画=' + polaroidPopAnimation);
-        if (!polaroidFilled) errors.push('reduce: 拍立得有图态丢失');
-        window.BentoModal.close(true);
-        await wait(280);
-
-        return {
-          meterTransition,
-          meterScale,
-          enterAnimationName,
-          starPopAnimation,
-          starValue,
-          starState,
-          checkPopAnimation,
-          polaroidPopAnimation,
-          polaroidFilled,
-          filterWorks,
-          errors,
-        };
-      })()`);
-    console.info(`[chromium-safe-area] M5-AC5 reduced ${JSON.stringify(reduced)}`);
-    expect(reduced.meterTransition, `reduce 水位过渡=${reduced.meterTransition}`).toMatch(
-      /^(0s|0ms|1e-05s)$/,
-    );
-    expect(reduced.enterAnimationName, `reduce 列表入场=${reduced.enterAnimationName}`).toBe(
-      'none',
-    );
-    expect(reduced.starValue, 'reduce 星级数值仍须同步').toBe('4');
-    expect(reduced.starState).toBe('filled');
-    expect(reduced.starPopAnimation, 'reduce 星级弹跳').toBe('none');
-    expect(reduced.checkPopAnimation, 'reduce 勾选弹跳').toBe('none');
-    expect(reduced.polaroidPopAnimation, 'reduce 拍立得贴入').toBe('none');
-    expect(reduced.polaroidFilled, 'reduce 仍保留静态微倾有图态').toBe(true);
-    expect(reduced.filterWorks, 'reduce 下分类筛选仍可用').toBe(true);
-    expect(reduced.errors, `M5-AC5 reduce 错误：${reduced.errors.join('; ')}`).toEqual([]);
-
-    await chrome!.ws.send('Emulation.setEmulatedMedia', { features: [] });
-    await navigate(baseUrl);
-  }, 240000);
-
-  // ==========================================================================
-  // T-M6-1（VAN-275）：M6 转盘真实 Chromium 用例
-  // AC1 一屏完整性 / AC2 Pointer 拖拽吸附 / AC3 真实推荐链路 + 3D 翻牌 + reduce 降级
-  // ==========================================================================
-
-  /**
-   * M6 转盘 fetch 夹具：
-   * - GET /diners 先行成功（allowsDinerCandidate 需 dinersReady=true，否则候选全被过滤）；
-   * - POST /recommendations/random 记录 {url, body} 并返回固定 recipe（真实 fetch 链路驱动）；
-   * - 种子直接写入 BentoService 缓存（adapter getByIdRemote 读这里），reload 收敛为内存直读。
-   */
   const M6_WHEEL_FETCH_STUB = `(() => {
         const realFetch = window.fetch.bind(window);
         const state = { recommends: [] };
@@ -7422,7 +4282,6 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     await chrome!.ws.evaluate<void>(
       `window.DafanDinerAdapter && window.DafanDinerAdapter.loadActiveDiners ? window.DafanDinerAdapter.loadActiveDiners().catch(() => undefined) : null`,
     );
-    await chrome!.ws.evaluate<void>(M5AC4_SEED_SCRIPT);
     await chrome!.ws.evaluate<void>(`window.switchPage('wheel'); null`);
     // headless Chrome 的页面若不置前台会失焦：CDP Input 鼠标/指针事件全部被丢弃
     // （实测 pointerdown 计数恒为 0）。真实 Pointer 拖拽用例必须先置前台。
@@ -7621,7 +4480,6 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       await chrome!.ws.evaluate<void>(
         `window.DafanDinerAdapter && window.DafanDinerAdapter.loadActiveDiners ? window.DafanDinerAdapter.loadActiveDiners().catch(() => undefined) : null`,
       );
-      await chrome!.ws.evaluate<void>(M5AC4_SEED_SCRIPT);
       await chrome!.ws.evaluate<void>(`window.switchPage('wheel'); null`);
       await chrome!.ws.evaluate<void>(M6_DISMISS_EXPIRED);
       await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 220))`);
@@ -8066,7 +4924,6 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     await chrome!.ws.evaluate<void>(
       `window.DafanDinerAdapter && window.DafanDinerAdapter.loadActiveDiners ? window.DafanDinerAdapter.loadActiveDiners().catch(() => undefined) : null`,
     );
-    await chrome!.ws.evaluate<void>(M5AC4_SEED_SCRIPT);
     await chrome!.ws.evaluate<void>(`window.switchPage('wheel'); null`);
     await chrome!.ws.evaluate<void>(M6_DISMISS_EXPIRED);
     await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 220))`);
@@ -8125,1162 +4982,245 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
   }, 240000);
 
   // ==========================================================================
-  // T-M6-2（VAN-276）：M6 真实月历 + 统计页 Chromium 用例
-  // AC4 日历 morph 直开日记 + 翻月滑入 / AC5 360px 统计几何 / AC6 热量柱契约 + reduce 降级
+  // M3（VAN-287 / VAN-288）v3.0 纯正 Mossy Spoon 与 4-Tab + 6 项底层画廊抽屉验收
   // ==========================================================================
+  it('M3-V3-AC1 360×740 明暗双态全页巡检：零溢出 / 无重复 h1 / 零 hue-rotate / 零热量饱腹', async () => {
+    if (!requireRuntime()) return;
 
-  /**
-   * M6 日历/统计 fetch 夹具：headless Chrome（非 Android）下 src/local-api/bootstrap.ts
-   * 装的是 Capacitor SQLite 本地 API（数据库不可用），必须按 URL 段落拦截 /api/v1/* 返回
-   * 确定性数据（真实 fetch 链路驱动 adapter），其余路径透传真实 fetch。
-   * 种子：今天（680 kcal 自烹）+ 3 天前（2350 kcal 外卖，超 2000 基准）+ 5 天前（520 堂食），
-   * statistics 的 calorieTrend 按 ?start=&end= 逐日生成（adapter week=今天及前 6 天 / month=自然月）。
-   * 月初 1~5 日夹具自动切换为当月正向偏移（+1/+3 天），保证 today/d3/d5 恒在同一自然月内
-   * 且互不相同，全年 365/366 天稳定（偏移规则与 m6FixtureOffsets 逐字对应）。
-   */
-  const M6_STATS_FETCH_STUB = `(() => {
-        const realFetch = window.fetch.bind(window);
-        const state = { requests: [] };
-        window.__m6StatsFetchState = state;
-        const json = (data) =>
-          new Response(JSON.stringify({ success: true, data, error: null }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        const paged = (items) => ({ items: items, total: items.length, page: 1, pageSize: 100, totalPages: 1 });
-        const pad = (n) => String(n).padStart(2, '0');
-        const dateKey = (d) => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
-        const now = new Date();
-        const today = dateKey(now);
-        const dayShift = (offset) => {
-          const d = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-          d.setDate(d.getDate() + offset);
-          return dateKey(d);
-        };
-        const dayOfMonth = now.getDate();
-        const d3 = dayOfMonth >= 6 ? dayShift(-3) : dayShift(1);
-        const d5 = dayOfMonth >= 6 ? dayShift(-5) : dayShift(3);
-        const records = [
-          { id: 'm6-rec-today', recordDate: today, mealType: 'LUNCH', sourceType: 'HOMEMADE', title: 'M6 今日便当', calories: 680, cost: 18, satiety: 7, status: 'CONFIRMED', version: 1 },
-          { id: 'm6-rec-3ago', recordDate: d3, mealType: 'DINNER', sourceType: 'TAKEOUT', title: 'M6 外卖夜宵', calories: 2350, cost: 96, satiety: 10, status: 'CONFIRMED', version: 1 },
-          { id: 'm6-rec-5ago', recordDate: d5, mealType: 'BREAKFAST', sourceType: 'DINE_IN', title: 'M6 堂食早餐', calories: 520, cost: 88, satiety: 3, status: 'CONFIRMED', version: 1 },
+    await setDeviceMetrics(360, 740, true, 2);
+    await navigate(baseUrl);
+
+    interface M3SweepRow {
+      route: string;
+      isMainTab: boolean;
+      h1Count: number;
+      docOverflow: number;
+      font900: number;
+      hueRotateCount: number;
+      forbiddenText: string | null;
+      fixedInStage: number;
+    }
+
+    const result = await chrome!.ws.evaluate<Record<'light' | 'dark', M3SweepRow[]>>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const routes = [
+          { route: 'home', panelId: 'page-home', isMainTab: true },
+          { route: 'order', panelId: 'page-order', isMainTab: true },
+          { route: 'utensils', panelId: 'page-utensils', isMainTab: true },
+          { route: 'shopping', panelId: 'page-shopping', isMainTab: true },
+          { route: 'ai', panelId: 'page-ai', isMainTab: false },
+          { route: 'stats', panelId: 'page-stats', isMainTab: false },
+          { route: 'family', panelId: 'page-settings', isMainTab: false },
+          { route: 'diners', panelId: 'page-settings', isMainTab: false },
+          { route: 'security', panelId: 'page-settings', isMainTab: false },
+          { route: 'wheel', panelId: 'page-wheel', isMainTab: false },
         ];
-        window.__m6StatsFixture = { today: today, d3: d3, d5: d5, records: records };
-        const queryOf = (apiPath) => {
-          const qIndex = apiPath.indexOf('?');
-          return new URLSearchParams(qIndex >= 0 ? apiPath.slice(qIndex + 1) : '');
-        };
-        const calorieTrendFor = (start, end) => {
-          const first = new Date(start + 'T00:00:00');
-          const last = new Date(end + 'T00:00:00');
-          const days = Math.round((last - first) / 86400000) + 1;
-          const byDate = {};
-          records.forEach((r) => { byDate[r.recordDate] = (byDate[r.recordDate] || 0) + r.calories; });
-          const trend = [];
-          for (let i = 0; i < days; i++) {
-            const d = new Date(first.getFullYear(), first.getMonth(), first.getDate());
-            d.setDate(d.getDate() + i);
-            const key = dateKey(d);
-            const value = byDate[key];
-            trend.push({ date: key, calories: value == null ? null : value, recordedCaloriesCount: value == null ? 0 : 1 });
-          }
-          return trend;
-        };
-        window.fetch = async (input, init) => {
-          const url = String(typeof input === 'string' ? input : (input && input.url) || '');
-          const method = String((init && init.method) || 'GET').toUpperCase();
-          const marker = url.indexOf('/api/v1/');
-          if (marker < 0) return realFetch(input, init);
-          const apiPath = url.slice(marker + '/api/v1'.length);
-          state.requests.push({ url: url, method: method });
-          if (apiPath.indexOf('/records') === 0 && method === 'GET') {
-            const params = queryOf(apiPath);
-            const from = params.get('from') || '';
-            const to = params.get('to') || '';
-            if (from && to) {
-              return json(paged(records.filter((r) => r.recordDate >= from && r.recordDate <= to)));
-            }
-            return json(paged([]));
-          }
-          if (apiPath.indexOf('/statistics') === 0 && method === 'GET') {
-            const params = queryOf(apiPath);
-            const start = params.get('start') || dayShift(-6);
-            const end = params.get('end') || today;
-            return json({
-              period: { start: start, end: end },
-              totalRecords: records.length,
-              totalMeals: records.length,
-              recordedDays: 3,
-              sourceBreakdown: { HOMEMADE: 6, TAKEOUT: 3, DINE_IN: 1, CUSTOM: 0 },
-              mealTypeDistribution: {},
-              newTryCount: 0,
-              favoriteCount: 0,
-              averageRating: null,
-              topRecipes: [],
-              topStores: [],
-              trend: [],
-              ingredientConsumption: [],
-              shoppingCompletionRate: null,
-              calorieTrend: calorieTrendFor(start, end),
-              costSummary: {
-                totalCost: 268,
-                pricedRecordCount: 4,
-                recordCount: 10,
-                takeoutCost: 96,
-                takeoutRecordCount: 3,
-                takeoutPricedCount: 3,
-                takeoutPricedRecordCount: 3,
-                dineInCost: 88,
-                dineInRecordCount: 1,
-                dineInPricedCount: 1,
-                dineInPricedRecordCount: 1,
-                homemadeCost: 84,
-                homemadeRecordCount: 6,
-                homemadePricedRecordCount: 3,
-                customRecordCount: 0,
-              },
-              satietySummary: {
-                distribution: [
-                  { satiety: 3, category: 'LOW', count: 1 },
-                  { satiety: 5, category: 'LOW', count: 1 },
-                  { satiety: 7, category: 'COMFORTABLE', count: 2 },
-                  { satiety: 8, category: 'COMFORTABLE', count: 4 },
-                  { satiety: 10, category: 'OVER', count: 2 },
-                ],
-                recordedCount: 10,
-                lowCount: 2,
-                comfortableCount: 6,
-                overCount: 2,
-                lowPercent: 20,
-                comfortablePercent: 60,
-                overPercent: 20,
-              },
+        const stage = document.getElementById('appStageShell');
+        const out = { light: [], dark: [] };
+        for (const theme of ['light', 'dark']) {
+          window.setAppTheme(theme);
+          await wait(240);
+          for (const item of routes) {
+            window.switchPage(item.route);
+            await wait(80);
+            const panel = document.getElementById(item.panelId);
+            const allNodes = Array.from(panel ? panel.querySelectorAll('*') : []);
+            const hueRotateCount = allNodes.filter((el) =>
+              getComputedStyle(el).filter.includes('hue-rotate'),
+            ).length;
+            const font900 = allNodes.filter((el) => getComputedStyle(el).fontWeight === '900').length;
+            const text = (panel ? panel.innerText || panel.textContent || '' : '');
+            const forbidden = /\\bkcal\\b|卡路里|饱腹/i.exec(text);
+            const fixedInStage = Array.from(stage.querySelectorAll('*')).filter(
+              (el) => getComputedStyle(el).position === 'fixed',
+            ).length;
+            out[theme].push({
+              route: item.route,
+              isMainTab: item.isMainTab,
+              h1Count: panel ? panel.querySelectorAll('h1').length : -1,
+              docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+              font900,
+              hueRotateCount,
+              forbiddenText: forbidden ? forbidden[0] : null,
+              fixedInStage,
             });
           }
-          if (apiPath.indexOf('/settings/pin/session') === 0) return json({ valid: true });
-          if (apiPath.indexOf('/settings') === 0) {
-            return json({
-              id: 1,
-              appName: '搭饭小馆',
-              subtitle: '让每一餐都更美好',
-              defaultPort: 8787,
-              autoBackupEnabled: false,
-              autoDeductInventory: true,
-              defaultRepeatDays: 1,
-              version: 1,
-              pinEnabled: false,
-              userNickname: null,
-              userAvatarPath: null,
-              onboardingCompleted: true,
-            });
-          }
-          if (apiPath.indexOf('/dashboard') === 0) return json({});
-          if (
-            apiPath.indexOf('/stores') === 0 ||
-            apiPath.indexOf('/recipes') === 0 ||
-            apiPath.indexOf('/shopping') === 0 ||
-            apiPath.indexOf('/pantry') === 0 ||
-            apiPath.indexOf('/plans') === 0 ||
-            apiPath.indexOf('/tools') === 0 ||
-            apiPath.indexOf('/diners') === 0
-          ) {
-            return json(paged([]));
-          }
-          return realFetch(input, init);
-        };
-        return state;
-      })()`;
-
-  // 纯 Node 逻辑，不依赖 Chrome：校验月初 1~5 日正向偏移规则与全年自然月稳定性。
-  // 偏移规则从 stub 源串反解，避免 mirror 函数（m6FixtureOffsets）与注入脚本漂移。
-  it('M6 夹具月初不跨月：2024~2027 全年逐日 today/d3/d5 同月互异且 d3/d5 日落在 1..28', () => {
-    const shiftPairs = Array.from(
-      M6_STATS_FETCH_STUB.matchAll(/dayOfMonth >= 6 \? dayShift\((-?\d+)\) : dayShift\((-?\d+)\)/g),
-      (match) => ({ normal: Number(match[1]), monthStart: Number(match[2]) }),
-    );
-    expect(shiftPairs, 'stub 必须含 d3/d5 两条 dayOfMonth>=6 三元偏移分支').toEqual([
-      { normal: -3, monthStart: 1 },
-      { normal: -5, monthStart: 3 },
-    ]);
-    for (let dayOfMonth = 1; dayOfMonth <= 31; dayOfMonth += 1) {
-      const monthStartBranch = dayOfMonth <= 5;
-      expect(m6FixtureOffsets(dayOfMonth), `第 ${dayOfMonth} 日偏移`).toEqual({
-        d3: monthStartBranch ? shiftPairs[0]!.monthStart : shiftPairs[0]!.normal,
-        d5: monthStartBranch ? shiftPairs[1]!.monthStart : shiftPairs[1]!.normal,
-      });
-    }
-
-    const pad2 = (value: number): string => String(value).padStart(2, '0');
-    const keyOf = (date: Date): string =>
-      `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
-    const shiftedKey = (base: Date, offset: number): string =>
-      keyOf(new Date(base.getFullYear(), base.getMonth(), base.getDate() + offset));
-
-    let checkedDays = 0;
-    // 2024 为闰年，2025~2027 覆盖平年与月末 31 日
-    for (const year of [2024, 2025, 2026, 2027]) {
-      for (let month = 0; month < 12; month += 1) {
-        const monthPrefix = `${year}-${pad2(month + 1)}-`;
-        const lastDay = new Date(year, month + 1, 0).getDate();
-        for (let day = 1; day <= lastDay; day += 1) {
-          const now = new Date(year, month, day);
-          const offsets = m6FixtureOffsets(now.getDate());
-          const todayKey = keyOf(now);
-          const d3Key = shiftedKey(now, offsets.d3);
-          const d5Key = shiftedKey(now, offsets.d5);
-          const label = `${todayKey}（偏移 ${offsets.d3}/${offsets.d5}）`;
-          for (const [name, key] of [
-            ['today', todayKey],
-            ['d3', d3Key],
-            ['d5', d5Key],
-          ] as const) {
-            expect(key.startsWith(monthPrefix), `${label} ${name}=${key} 必须同月`).toBe(true);
-          }
-          expect(new Set([todayKey, d3Key, d5Key]).size, `${label} 三天必须互异`).toBe(3);
-          for (const [name, key] of [
-            ['d3', d3Key],
-            ['d5', d5Key],
-          ] as const) {
-            const dayOfMonth = Number(key.slice(-2));
-            expect(dayOfMonth, `${label} ${name}=${key} 日必须落在 1..28`).toBeGreaterThanOrEqual(
-              1,
-            );
-            expect(dayOfMonth, `${label} ${name}=${key} 日必须落在 1..28`).toBeLessThanOrEqual(28);
-          }
-          checkedDays += 1;
         }
-      }
-    }
-    expect(checkedDays, '2024~2027 覆盖天数（含 2024 闰年）').toBe(1461);
-  });
-
-  /** M6 日历/统计公共前置：360×800 → 导航 → fetch 夹具 → 等 boot 期请求链收敛 → 收掉提醒弹窗。 */
-  const M6_STATS_SETUP = async (): Promise<void> => {
-    await setDeviceMetrics(360, 800, true, 2);
-    await navigate(baseUrl);
-    await chrome!.ws.evaluate<void>(M6_STATS_FETCH_STUB);
-    // 等待 boot 期（装桩前已发出的）列表 reload 链收敛，避免竞态写脏 service 缓存
-    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 260))`);
-    await chrome!.ws.evaluate<void>(M6_DISMISS_EXPIRED);
-  };
-
-  interface M6Ac4Probe {
-    titleText: string;
-    titleWeight: string;
-    legendCount: number;
-    legendTexts: string[];
-    legendSwatches: number;
-    nav: Array<{ label: string; w: number; h: number; hasSvg: boolean }>;
-    labelText: string;
-    weekdayCount: number;
-    spacerCount: number;
-    spacerHidden: boolean;
-    cellCount: number;
-    todayCount: number;
-    recordedCount: number;
-    expectedRecorded: number;
-    sealOnRecorded: number;
-    sealW: number;
-    minHeight: number;
-    maxOverflowX: number;
-    maxOverflowY: number;
-    gridHasBadgeText: boolean;
-    badChildren: number;
-    numSampleClass: string;
-    numSampleFontSize: string;
-    font900: number;
-    skeletonEmoji: string;
-    fixedDescendantCount: number;
-    pageOverflowX: number;
-    docScrollWidth: number;
-  }
-
-  const M6_AC4_PROBE = (theme: 'light' | 'dark'): string => `(() => {
-        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        return (async () => {
-          window.setAppTheme('${theme}');
-          await wait(260);
-          const rectOf = (el) => el.getBoundingClientRect();
-          const page = document.getElementById('page-calendar');
-          const title = page.querySelector('.m6-cal-title');
-          const legendItems = Array.from(page.querySelectorAll('.m6-cal-legend-item'));
-          const swatches = page.querySelectorAll('.m6-cal-legend-swatch-today, .m6-cal-legend-swatch-recorded');
-          const navBtns = Array.from(page.querySelectorAll('.m6-cal-nav .lip-icon-btn'));
-          const label = document.getElementById('calendarCurrentMonthLabel');
-          const weekdays = page.querySelectorAll('.m6-cal-weekdays > span');
-          const grid = document.getElementById('calendarDaysGrid');
-          const spacers = grid.querySelectorAll('.m6-cal-spacer');
-          const cells = Array.from(grid.querySelectorAll('.m6-cal-day'));
-          const todayCells = cells.filter((c) => c.dataset.calToday === 'true');
-          const recordedCells = cells.filter((c) => c.dataset.calRecorded === 'true');
-          const fixture = window.__m6StatsFixture || { records: [], today: '' };
-          const monthPrefix = (label.textContent || '').match(/^(\\d{4})年 (\\d{1,2})月$/);
-          const monthPrefixKey = monthPrefix ? monthPrefix[1] + '-' + String(Number(monthPrefix[2])).padStart(2, '0') + '-' : '';
-          const expectedRecorded = fixture.records.filter((r) => monthPrefixKey && r.recordDate.indexOf(monthPrefixKey) === 0).length;
-          let minHeight = 999;
-          let maxOverflowX = 0;
-          let maxOverflowY = 0;
-          let sealOnRecorded = 0;
-          let sealW = 0;
-          let badChildren = 0;
-          let numSampleFontSize = '';
-          cells.forEach((c) => {
-            const rect = rectOf(c);
-            minHeight = Math.min(minHeight, rect.height);
-            maxOverflowX = Math.max(maxOverflowX, c.scrollWidth - c.clientWidth);
-            maxOverflowY = Math.max(maxOverflowY, c.scrollHeight - c.clientHeight);
-            const seal = c.querySelector('.m6-cal-seal');
-            if (c.dataset.calRecorded === 'true') {
-              if (seal) {
-                sealOnRecorded += 1;
-                sealW = Math.max(sealW, rectOf(seal).width);
-              }
-            }
-            const bad = Array.from(c.children).some(
-              (ch) => !(ch.tagName === 'SPAN' && /^m6-cal-(day-num|seal)/.test(ch.className || '')),
-            );
-            if (bad) badChildren += 1;
-          });
-          if (!cells.length) minHeight = 0;
-          const firstNum = grid.querySelector('.m6-cal-day-num');
-          if (firstNum && !numSampleFontSize) {
-            numSampleFontSize = getComputedStyle(firstNum).fontSize;
-          }
-          const pageRect = rectOf(page);
-          const clone = page.cloneNode(true);
-          const shell = document.getElementById('appStageShell');
-          return {
-            titleText: title ? (title.textContent || '').trim() : 'missing',
-            titleWeight: title ? getComputedStyle(title).fontWeight : 'missing',
-            legendCount: legendItems.length,
-            legendTexts: legendItems.map((item) => (item.textContent || '').trim()),
-            legendSwatches: swatches.length,
-            nav: navBtns.map((btn) => {
-              const rect = rectOf(btn);
-              return {
-                label: btn.getAttribute('aria-label') || '',
-                w: rect.width,
-                h: rect.height,
-                hasSvg: Boolean(btn.querySelector('svg')),
-              };
-            }),
-            labelText: label ? (label.textContent || '') : 'missing',
-            weekdayCount: weekdays.length,
-            spacerCount: spacers.length,
-            spacerHidden: spacers.length ? Array.from(spacers).every((s) => s.getAttribute('aria-hidden') === 'true') : true,
-            cellCount: cells.length,
-            todayCount: todayCells.length,
-            recordedCount: recordedCells.length,
-            expectedRecorded: expectedRecorded,
-            sealOnRecorded: sealOnRecorded,
-            sealW: sealW,
-            minHeight: minHeight,
-            maxOverflowX: maxOverflowX,
-            maxOverflowY: maxOverflowY,
-            gridHasBadgeText: (grid.textContent || '').indexOf('已打卡') >= 0,
-            badChildren: badChildren,
-            numSampleClass: firstNum ? firstNum.className || '' : 'missing',
-            numSampleFontSize: numSampleFontSize || 'missing',
-            font900: Array.from(page.querySelectorAll('*')).filter(
-              (el) => getComputedStyle(el).fontWeight === '900',
-            ).length,
-            skeletonEmoji: ((clone.textContent || '').match(/\\p{Extended_Pictographic}/gu) || []).join(''),
-            fixedDescendantCount: Array.from(shell.querySelectorAll('*')).filter((el) => {
-              try {
-                return getComputedStyle(el).position === 'fixed';
-              } catch (e) {
-                return false;
-              }
-            }).length,
-            pageOverflowX: Math.max(0, Math.ceil(-pageRect.left), Math.ceil(pageRect.right - window.innerWidth)),
-            docScrollWidth: document.documentElement.scrollWidth,
-          };
-        })();
-      })()`;
-
-  it('M6-AC4 真实月历：morph 直开日记 + 下月滑入 + 360px 明暗双态零溢出零900零Emoji', async () => {
-    if (!requireRuntime()) return;
-
-    await M6_STATS_SETUP();
-    await chrome!.ws.evaluate<void>(`window.switchPage('calendar'); null`);
-    await chrome!.ws.waitFor<number>(
-      `document.querySelectorAll('#calendarDaysGrid > .m6-cal-day').length`,
-      (count) => count >= 20,
-      8000,
-    );
-
-    // ---------- ① 明暗双态静态巡检（页头结构 / 44px 格高 / 零文字徽标 / 壳内零 fixed） ----------
-    for (const theme of ['light', 'dark'] as const) {
-      const snap = await chrome!.ws.evaluate<M6Ac4Probe>(M6_AC4_PROBE(theme));
-      console.info(
-        `[chromium-safe-area] M6-AC4 ${theme} ${JSON.stringify({
-          cells: snap.cellCount,
-          today: snap.todayCount,
-          recorded: snap.recordedCount,
-          minHeight: snap.minHeight,
-          font900: snap.font900,
-          fixed: snap.fixedDescendantCount,
-          emoji: snap.skeletonEmoji,
-        })}`,
-      );
-      const label = `M6-AC4/${theme}`;
-      // 页头：标题 700、双图例 + 微型色块、两颗 38×38 SVG 导航键、月标签格式
-      expect(snap.titleText, `${label} 标题文案`).toBe('饮食日历');
-      expect(snap.titleWeight, `${label} 标题字重 ${snap.titleWeight}`).toBe('700');
-      expect(snap.legendCount, `${label} 图例项数`).toBe(2);
-      expect(snap.legendTexts, `${label} 图例文案`).toEqual(['今日', '已打卡']);
-      expect(snap.legendSwatches, `${label} 图例微型色块`).toBe(2);
-      expect(snap.nav, `${label} 导航键数量`).toHaveLength(2);
-      expect(snap.nav[0]!.label, `${label} 上月键 aria-label`).toBe('上个月');
-      expect(snap.nav[1]!.label, `${label} 下月键 aria-label`).toBe('下个月');
-      for (const btn of snap.nav) {
-        expect(btn.w, `${label} 导航键「${btn.label}」宽 ${btn.w}`).toBeGreaterThanOrEqual(37.5);
-        expect(btn.h, `${label} 导航键「${btn.label}」高 ${btn.h}`).toBeGreaterThanOrEqual(37.5);
-        expect(btn.hasSvg, `${label} 导航键「${btn.label}」chevron SVG`).toBe(true);
-      }
-      expect(snap.labelText, `${label} 月标签格式 ${snap.labelText}`).toMatch(
-        /^\d{4}年 \d{1,2}月$/,
-      );
-      expect(snap.weekdayCount, `${label} 星期表头`).toBe(7);
-      // 网格：spacer aria-hidden、真实日期格、今日/已打卡/印章、44px、零文字徽标、格内只有数字+印章
-      if (snap.spacerCount > 0) {
-        expect(snap.spacerHidden, `${label} spacer aria-hidden`).toBe(true);
-      }
-      expect(snap.cellCount, `${label} 真实日期格数`).toBeGreaterThanOrEqual(28);
-      expect(snap.todayCount, `${label} 今日格数`).toBe(1);
-      expect(
-        snap.recordedCount,
-        `${label} 已打卡格数 ${snap.recordedCount} 应等于夹具本月记录 ${snap.expectedRecorded}`,
-      ).toBe(snap.expectedRecorded);
-      expect(snap.expectedRecorded, `${label} 夹具本月至少 1 条已打卡`).toBeGreaterThanOrEqual(1);
-      expect(snap.sealOnRecorded, `${label} 已打卡格 5px 圆点印章`).toBe(snap.recordedCount);
-      expect(snap.sealW, `${label} 印章直径 ${snap.sealW}`).toBeGreaterThanOrEqual(4);
-      expect(snap.sealW, `${label} 印章直径 ${snap.sealW}`).toBeLessThanOrEqual(6);
-      expect(snap.minHeight, `${label} 日期格最小高度 ${snap.minHeight}`).toBeGreaterThanOrEqual(
-        44,
-      );
-      expect(snap.maxOverflowX, `${label} 日期格横向溢出 ${snap.maxOverflowX}`).toBeLessThanOrEqual(
-        1,
-      );
-      expect(snap.maxOverflowY, `${label} 日期格纵向溢出 ${snap.maxOverflowY}`).toBeLessThanOrEqual(
-        1,
-      );
-      expect(snap.gridHasBadgeText, `${label} 网格内出现「已打卡」文字徽标`).toBe(false);
-      expect(snap.badChildren, `${label} 日期格内非法子节点`).toBe(0);
-      expect(snap.numSampleClass, `${label} 日期数字类名`).toContain('m6-cal-day-num');
-      expect(snap.numSampleFontSize, `${label} 日期数字 15px`).toBe('15px');
-      // 页面级：零 900 字重 / 零骨架 Emoji / 零横向溢出 / #appStageShell 壳内零 fixed 后代
-      expect(snap.font900, `${label} font-weight 900 元素数`).toBe(0);
-      expect(snap.skeletonEmoji, `${label} 骨架 Emoji「${snap.skeletonEmoji}」`).toBe('');
-      expect(snap.pageOverflowX, `${label} #page-calendar 越界`).toBe(0);
-      expect(snap.docScrollWidth, `${label} document 横向滚动宽`).toBeLessThanOrEqual(361);
-      expect(snap.fixedDescendantCount, `${label} #appStageShell 内 position: fixed 后代数`).toBe(
-        0,
-      );
-    }
-
-    // ---------- ② morph 源直开日记：点击已打卡格 → morphOrigin 指向该格 ----------
-    interface M6Ac4Morph {
-      missingRecordedCell: boolean;
-      morphingAtOpen: boolean;
-      transformAtOpen: string;
-      topName: string | null;
-      modalVisible: boolean;
-      originElementHit: boolean;
-      originRect: { left: number; top: number; width: number; height: number } | null;
-      cellRect: { left: number; top: number; width: number; height: number };
-      hiddenAfterClose: boolean;
-    }
-    const morph = await chrome!.ws.evaluate<M6Ac4Morph>(`(async () => {
-        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        const grid = document.getElementById('calendarDaysGrid');
-        const cell = grid.querySelector('.m6-cal-day[data-cal-recorded="true"]');
-        if (!cell) return { missingRecordedCell: true };
-        const modal = document.getElementById('modalDailyDiary');
-        const dialog = modal.querySelector('.modal-dialog');
-        const cellRect = cell.getBoundingClientRect();
-        // el.click() 会先触发 document 捕获阶段 trackMorphInteraction（500ms 窗口），
-        // adapter open 包装在同步段捕获 morph 源并写入 pending 槽位 → originalOpen 消费。
-        cell.click();
-        const morphingAtOpen = dialog.classList.contains('is-morphing');
-        const transformAtOpen = dialog.style.transform || '';
-        await wait(90);
-        const top = window.BentoModal.getTop();
-        const origin = top ? top.morphOrigin : null;
-        const originElementHit = Boolean(origin && origin.element === cell);
-        const originRect = origin && origin.rect ? origin.rect : null;
-        const modalVisible = !modal.classList.contains('hidden');
-        const topName = top ? top.name : null;
-        window.BentoModal.close(true);
-        await wait(320);
-        return {
-          missingRecordedCell: false,
-          morphingAtOpen: morphingAtOpen,
-          transformAtOpen: transformAtOpen,
-          topName: topName,
-          modalVisible: modalVisible,
-          originElementHit: originElementHit,
-          originRect: originRect,
-          cellRect: { left: cellRect.left, top: cellRect.top, width: cellRect.width, height: cellRect.height },
-          hiddenAfterClose: modal.classList.contains('hidden'),
-        };
+        window.setAppTheme('light');
+        window.switchPage('home');
+        return out;
       })()`);
-    console.info(
-      `[chromium-safe-area] M6-AC4 morph ${JSON.stringify({
-        morphing: morph.morphingAtOpen,
-        originHit: morph.originElementHit,
-        topName: morph.topName,
-      })}`,
-    );
-    expect(morph.missingRecordedCell, 'M6-AC4 已打卡格缺失').toBe(false);
-    expect(
-      morph.morphingAtOpen || morph.transformAtOpen !== '',
-      `打开瞬间 .modal-dialog 必须带 is-morphing 或内联 transform（morphing=${morph.morphingAtOpen} transform=${morph.transformAtOpen}）`,
-    ).toBe(true);
-    expect(morph.topName, 'BentoModal 栈顶').toBe('dailyDiary');
-    expect(morph.modalVisible, '#modalDailyDiary 可见').toBe(true);
-    expect(morph.originElementHit, 'morphOrigin.element 必须指向被点击的日期格').toBe(true);
-    expect(morph.originRect, 'morphOrigin.rect 缺失').not.toBeNull();
-    const originRect = morph.originRect!;
-    expect(
-      Math.abs(originRect.left - morph.cellRect.left),
-      `morph rect.left ${originRect.left} vs cell ${morph.cellRect.left}`,
-    ).toBeLessThanOrEqual(1.5);
-    expect(
-      Math.abs(originRect.top - morph.cellRect.top),
-      `morph rect.top ${originRect.top} vs cell ${morph.cellRect.top}`,
-    ).toBeLessThanOrEqual(1.5);
-    expect(
-      Math.abs(originRect.width - morph.cellRect.width),
-      `morph rect.width ${originRect.width} vs cell ${morph.cellRect.width}`,
-    ).toBeLessThanOrEqual(1.5);
-    expect(
-      Math.abs(originRect.height - morph.cellRect.height),
-      `morph rect.height ${originRect.height} vs cell ${morph.cellRect.height}`,
-    ).toBeLessThanOrEqual(1.5);
-    expect(morph.hiddenAfterClose, '关闭后 #modalDailyDiary 已 hidden').toBe(true);
 
-    // ---------- ③ 翻月：下月按钮 → 右滑入动画 + 月标签推进 + 日期集合推进 ----------
-    interface M6Ac4Month {
-      beforeLabel: string;
-      midLabel: string;
-      afterLabel: string;
-      sawEnterNext: boolean;
-      expectedPrefix: string;
-      afterDates: string[];
-      recordedAfter: number;
+    for (const theme of ['light', 'dark'] as const) {
+      for (const row of result[theme]) {
+        const label = `M3-V3-AC1/${theme}/${row.route}`;
+        if (row.isMainTab) {
+          expect(row.h1Count, `${label} 4 主模块禁止重复 <h1> 大标题`).toBe(0);
+        }
+        expect(row.docOverflow, `${label} 横向溢出 ${row.docOverflow}px`).toBeLessThanOrEqual(1);
+        expect(row.font900, `${label} 残留 900 字重`).toBe(0);
+        expect(row.hueRotateCount, `${label} 残留 hue-rotate 变绿滤镜`).toBe(0);
+        expect(row.forbiddenText, `${label} 残留禁止词 ${row.forbiddenText}`).toBeNull();
+        expect(row.fixedInStage, `${label} 舞台内不得出现 position: fixed`).toBe(0);
+      }
     }
-    const month = await chrome!.ws.evaluate<M6Ac4Month>(`(async () => {
+  }, 120000);
+
+  it('M3-V3-AC2 纯正 Mossy Spoon 明暗双模代币对齐 demo-v3/tokens.css + 抽屉主题切换联动', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(360, 740, true, 2);
+    await navigate(baseUrl);
+
+    interface TokenSnap {
+      light: Record<string, string>;
+      dark: Record<string, string>;
+      tagLight: string;
+      tagDark: string;
+      tagRestored: string;
+    }
+
+    const snap = await chrome!.ws.evaluate<TokenSnap>(`(async () => {
         const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        const grid = document.getElementById('calendarDaysGrid');
-        const label = document.getElementById('calendarCurrentMonthLabel');
-        const pad = (n) => String(n).padStart(2, '0');
-        const parseLabel = (text) => {
-          const m = /^(\\d{4})年 (\\d{1,2})月$/.exec(text || '');
-          return m ? { y: Number(m[1]), mo: Number(m[2]) } : null;
+        const keys = [
+          '--color-canvas',
+          '--color-card',
+          '--color-drawer-bg',
+          '--color-forest',
+          '--color-border',
+          '--color-lip',
+          '--color-on-forest',
+          '--color-apricot-deep',
+          '--tile-apricot',
+          '--tile-sage',
+          '--tile-oat',
+        ];
+        const readTokens = () => {
+          const cs = getComputedStyle(document.documentElement);
+          const rec = {};
+          for (const k of keys) rec[k] = cs.getPropertyValue(k).trim().toUpperCase();
+          return rec;
         };
-        const beforeLabel = label.textContent || '';
-        const before = parseLabel(beforeLabel);
-        if (!before) return { beforeLabel: beforeLabel, midLabel: '', afterLabel: '', sawEnterNext: false, expectedPrefix: '', afterDates: [], recordedAfter: -1 };
-        const next = before.mo === 12 ? { y: before.y + 1, mo: 1 } : { y: before.y, mo: before.mo + 1 };
-        const expectedPrefix = next.y + '-' + pad(next.mo) + '-';
-        const classes = new Set();
-        const obs = new MutationObserver(() => {
-          if (grid.classList.contains('m6-cal-enter-next')) classes.add('m6-cal-enter-next');
-          if (grid.classList.contains('m6-cal-enter-prev')) classes.add('m6-cal-enter-prev');
-        });
-        obs.observe(grid, { attributes: true, attributeFilter: ['class'] });
-        const btn = document.querySelector('.m6-cal-nav button[aria-label="下个月"]');
-        btn.click();
-        // 400ms 滑入动画未结束前采样；MutationObserver 历史保证类被清除后仍可断言
-        await wait(160);
-        const sawEnterNext = classes.has('m6-cal-enter-next');
-        const midLabel = label.textContent || '';
-        obs.disconnect();
-        await wait(560);
-        const afterDates = Array.from(grid.querySelectorAll('.m6-cal-day')).map((c) => c.dataset.date || '');
-        const recordedAfter = grid.querySelectorAll('.m6-cal-day[data-cal-recorded="true"]').length;
-        return {
-          beforeLabel: beforeLabel,
-          midLabel: midLabel,
-          afterLabel: label.textContent || '',
-          sawEnterNext: sawEnterNext,
-          expectedPrefix: expectedPrefix,
-          afterDates: afterDates,
-          recordedAfter: recordedAfter,
-        };
+        window.setAppTheme('light');
+        await wait(240);
+        const light = readTokens();
+        const tagLight = (document.getElementById('drawerThemeTag')?.textContent || '').trim();
+        window.toggleThemeFromDrawer();
+        await wait(360);
+        const dark = readTokens();
+        const tagDark = (document.getElementById('drawerThemeTag')?.textContent || '').trim();
+        window.toggleThemeFromDrawer();
+        await wait(360);
+        const tagRestored = (document.getElementById('drawerThemeTag')?.textContent || '').trim();
+        return { light, dark, tagLight, tagDark, tagRestored };
       })()`);
-    console.info(
-      `[chromium-safe-area] M6-AC4 month ${JSON.stringify({
-        before: month.beforeLabel,
-        mid: month.midLabel,
-        after: month.afterLabel,
-        enterNext: month.sawEnterNext,
-        cells: month.afterDates.length,
-        recorded: month.recordedAfter,
-      })}`,
-    );
-    expect(month.beforeLabel, '翻月前月标签格式').toMatch(/^\d{4}年 \d{1,2}月$/);
-    expect(
-      month.sawEnterNext,
-      '点击下月后必须观察到 #calendarDaysGrid.m6-cal-enter-next 滑入类',
-    ).toBe(true);
-    expect(month.afterLabel, '翻月后月标签格式').toMatch(/^\d{4}年 \d{1,2}月$/);
-    expect(month.afterLabel, '翻月后月标签必须推进').not.toBe(month.beforeLabel);
-    expect(month.afterDates.length, '下月日期格数量').toBeGreaterThanOrEqual(28);
-    for (const date of month.afterDates) {
-      expect(
-        date.indexOf(month.expectedPrefix),
-        `下月日期 ${date} 应以 ${month.expectedPrefix} 开头`,
-      ).toBe(0);
-    }
-    expect(month.recordedAfter, '下月（夹具无记录）不得出现已打卡格').toBe(0);
 
-    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
-    await navigate(baseUrl);
-  }, 240000);
-
-  interface M6Ac5Probe {
-    titleRowRect: { top: number; bottom: number; left: number; right: number };
-    hintRect: { top: number; bottom: number; left: number; right: number };
-    hintOverlap: boolean;
-    hintOverflow: number;
-    channelLegendExists: boolean;
-    channelItems: number;
-    channelMinH: number;
-    channelBadWs: number;
-    channelMaxOverflow: number;
-    channelContainerRight: number;
-    channelContainerOverflow: number;
-    satietyLegendExists: boolean;
-    satietyItems: number;
-    satietyMinH: number;
-    satietyBadWs: number;
-    satietyMaxOverflow: number;
-    satietyContainerRight: number;
-    satietyHeadOverlap: boolean;
-    scoreOverflow: number;
-    chipMonth: { h: number; ws: string; overflow: number };
-    chipWeek: { h: number; ws: string; overflow: number };
-    chipTopSpread: number;
-    kpiMaxOverflow: number;
-    kpiColWidthSpread: number;
-    kpiMinPadding: number;
-    kpiSubEllipsis: boolean;
-    font900: number;
-    skeletonEmoji: string;
-    pageOverflowX: number;
-    docScrollWidth: number;
-  }
-
-  const M6_AC5_PROBE = (theme: 'light' | 'dark'): string => `(() => {
-        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        return (async () => {
-          window.setAppTheme('${theme}');
-          await wait(260);
-          const rectOf = (el) => el.getBoundingClientRect();
-          const pack = (el) => {
-            const rect = rectOf(el);
-            return { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, width: rect.width, height: rect.height };
-          };
-          const overlaps = (a, b) =>
-            a.width > 0 && b.width > 0 &&
-            a.right > b.left + 0.5 && a.left < b.right - 0.5 &&
-            a.bottom > b.top + 0.5 && a.top < b.bottom - 0.5;
-          const page = document.getElementById('page-statistics');
-          const titleRow = page.querySelector('.m6-chart-title-row');
-          const hint = document.getElementById('calorieReferenceHint');
-          const titleRowRect = titleRow ? pack(titleRow) : { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
-          const hintRectRaw = hint ? pack(hint) : { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
-          const legendMetric = (listId) => {
-            const list = document.getElementById(listId);
-            if (!list) return null;
-            const items = Array.from(list.querySelectorAll('.m6-legend-item'));
-            let minH = 999;
-            let badWs = 0;
-            let maxOverflow = 0;
-            items.forEach((item) => {
-              minH = Math.min(minH, rectOf(item).height);
-              if (getComputedStyle(item).whiteSpace !== 'nowrap') badWs += 1;
-              maxOverflow = Math.max(maxOverflow, item.scrollWidth - item.clientWidth);
-            });
-            if (!items.length) minH = 0;
-            const rect = rectOf(list);
-            return {
-              exists: true,
-              items: items.length,
-              minH: minH,
-              badWs: badWs,
-              maxOverflow: maxOverflow,
-              containerRight: rect.right,
-              containerOverflow: list.scrollWidth - list.clientWidth,
-            };
-          };
-          const channel = legendMetric('channelLegendList') || { exists: false, items: 0, minH: 0, badWs: 0, maxOverflow: 999, containerRight: 9999, containerOverflow: 999 };
-          const satiety = legendMetric('satietyLegendList') || { exists: false, items: 0, minH: 0, badWs: 0, maxOverflow: 999, containerRight: 9999, containerOverflow: 999 };
-          const satietyTitle = page.querySelector('.m6-satiety-title');
-          const score = document.getElementById('statSatietyScore');
-          const satietyTitleRect = satietyTitle ? pack(satietyTitle) : { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
-          const scoreRect = score ? pack(score) : { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
-          const chipMetric = (id) => {
-            const chip = document.getElementById(id);
-            if (!chip) return { h: 0, ws: 'missing', overflow: 999 };
-            const rect = rectOf(chip);
-            return { h: rect.height, ws: getComputedStyle(chip).whiteSpace, overflow: chip.scrollWidth - chip.clientWidth };
-          };
-          const chipMonthRaw = chipMetric('btnStatsRangeMonth');
-          const chipWeekRaw = chipMetric('btnStatsRangeWeek');
-          const monthChip = document.getElementById('btnStatsRangeMonth');
-          const weekChip = document.getElementById('btnStatsRangeWeek');
-          const chipTopSpread = monthChip && weekChip ? Math.abs(rectOf(monthChip).top - rectOf(weekChip).top) : 999;
-          const kpiIds = ['statTotalExpense', 'statTakeoutExpense', 'statDineInExpense', 'statSavedExpense'];
-          let kpiMaxOverflow = 0;
-          kpiIds.forEach((id) => {
-            const el = document.getElementById(id);
-            if (el) kpiMaxOverflow = Math.max(kpiMaxOverflow, el.scrollWidth - el.clientWidth);
-          });
-          const kpiCards = Array.from(document.querySelectorAll('.m6-kpi-grid > .m6-kpi-card'));
-          let kpiMinPadding = 999;
-          kpiCards.forEach((card) => {
-            kpiMinPadding = Math.min(kpiMinPadding, parseFloat(getComputedStyle(card).paddingLeft) || 0);
-          });
-          if (!kpiCards.length) kpiMinPadding = 0;
-          const firstRow = kpiCards.slice(0, 2);
-          const kpiColWidthSpread = firstRow.length === 2 ? Math.abs(rectOf(firstRow[0]).width - rectOf(firstRow[1]).width) : 999;
-          const sub = document.getElementById('statExpenseSub');
-          const pageRect = rectOf(page);
-          const clone = page.cloneNode(true);
-          return {
-            titleRowRect: { top: titleRowRect.top, bottom: titleRowRect.bottom, left: titleRowRect.left, right: titleRowRect.right },
-            hintRect: { top: hintRectRaw.top, bottom: hintRectRaw.bottom, left: hintRectRaw.left, right: hintRectRaw.right },
-            hintOverlap: overlaps(titleRowRect, hintRectRaw),
-            hintOverflow: hint ? hint.scrollWidth - hint.clientWidth : 999,
-            channelLegendExists: channel.exists,
-            channelItems: channel.items,
-            channelMinH: channel.minH,
-            channelBadWs: channel.badWs,
-            channelMaxOverflow: channel.maxOverflow,
-            channelContainerRight: channel.containerRight,
-            channelContainerOverflow: channel.containerOverflow,
-            satietyLegendExists: satiety.exists,
-            satietyItems: satiety.items,
-            satietyMinH: satiety.minH,
-            satietyBadWs: satiety.badWs,
-            satietyMaxOverflow: satiety.maxOverflow,
-            satietyContainerRight: satiety.containerRight,
-            satietyHeadOverlap: overlaps(satietyTitleRect, scoreRect),
-            scoreOverflow: score ? score.scrollWidth - score.clientWidth : 999,
-            chipMonth: chipMonthRaw,
-            chipWeek: chipWeekRaw,
-            chipTopSpread: chipTopSpread,
-            kpiMaxOverflow: kpiMaxOverflow,
-            kpiColWidthSpread: kpiColWidthSpread,
-            kpiMinPadding: kpiMinPadding,
-            kpiSubEllipsis: sub ? getComputedStyle(sub).textOverflow === 'ellipsis' : false,
-            font900: Array.from(page.querySelectorAll('*')).filter(
-              (el) => getComputedStyle(el).fontWeight === '900',
-            ).length,
-            skeletonEmoji: ((clone.textContent || '').match(/\\p{Extended_Pictographic}/gu) || []).join(''),
-            pageOverflowX: Math.max(0, Math.ceil(-pageRect.left), Math.ceil(pageRect.right - window.innerWidth)),
-            docScrollWidth: document.documentElement.scrollWidth,
-          };
-        })();
-      })()`;
-
-  it('M6-AC5 统计 360px 明暗双态几何：副标独立行 / 图例零折字 / 周期 chip 对齐 / KPI 等宽', async () => {
-    if (!requireRuntime()) return;
-
-    await M6_STATS_SETUP();
-    await chrome!.ws.evaluate<void>(`window.switchPage('statistics'); null`);
-    await chrome!.ws.waitFor<boolean>(
-      `document.querySelectorAll('#channelLegendList .m6-legend-item').length >= 3 && Boolean(document.querySelector('#chartCalorieTrendWrap svg'))`,
-      (ready) => ready === true,
-      8000,
-    );
-
-    for (const theme of ['light', 'dark'] as const) {
-      const snap = await chrome!.ws.evaluate<M6Ac5Probe>(M6_AC5_PROBE(theme));
-      console.info(
-        `[chromium-safe-area] M6-AC5 ${theme} ${JSON.stringify({
-          hintOverlap: snap.hintOverlap,
-          channel: [snap.channelItems, snap.channelMinH],
-          satiety: [snap.satietyItems, snap.satietyMinH],
-          chips: [snap.chipMonth.h, snap.chipWeek.h, snap.chipTopSpread],
-          kpi: [snap.kpiMaxOverflow, snap.kpiColWidthSpread, snap.kpiMinPadding],
-        })}`,
-      );
-      const label = `M6-AC5/${theme}`;
-      // 卡路里头部：标题行与参考基准副标独立两行，矩形不相交且副标零横向溢出
-      expect(snap.hintOverlap, `${label} 标题行与副标行重叠`).toBe(false);
-      expect(
-        snap.hintRect.top,
-        `${label} 副标必须位于标题行下方（titleRow.bottom=${snap.titleRowRect.bottom} hint.top=${snap.hintRect.top}）`,
-      ).toBeGreaterThanOrEqual(snap.titleRowRect.bottom - 0.5);
-      expect(snap.hintOverflow, `${label} 副标横向溢出 ${snap.hintOverflow}`).toBeLessThanOrEqual(
-        1,
-      );
-      // 渠道图例：3 项（CUSTOM=0 被滤）、每颗 ≥36px nowrap 零折字、容器不越 360
-      expect(snap.channelLegendExists, `${label} #channelLegendList 存在`).toBe(true);
-      expect(snap.channelItems, `${label} 渠道图例项数`).toBe(3);
-      expect(
-        snap.channelMinH,
-        `${label} 渠道图例最小高 ${snap.channelMinH}`,
-      ).toBeGreaterThanOrEqual(36);
-      expect(snap.channelBadWs, `${label} 渠道图例非 nowrap 项`).toBe(0);
-      expect(
-        snap.channelMaxOverflow,
-        `${label} 渠道图例折字 ${snap.channelMaxOverflow}`,
-      ).toBeLessThanOrEqual(1);
-      expect(
-        snap.channelContainerRight,
-        `${label} 渠道图例容器右缘 ${snap.channelContainerRight}`,
-      ).toBeLessThanOrEqual(360.5);
-      expect(snap.channelContainerOverflow, `${label} 渠道图例容器溢出`).toBeLessThanOrEqual(1);
-      // 饱腹图例：恒 3 项短标签，同样的几何契约
-      expect(snap.satietyLegendExists, `${label} #satietyLegendList 存在`).toBe(true);
-      expect(snap.satietyItems, `${label} 饱腹图例项数`).toBe(3);
-      expect(
-        snap.satietyMinH,
-        `${label} 饱腹图例最小高 ${snap.satietyMinH}`,
-      ).toBeGreaterThanOrEqual(36);
-      expect(snap.satietyBadWs, `${label} 饱腹图例非 nowrap 项`).toBe(0);
-      expect(
-        snap.satietyMaxOverflow,
-        `${label} 饱腹图例折字 ${snap.satietyMaxOverflow}`,
-      ).toBeLessThanOrEqual(1);
-      expect(
-        snap.satietyContainerRight,
-        `${label} 饱腹图例容器右缘 ${snap.satietyContainerRight}`,
-      ).toBeLessThanOrEqual(360.5);
-      // 饱腹头：标题与分数胶囊 360px 下允许换行但绝不重叠，分数自身零溢出
-      expect(snap.satietyHeadOverlap, `${label} 饱腹标题与分数重叠`).toBe(false);
-      expect(snap.scoreOverflow, `${label} 分数胶囊溢出 ${snap.scoreOverflow}`).toBeLessThanOrEqual(
-        1,
-      );
-      // 周期 chip：≥36px nowrap 零溢出、两颗顶部对齐
-      expect(snap.chipMonth.h, `${label} 本月 chip 高 ${snap.chipMonth.h}`).toBeGreaterThanOrEqual(
-        36,
-      );
-      expect(snap.chipWeek.h, `${label} 近7天 chip 高 ${snap.chipWeek.h}`).toBeGreaterThanOrEqual(
-        36,
-      );
-      expect(snap.chipMonth.ws, `${label} 本月 chip nowrap`).toBe('nowrap');
-      expect(snap.chipWeek.ws, `${label} 近7天 chip nowrap`).toBe('nowrap');
-      expect(snap.chipMonth.overflow, `${label} 本月 chip 溢出`).toBeLessThanOrEqual(1);
-      expect(snap.chipWeek.overflow, `${label} 近7天 chip 溢出`).toBeLessThanOrEqual(1);
-      expect(
-        snap.chipTopSpread,
-        `${label} chip 顶部极差 ${snap.chipTopSpread}`,
-      ).toBeLessThanOrEqual(1);
-      // KPI：4 张卡金额零溢出、两列等宽（差 ≤1px）、内边距 ≥12px、副标 ellipsis
-      expect(
-        snap.kpiMaxOverflow,
-        `${label} KPI 金额溢出 ${snap.kpiMaxOverflow}`,
-      ).toBeLessThanOrEqual(1);
-      expect(
-        snap.kpiColWidthSpread,
-        `${label} KPI 两列宽度差 ${snap.kpiColWidthSpread}`,
-      ).toBeLessThanOrEqual(1);
-      expect(
-        snap.kpiMinPadding,
-        `${label} KPI 最小内边距 ${snap.kpiMinPadding}`,
-      ).toBeGreaterThanOrEqual(12);
-      expect(snap.kpiSubEllipsis, `${label} KPI 副标 text-overflow ellipsis`).toBe(true);
-      // 页面级：零 900 / 零 Emoji / 零越界
-      expect(snap.font900, `${label} font-weight 900 元素数`).toBe(0);
-      expect(snap.skeletonEmoji, `${label} 骨架 Emoji「${snap.skeletonEmoji}」`).toBe('');
-      expect(snap.pageOverflowX, `${label} #page-statistics 越界`).toBe(0);
-      expect(snap.docScrollWidth, `${label} document 横向滚动宽`).toBeLessThanOrEqual(361);
-    }
-
-    await chrome!.ws.evaluate<void>(`window.setAppTheme('light')`);
-    await navigate(baseUrl);
-  }, 240000);
-
-  interface M6Ac6Probe {
-    groupCount: number;
-    stubCount: number;
-    growCount: number;
-    todayExists: boolean;
-    todayFill: string;
-    lipFill: string;
-    lipHeightAttr: string;
-    overExists: boolean;
-    overStroke: string;
-    overStrokeWidth: number;
-    normalFill: string;
-    stubExists: boolean;
-    stubHasCalories: boolean;
-    readoutBefore: string;
-    readoutAfter: string;
-    selectedAfter: boolean;
-    weekPressed: string;
-    monthPressed: string;
-    enterStatsSeen: boolean;
-    enterSatietySeen: boolean;
-    font900: number;
-    skeletonEmoji: string;
-    pageOverflowX: number;
-  }
-
-  const M6_AC6_PROBE = (theme: 'light' | 'dark'): string => `(() => {
-        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        return (async () => {
-          window.setAppTheme('${theme}');
-          await wait(260);
-          // 恢复自然月口径，保证双态循环都从同一数据态出发
-          window.switchStatsRange('month');
-          await wait(560);
-          const rectOf = (el) => el.getBoundingClientRect();
-          const wrap = document.getElementById('chartCalorieTrendWrap');
-          const fixture = window.__m6StatsFixture;
-          const readout = document.getElementById('calorieActiveReadout');
-          // ① 点击非今日已记录柱：readoutBefore/After 必须在后续重绘前读取
-          const groupsBefore = Array.from(wrap.querySelectorAll('g.m6-cal-bar-group'));
-          const target = groupsBefore.find((g) => g.dataset.date === fixture.d3);
-          const readoutBefore = readout ? (readout.textContent || '') : '';
-          if (target) {
-            target.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-            await wait(40);
-          }
-          const readoutAfter = readout ? (readout.textContent || '') : '';
-          const selectedAfter = target ? target.classList.contains('is-selected') : false;
-          // ② week 切换：MutationObserver 历史记录入场类（fetch 完成后才加类，直接轮询易错过）
-          const channelWrap = document.getElementById('chartChannelDonutWrap');
-          const satietyBar = document.getElementById('satietyBarContainer');
-          const enterSeen = { stats: false, satiety: false };
-          const obs = new MutationObserver(() => {
-            if (wrap.classList.contains('is-stats-enter') || (channelWrap && channelWrap.classList.contains('is-stats-enter'))) enterSeen.stats = true;
-            if (satietyBar && satietyBar.classList.contains('m6-satiety-enter')) enterSeen.satiety = true;
-          });
-          [wrap, channelWrap, satietyBar].forEach((node) => {
-            if (node) obs.observe(node, { attributes: true, attributeFilter: ['class'] });
-          });
-          const weekBtn = document.getElementById('btnStatsRangeWeek');
-          weekBtn.click();
-          await wait(620);
-          obs.disconnect();
-          const weekPressed = weekBtn.getAttribute('aria-pressed');
-          const monthBtn = document.getElementById('btnStatsRangeMonth');
-          const monthPressed = monthBtn.getAttribute('aria-pressed');
-          // ③ 恢复自然月并等 settle：所有元素读取必须在最终重绘之后重新查询，
-          //    重绘 replaceChildren 会让旧引用脱离文档（getComputedStyle 返回空串）。
-          window.switchStatsRange('month');
-          await wait(560);
-          const groups = Array.from(wrap.querySelectorAll('g.m6-cal-bar-group'));
-          const stubs = Array.from(wrap.querySelectorAll('rect[data-empty-stub="true"]'));
-          const todayGroup = wrap.querySelector('g.m6-cal-bar-group[data-is-today="true"]');
-          const todayRect = todayGroup ? todayGroup.querySelector('rect[data-calories]') : null;
-          const lipRect = todayGroup ? todayGroup.querySelectorAll('rect')[1] : null;
-          const overGroup = groups.find((g) => g.dataset.date === fixture.d3);
-          const overRect = overGroup ? overGroup.querySelector('rect[data-calories]') : null;
-          const normalGroup = groups.find((g) => g.dataset.date === fixture.d5);
-          const normalRect = normalGroup ? normalGroup.querySelector('rect[data-calories]') : null;
-          const page = document.getElementById('page-statistics');
-          const clone = page.cloneNode(true);
-          return {
-            groupCount: groups.length,
-            stubCount: stubs.length,
-            growCount: wrap.querySelectorAll('.m6-cal-bar-group.m6-bar-grow').length,
-            todayExists: Boolean(todayRect),
-            todayFill: todayRect ? getComputedStyle(todayRect).fill : 'missing',
-            lipFill: lipRect ? getComputedStyle(lipRect).fill : 'missing',
-            lipHeightAttr: lipRect ? lipRect.getAttribute('height') || '' : 'missing',
-            overExists: Boolean(overRect),
-            overStroke: overRect ? getComputedStyle(overRect).stroke : 'missing',
-            overStrokeWidth: overRect ? parseFloat(getComputedStyle(overRect).strokeWidth) || 0 : 0,
-            normalFill: normalRect ? getComputedStyle(normalRect).fill : 'missing',
-            stubExists: stubs.length > 0,
-            stubHasCalories: stubs.some((s) => s.hasAttribute('data-calories')),
-            readoutBefore: readoutBefore,
-            readoutAfter: readoutAfter,
-            selectedAfter: selectedAfter,
-            weekPressed: weekPressed || 'missing',
-            monthPressed: monthPressed || 'missing',
-            enterStatsSeen: enterSeen.stats,
-            enterSatietySeen: enterSeen.satiety,
-            font900: Array.from(page.querySelectorAll('*')).filter(
-              (el) => getComputedStyle(el).fontWeight === '900',
-            ).length,
-            skeletonEmoji: ((clone.textContent || '').match(/\\p{Extended_Pictographic}/gu) || []).join(''),
-            pageOverflowX: Math.max(0, Math.ceil(-rectOf(page).left), Math.ceil(rectOf(page).right - window.innerWidth)),
-          };
-        })();
-      })()`;
-
-  it('M6-AC6 真实统计柱：今日杏橘+暗杏橘下唇 / 超基准描边 / 选中 readout / week 切换 / reduce 降级', async () => {
-    if (!requireRuntime()) return;
-
-    await M6_STATS_SETUP();
-    await chrome!.ws.evaluate<void>(`window.switchPage('statistics'); null`);
-    await chrome!.ws.waitFor<boolean>(
-      `Boolean(document.querySelector('#chartCalorieTrendWrap svg'))`,
-      (ready) => ready === true,
-      8000,
-    );
-
-    // ---------- ① 明暗双态：柱色语义 + 交互 + 入场类历史 ----------
-    // 语义色 token（index.html L1796/L1809 light、L1836/L1849 dark）
-    const forestRgb = (theme: 'light' | 'dark'): string =>
-      theme === 'light' ? 'rgb(31, 77, 64)' : 'rgb(143, 205, 182)';
-    const dangerRgb = (theme: 'light' | 'dark'): string =>
-      theme === 'light' ? 'rgb(180, 83, 60)' : 'rgb(224, 133, 106)';
-    for (const theme of ['light', 'dark'] as const) {
-      const snap = await chrome!.ws.evaluate<M6Ac6Probe>(M6_AC6_PROBE(theme));
-      console.info(
-        `[chromium-safe-area] M6-AC6 ${theme} ${JSON.stringify({
-          groups: snap.groupCount,
-          stubs: snap.stubCount,
-          grow: snap.growCount,
-          todayFill: snap.todayFill,
-          lipFill: snap.lipFill,
-          overStroke: snap.overStroke,
-          readout: [snap.readoutBefore, snap.readoutAfter],
-          enter: [snap.enterStatsSeen, snap.enterSatietySeen],
-        })}`,
-      );
-      const label = `M6-AC6/${theme}`;
-      // 结构：month 视图 3 个已记录组 + 若干空桩；
-      // adapter renderCalorieChart 给每根已记录柱挂 m6-bar-grow（错峰 ≤20ms，google2-adapter.js:6101）
-      expect(snap.groupCount, `${label} 已记录柱组数`).toBe(3);
-      expect(snap.stubCount, `${label} 未记录空桩数`).toBeGreaterThanOrEqual(1);
-      expect(snap.todayExists, `${label} 今日柱存在`).toBe(true);
-      expect(snap.growCount, `${label} 蓄力生长柱数 ${snap.growCount}`).toBe(snap.groupCount);
-      // 今日柱：杏橘 #F2A65A 主柱 + #C97F2E 3px 实体下唇
-      expect(snap.todayFill, `${label} 今日柱 fill ${snap.todayFill}`).toBe('rgb(242, 166, 90)');
-      expect(snap.lipFill, `${label} 今日下唇 fill ${snap.lipFill}`).toBe('rgb(201, 127, 46)');
-      expect(snap.lipHeightAttr, `${label} 下唇高度属性`).toBe('3');
-      // 超基准（2350 > 2000）：danger 语义色描边 1.5px，随明暗切换
-      expect(snap.overExists, `${label} 超基准柱存在`).toBe(true);
-      expect(snap.overStroke, `${label} 超基准描边色 ${snap.overStroke}`).toBe(dangerRgb(theme));
-      expect(snap.overStrokeWidth, `${label} 超基准描边宽`).toBe(1.5);
-      // 普通已记录日：森林绿主柱，随明暗切换
-      expect(snap.normalFill, `${label} 普通柱 fill ${snap.normalFill}`).toBe(forestRgb(theme));
-      // 未记录日：只有空桩，绝不伪造热量
-      expect(snap.stubExists, `${label} 空桩存在`).toBe(true);
-      expect(snap.stubHasCalories, `${label} 空桩携带 data-calories`).toBe(false);
-      // 点击非今日已记录柱：readout 更新为「MM-DD · N,NNN kcal」且柱组选中
-      expect(snap.readoutBefore, `${label} 初始 readout`).toMatch(/^\d{2}-\d{2} · [\d,]+ kcal$/);
-      expect(snap.readoutAfter, `${label} 点击后 readout`).toMatch(/^\d{2}-\d{2} · [\d,]+ kcal$/);
-      expect(
-        snap.readoutAfter,
-        `${label} 点击柱组后 readout 必须变化：${snap.readoutBefore} -> ${snap.readoutAfter}`,
-      ).not.toBe(snap.readoutBefore);
-      expect(snap.selectedAfter, `${label} 柱组 is-selected`).toBe(true);
-      // week 切换：aria-pressed 翻转 + 图表入场类被观察到
-      expect(snap.weekPressed, `${label} week chip aria-pressed`).toBe('true');
-      expect(snap.monthPressed, `${label} month chip aria-pressed`).toBe('false');
-      expect(snap.enterStatsSeen, `${label} 图表 is-stats-enter 入场类`).toBe(true);
-      expect(snap.enterSatietySeen, `${label} 饱腹条 m6-satiety-enter 入场类`).toBe(true);
-      // 页面级
-      expect(snap.font900, `${label} font-weight 900 元素数`).toBe(0);
-      expect(snap.skeletonEmoji, `${label} 骨架 Emoji「${snap.skeletonEmoji}」`).toBe('');
-      expect(snap.pageOverflowX, `${label} #page-statistics 越界`).toBe(0);
-    }
-
-    // ---------- ② reduce 降级：零蓄力柱 / 动画归零 / readout 与日记交互保留 ----------
-    await chrome!.ws.send('Emulation.setEmulatedMedia', {
-      features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
+    expect(snap.light).toEqual({
+      '--color-canvas': '#F9F5EB',
+      '--color-card': '#FFFFFF',
+      '--color-drawer-bg': '#EFE9DA',
+      '--color-forest': '#1F4D40',
+      '--color-border': '#DFD6C3',
+      '--color-lip': '#CFC3AA',
+      '--color-on-forest': '#FFFFFF',
+      '--color-apricot-deep': '#C97F2E',
+      '--tile-apricot': '#FBE6CB',
+      '--tile-sage': '#E9EFE3',
+      '--tile-oat': '#F2EBDD',
     });
+    expect(snap.dark).toEqual({
+      '--color-canvas': '#141A17',
+      '--color-card': '#1D2521',
+      '--color-drawer-bg': '#0E1311',
+      '--color-forest': '#8FCDB6',
+      '--color-border': '#333F39',
+      '--color-lip': '#0D1210',
+      '--color-on-forest': '#10241D',
+      '--color-apricot-deep': '#9A5A12',
+      '--tile-apricot': '#35291B',
+      '--tile-sage': '#22322B',
+      '--tile-oat': '#272C28',
+    });
+    expect(snap.tagLight).toBe('暖昼');
+    expect(snap.tagDark).toBe('暗夜');
+    expect(snap.tagRestored).toBe('暖昼');
+  }, 120000);
+
+  it('M3-V3-AC3 备料纯搜索回车不误新增 + 待买滚筒角标 + 脏表单返回自动暂存草稿零拦截框', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(360, 740, true, 2);
     await navigate(baseUrl);
-    await chrome!.ws.evaluate<void>(M6_STATS_FETCH_STUB);
-    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 260))`);
-    await chrome!.ws.evaluate<void>(M6_DISMISS_EXPIRED);
-    await chrome!.ws.evaluate<void>(`window.switchPage('statistics'); null`);
-    await chrome!.ws.waitFor<boolean>(
-      `Boolean(document.querySelector('#chartCalorieTrendWrap svg'))`,
-      (ready) => ready === true,
-      8000,
-    );
-    interface M6Ac6Reduced {
-      missingTarget: boolean;
-      growCount: number;
-      animDuration: string;
-      readoutBefore: string;
-      readoutAfter: string;
-      selectedAfter: boolean;
+
+    interface M3Ac3Result {
+      shoppingBefore: number;
+      shoppingAfterEnter: number;
+      badgeHiddenEmpty: boolean;
+      badgeCount: string;
+      badgeHiddenNonEmpty: boolean;
+      recordModalClosedOnBack: boolean;
+      savedDraftTitle: string;
+      formGuardExists: boolean;
     }
-    const reduced = await chrome!.ws.evaluate<M6Ac6Reduced>(`(async () => {
+
+    const res = await chrome!.ws.evaluate<M3Ac3Result>(`(async () => {
         const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        const wrap = document.getElementById('chartCalorieTrendWrap');
-        const group = wrap.querySelector('.m6-cal-bar-group');
-        const growCount = wrap.querySelectorAll('.m6-bar-grow').length;
-        const animDuration = group ? getComputedStyle(group).animationDuration : 'missing';
-        const readout = document.getElementById('calorieActiveReadout');
-        const readoutBefore = readout ? (readout.textContent || '') : '';
-        const target = Array.from(wrap.querySelectorAll('g.m6-cal-bar-group')).find(
-          (g) => g.dataset.date === window.__m6StatsFixture.d3,
-        );
-        if (!target) return { missingTarget: true, growCount: growCount, animDuration: animDuration, readoutBefore: readoutBefore, readoutAfter: '', selectedAfter: false };
-        target.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-        await wait(40);
+        window.switchPage('shopping');
+        await wait(80);
+        window.BentoService.shopping.data = [];
+        window.renderShoppingList();
+        const badge = document.getElementById('prepDockBadge');
+        const badgeHiddenEmpty = badge.classList.contains('hidden');
+        const shoppingBefore = window.BentoService.shopping.data.length;
+        const input = document.getElementById('prepSearchInput');
+        const form = document.getElementById('prepSearchForm');
+        input.value = '青椒';
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        await wait(50);
+        const shoppingAfterEnter = window.BentoService.shopping.data.length;
+        window.BentoService.shopping.data = [
+          { id: 'sh-1', name: '青椒', amount: '2 个', isChecked: false },
+          { id: 'sh-2', name: '牛肉', amount: '300g', isChecked: false },
+          { id: 'sh-3', name: '生姜', amount: '1 块', isChecked: true },
+        ];
+        window.renderShoppingList();
+        const badgeCount = (badge.textContent || '').trim();
+        const badgeHiddenNonEmpty = badge.classList.contains('hidden');
+
+        // 脏表单关闭：直接顺滑关闭并自动暂存草稿，绝不弹拦截确认框
+        window.BentoModal.open('recordForm');
+        await wait(120);
+        const titleInput = document.getElementById('formRecordTitle');
+        titleInput.value = '草稿测试番茄炒蛋';
+        window.DafanBackButtonHost.perform({ kind: 'close-bento-modal' });
+        await wait(240);
+        const recordModalClosedOnBack = document.getElementById('modalRecordForm').classList.contains('hidden');
+        const savedDraftTitle = window.BentoModal.formDrafts?.recordForm?.formRecordTitle || '';
+        const formGuardExists = Boolean(document.getElementById('modalFormGuardConfirm'));
+
+        window.clearPrepSearch();
+        window.switchPage('home');
         return {
-          missingTarget: false,
-          growCount: growCount,
-          animDuration: animDuration,
-          readoutBefore: readoutBefore,
-          readoutAfter: readout ? (readout.textContent || '') : '',
-          selectedAfter: target.classList.contains('is-selected'),
+          shoppingBefore,
+          shoppingAfterEnter,
+          badgeHiddenEmpty,
+          badgeCount,
+          badgeHiddenNonEmpty,
+          recordModalClosedOnBack,
+          savedDraftTitle,
+          formGuardExists,
         };
       })()`);
-    console.info(
-      `[chromium-safe-area] M6-AC6 reduce ${JSON.stringify({
-        grow: reduced.growCount,
-        anim: reduced.animDuration,
-        readout: [reduced.readoutBefore, reduced.readoutAfter],
-      })}`,
-    );
-    expect(reduced.missingTarget, 'reduce 段超基准柱缺失').toBe(false);
-    expect(reduced.growCount, `reduce 下 .m6-bar-grow 数量 ${reduced.growCount}`).toBe(0);
-    const durations = reduced.animDuration
-      .split(',')
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .map((part) =>
-        part.endsWith('ms') ? Number.parseFloat(part) / 1000 : Number.parseFloat(part),
-      );
-    expect(durations.length, 'reduce 下必须能读到柱组 animationDuration').toBeGreaterThan(0);
-    for (const duration of durations) {
-      expect(
-        duration,
-        `reduce 下柱组 animationDuration=${reduced.animDuration} 每一项必须归零级`,
-      ).toBeLessThanOrEqual(0.001);
-    }
-    expect(reduced.readoutAfter, 'reduce 下点击柱组仍更新 readout').toMatch(
-      /^\d{2}-\d{2} · [\d,]+ kcal$/,
-    );
-    expect(reduced.readoutAfter).not.toBe(reduced.readoutBefore);
-    expect(reduced.selectedAfter, 'reduce 下柱组 is-selected').toBe(true);
 
-    // reduce 下日历点击日期格仍能打开日记弹窗
-    await chrome!.ws.evaluate<void>(`window.switchPage('calendar'); null`);
-    await chrome!.ws.waitFor<number>(
-      `document.querySelectorAll('#calendarDaysGrid > .m6-cal-day').length`,
-      (count) => count >= 20,
-      8000,
-    );
-    const reducedDiary = await chrome!.ws.evaluate<{ visible: boolean; topName: string | null }>(
-      `(async () => {
-        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-        const cell = document.querySelector('#calendarDaysGrid .m6-cal-day[data-cal-recorded="true"]');
-        if (!cell) return { visible: false, topName: null };
-        const modal = document.getElementById('modalDailyDiary');
-        cell.click();
-        await wait(120);
-        const top = window.BentoModal.getTop();
-        const visible = !modal.classList.contains('hidden');
-        window.BentoModal.close(true);
-        await wait(320);
-        return { visible: visible, topName: top ? top.name : null };
-      })()`,
-    );
-    expect(reducedDiary.visible, 'reduce 下点击日期格仍打开日记弹窗').toBe(true);
-    expect(reducedDiary.topName, 'reduce 下日记弹窗栈顶').toBe('dailyDiary');
-
-    // ---------- ③ 复位：清除媒体模拟，避免污染后续 ----------
-    await chrome!.ws.send('Emulation.setEmulatedMedia', { features: [] });
-    await navigate(baseUrl);
-  }, 240000);
+    expect(res.shoppingAfterEnter, '备料纯搜索回车严禁自动新增条目').toBe(res.shoppingBefore);
+    expect(res.badgeHiddenEmpty).toBe(true);
+    expect(res.badgeHiddenNonEmpty).toBe(false);
+    expect(res.badgeCount).toBe('2');
+    expect(res.recordModalClosedOnBack, '脏表单按返回键应直接关闭不拦截').toBe(true);
+    expect(res.savedDraftTitle, '脏表单关闭后应自动暂存草稿').toBe('草稿测试番茄炒蛋');
+    expect(res.formGuardExists, '旧版脏表单拦截框节点必须不存在').toBe(false);
+  }, 120000);
 });
 
 describe.skipIf(!enableChromiumSuite)('Chromium 环境门禁', () => {

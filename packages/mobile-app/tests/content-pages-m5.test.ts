@@ -71,25 +71,13 @@ function functionSlice(startMarker: string, endMarker: string, label: string): s
   });
 }
 
-const recipesPage = pageSlice('page-recipes');
-const discoveryPage = pageSlice('page-discovery');
-const favoritesPage = pageSlice('page-favorites');
-const pages: Array<[string, () => string]> = [
-  ['#page-recipes', () => recipesPage],
-  ['#page-discovery', () => discoveryPage],
-  ['#page-favorites', () => favoritesPage],
-];
+const orderPage = pageSlice('page-order');
+const pages: Array<[string, () => string]> = [['#page-order', () => orderPage]];
 
 const renderRecipesBody = () =>
   functionSlice('function renderRecipes(', 'function renderInventory(', 'renderRecipes 函数体');
 const renderStoresBody = () =>
   functionSlice('function renderStores(', 'function renderRecipes(', 'renderStores 函数体');
-const renderFavoritesBody = () =>
-  functionSlice(
-    'function renderFavorites(',
-    'function setFavoriteFilter(',
-    'renderFavorites 函数体',
-  );
 
 const confirmToggleRecipeBody = () =>
   functionSlice(
@@ -148,41 +136,25 @@ const LEGACY_LAYOUT_TOKENS = [
   'favorites-pills-box',
 ];
 
-/** 契约第 2 节：三页必须逐页保留的既有 DOM ID。 */
+/** v3.0 #page-order（点菜三段页）必须保留的核心 DOM ID。 */
 const REQUIRED_IDS: Record<string, string[]> = {
-  '#page-recipes': ['recipesCardGrid', 'statRecipesCount', 'recipeSearchInput'],
-  '#page-discovery': [
+  '#page-order': [
+    'orderSearchInput',
+    'orderSearchClear',
+    'orderAddBtn',
+    'orderSegmentBar',
+    'tabOrder-cook',
+    'tabOrder-takeout',
+    'tabOrder-dinein',
+    'recipesCardGrid',
+    'recipesEmptyState',
+    'statRecipesCount',
     'storeCardGrid',
     'storeEmptyState',
     'storeFormContainer',
     'statStoreTotal',
     'statStoreDineIn',
     'statStoreTakeout',
-    'tabStore-all',
-    'tabStore-dinein',
-    'tabStore-takeout',
-    'count-all',
-    'count-dinein',
-    'count-takeout',
-    'storeSearchInput',
-  ],
-  '#page-favorites': [
-    'favoritesCardGrid',
-    'favoritesEmptyState',
-    'favEmptyTitle',
-    'favEmptyDesc',
-    'favCountStatCook',
-    'favCountStatTakeout',
-    'favCountStatDineIn',
-    'tabFav-all',
-    'tabFav-cook',
-    'tabFav-takeout',
-    'tabFav-dinein',
-    'favCountBadgeAll',
-    'favCountBadgeCook',
-    'favCountBadgeTakeout',
-    'favCountBadgeDineIn',
-    'favSearchInput',
   ],
 };
 
@@ -271,93 +243,38 @@ describe('三内容页静态切片红线（T-M5-2 契约 1/3/11）', () => {
   });
 });
 
-describe('三页既有 DOM ID 清单逐页冻结（T-M5-2 契约 2）', () => {
+describe('v3.0 点菜页 (#page-order) DOM ID 与三段收敛契约', () => {
   for (const [pageId, ids] of Object.entries(REQUIRED_IDS)) {
-    it(`${pageId} 的 ${ids.length} 个既有 ID 全部保留`, () => {
-      const getSlice =
-        pageId === '#page-recipes'
-          ? () => recipesPage
-          : pageId === '#page-discovery'
-            ? () => discoveryPage
-            : () => favoritesPage;
+    it(`${pageId} 的 ${ids.length} 个核心 ID 全部保留，且顶栏无重复 <h1>`, () => {
+      expect(orderPage).toContain('class="page-hdr"');
+      expect(orderPage).not.toMatch(/<h1[\s>]/i);
       for (const id of ids) {
-        expect(getSlice(), `${pageId} 缺少 id="${id}"`).toContain(`id="${id}"`);
+        expect(orderPage, `${pageId} 缺少 id="${id}"`).toContain(`id="${id}"`);
       }
     });
   }
 });
 
-describe('Butter Hatch 边界（T-M5-2 契约 1 设计红线）', () => {
-  it('#page-discovery 与 #page-recipes 严禁出现 squiggle', () => {
-    expect(recipesPage, '#page-recipes 不得出现 squiggle').not.toContain('squiggle');
-    expect(discoveryPage, '#page-discovery 不得出现 squiggle').not.toContain('squiggle');
+describe('纯正 Mossy Spoon：已彻底清除错位书签与旧版收藏页', () => {
+  it('#page-order 零 squiggle、零 bookmark-ribbon，且 index.html 已无旧版收藏页', () => {
+    expect(orderPage, '#page-order 不得出现 squiggle').not.toContain('squiggle');
+    expect(orderPage, '#page-order 不得出现 bookmark-ribbon').not.toContain('bookmark-ribbon');
+    expect(html, '旧版 #page-favorites 应已清退').not.toContain('id="page-favorites"');
+    expect(html, '旧版 createM5Bookmark 应已清退').not.toContain('createM5Bookmark');
   });
 
-  it('#page-favorites 恰好 4 处 data-dafan-illustration="squiggle"（4 个短文字 Tab）', () => {
-    const count = [...favoritesPage.matchAll(/data-dafan-illustration="squiggle"/g)].length;
-    expect(count, `收藏页 squiggle 数量=${count}`).toBe(4);
-  });
-
-  it('书签渲染：createM5Bookmark 承载 bookmark-ribbon，三个 render 各调用恰好 1 次', () => {
-    // bookmark-ribbon 只存在于 createM5Bookmark 辅助函数体内：断言必须落在该函数上，
-    // 绝不能在 render* 里匹配一个恒为 0 次的字面量（那是空循环假阳性）。
-    const bookmarkHelper = functionSlice(
-      'function createM5Bookmark(',
-      'function createM5FavoriteButton(',
-      'createM5Bookmark 函数体',
-    );
-    expect(
-      [...bookmarkHelper.matchAll(/bookmark-ribbon/g)].length,
-      'createM5Bookmark 必须且只能引用 1 次 bookmark-ribbon 插画',
-    ).toBe(1);
-    expect(bookmarkHelper, 'createM5Bookmark 未声明 m5-bookmark 宿主类').toContain('m5-bookmark');
-    expect(bookmarkHelper, 'createM5Bookmark 必须标记 aria-hidden').toContain('aria-hidden');
-
-    for (const [label, body] of [
-      ['renderRecipes', renderRecipesBody],
-      ['renderStores', renderStoresBody],
-      ['renderFavorites', renderFavoritesBody],
-    ] as const) {
-      const source = body();
-      const occurrences = [...source.matchAll(/createM5Bookmark\s*\(/g)].map((m) => m.index ?? 0);
-      // 严格等于 1：0 次说明卡片的收藏书签被删掉了，>1 次说明书签会重复叠放
-      expect(
-        occurrences.length,
-        `${label} 中 createM5Bookmark() 调用 ${occurrences.length} 次（必须恰好 1 次）`,
-      ).toBe(1);
-      // 渲染函数内不得直接写死 bookmark-ribbon，插画引用只能收敛在辅助函数里
-      expect(source, `${label} 不得直接引用 bookmark-ribbon`).not.toContain('bookmark-ribbon');
-    }
-
-    for (const [label, body, condition] of [
-      ['renderRecipes', renderRecipesBody, 'r.favorite'],
-      ['renderStores', renderStoresBody, 'store.favorite'],
-    ] as const) {
-      const source = body();
-      const callIndex = source.search(/createM5Bookmark\s*\(/);
-      expect(callIndex, `${label} 缺少 createM5Bookmark() 调用`).toBeGreaterThanOrEqual(0);
-      // 书签只能由「已收藏」条件生成：调用必须紧跟在 favorite 判定之后
-      const near = source.slice(Math.max(0, callIndex - 160), callIndex + 40);
-      expect(near, `${label} 的 createM5Bookmark() 必须紧跟 ${condition} 条件判断`).toContain(
-        condition,
-      );
-    }
-  });
-
-  it('静态 HTML 三页切片中不得直接写死 bookmark-ribbon（书签只能由渲染 JS 按收藏态生成）', () => {
-    for (const [label, slice] of pages) {
-      expect(slice(), `${label} 静态切片残留 bookmark-ribbon`).not.toContain('bookmark-ribbon');
-    }
+  it('renderRecipes 与 renderStores 不再追加黄油书签', () => {
+    expect(renderRecipesBody()).not.toContain('bookmark-ribbon');
+    expect(renderStoresBody()).not.toContain('bookmark-ribbon');
   });
 });
 
-describe('安全 DOM：三个 render 函数体零 HTML 注入 API（T-M5-2 契约 4）', () => {
+describe('安全 DOM：renderRecipes 与 renderStores 零 HTML 注入 API', () => {
   const FORBIDDEN = ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write'];
 
   for (const [label, body] of [
     ['renderRecipes', renderRecipesBody],
     ['renderStores', renderStoresBody],
-    ['renderFavorites', renderFavoritesBody],
   ] as const) {
     it(`${label} 函数体不含 innerHTML / outerHTML / insertAdjacentHTML / document.write`, () => {
       const source = body();
@@ -368,17 +285,11 @@ describe('安全 DOM：三个 render 函数体零 HTML 注入 API（T-M5-2 契�
   }
 });
 
-describe('morph 源类名字面量（T-M5-2 契约 9）', () => {
+describe('morph 源类名字面量与店铺空状态', () => {
   it('renderRecipes 卡片同时携带 lip-card 与 neo-card', () => {
     const source = renderRecipesBody();
     expect(source, 'renderRecipes 缺少 lip-card 类名').toContain('lip-card');
     expect(source, 'renderRecipes 缺少 neo-card 类名').toContain('neo-card');
-  });
-
-  it('renderFavorites 卡片同时携带 lip-card 与 favorite-item-card', () => {
-    const source = renderFavoritesBody();
-    expect(source, 'renderFavorites 缺少 lip-card 类名').toContain('lip-card');
-    expect(source, 'renderFavorites 缺少 favorite-item-card 类名').toContain('favorite-item-card');
   });
 
   it('renderStores 卡片携带 lip-card', () => {
