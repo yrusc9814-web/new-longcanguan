@@ -66,12 +66,16 @@ describe('安全 DOM 与真实 /taste-stats 对接', () => {
     const requestedUrls: string[] = [];
     const windowStub: Record<string, unknown> = {
       location: { origin: 'https://localhost' },
+      BentoService: { stores: { data: [] }, recipes: { data: [] } },
+      BentoModal: { open() {}, close() {} },
+      BentoBus: { emit() {}, on() {} },
       addEventListener() {},
       removeEventListener() {},
       dispatchEvent() {
         return true;
       },
     };
+    (documentStub as unknown as { readyState: string }).readyState = 'complete';
     const storage = new Map<string, string>();
     const context: Record<string, unknown> = {
       window: windowStub,
@@ -87,7 +91,36 @@ describe('安全 DOM 与真实 /taste-stats 对接', () => {
         if (url.includes('/taste-stats')) {
           return new Response(
             JSON.stringify({
-              data: { homemadeCount: 7, takeoutCount: 2, dineInCount: 3 },
+              success: true,
+              data: {
+                weekRange: { start: '2026-12-21', end: '2026-12-27' },
+                homeCookCount: 7,
+                eatOutCount: 5,
+                totalMeals: 12,
+                triedRecipeCount: 4,
+                totalRecipeCount: 6,
+                triedStoreCount: 3,
+                totalStoreCount: 4,
+                favoriteRecipeCount: 3,
+                favoriteStoreCount: 2,
+                favoriteTotalCount: 5,
+                photoRecordCount: 2,
+                photoTotalCount: 4,
+                weekBars: [
+                  { date: '2026-12-21', label: '周一', isToday: false, homeCount: 1, eatOutCount: 0, total: 1 },
+                  { date: '2026-12-22', label: '周二', isToday: true, homeCount: 2, eatOutCount: 1, total: 3 },
+                  { date: '2026-12-23', label: '周三', isToday: false, homeCount: 0, eatOutCount: 0, total: 0 },
+                  { date: '2026-12-24', label: '周四', isToday: false, homeCount: 0, eatOutCount: 0, total: 0 },
+                  { date: '2026-12-25', label: '周五', isToday: false, homeCount: 0, eatOutCount: 0, total: 0 },
+                  { date: '2026-12-26', label: '周六', isToday: false, homeCount: 0, eatOutCount: 0, total: 0 },
+                  { date: '2026-12-27', label: '周日', isToday: false, homeCount: 0, eatOutCount: 0, total: 0 },
+                ],
+                topRecipes: [{ id: 'r1', name: '番茄牛腩', count: 4, imagePath: null, favorite: true }],
+                topStores: [{ id: 's1', name: '烧鹅馆', count: 3, imagePath: null, favorite: true }],
+                untriedRecipes: [{ id: 'r2', name: '清蒸鲈鱼', imagePath: null, cookingTimeMinutes: 15, favorite: true }],
+                untriedStores: [],
+                photoWall: [],
+              },
             }),
             { status: 200, headers: { 'content-type': 'application/json' } },
           );

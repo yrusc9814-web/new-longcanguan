@@ -446,6 +446,12 @@
   }
   function emit(name) {
     window.BentoBus?.emit(name);
+    if (name === 'records:changed' || name === 'favorites:changed' || name === 'plans:changed') {
+      const statsPanel = document.getElementById('page-stats');
+      if (statsPanel?.classList?.contains('active')) {
+        void window.renderStatistics?.();
+      }
+    }
   }
   // ---------------------------------------------------------------------------
   // 【菜谱封面与纯文本图标解耦】
@@ -4996,8 +5002,13 @@
   }
   const SETTINGS_ROW_TITLES = { backup: '数据备份与导出', taboo: '食用者忌口偏好' };
   let activeDiners = [];
+  let allDiners = [];
   let dinersReady = false;
   let dinersLoading = null;
+  let allDinersLoading = null;
+  let dinerFormChips = [];
+  let dinerFormBusy = false;
+  let dinerFormDeactivateArmed = false;
   let tabooSelected = null;
   let tabooLastDinerId = null;
   let tabooPending = false;
@@ -5081,8 +5092,10 @@
           );
         }
         activeDiners = values.filter((diner) => diner.active !== false);
+        if (!allDiners.length) allDiners = activeDiners.slice();
         dinersReady = true;
         renderTabooSummary();
+        renderDinersBoard();
         refreshDinerCandidates();
         return activeDiners;
       } catch (error) {
@@ -5166,6 +5179,342 @@
     document.getElementById('modalTabooSettings')?.classList.add('hidden');
     fillTabooDiner(null);
     document.getElementById('google2TabooEdit')?.focus();
+  }
+  function parseAvoidList(raw) {
+    return String(raw ?? '')
+      .split(/[、,，;；\s]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+  function dinerAvoidPreview(diner) {
+    const words = [
+      ...parseAvoidList(diner?.tabooText),
+      ...parseAvoidList(diner?.allergyText),
+      ...parseAvoidList(diner?.dislikesText),
+    ];
+    return Array.from(new Set(words));
+  }
+  async function loadAllDiners() {
+    if (allDinersLoading) return allDinersLoading;
+    allDinersLoading = (async () => {
+      try {
+        const first = await ApiClient.get('/diners?page=1&pageSize=100');
+        const values = pageItems(first).slice();
+        const pages = Number(
+          first?.totalPages || (first?.total ? Math.ceil(first.total / 100) : 1),
+        );
+        for (let page = 2; page <= pages; page += 1) {
+          values.push(...pageItems(await ApiClient.get(`/diners?page=${page}&pageSize=100`)));
+        }
+        allDiners = values;
+        activeDiners = values.filter((diner) => diner.active !== false);
+        dinersReady = true;
+        renderTabooSummary();
+        renderDinersBoard();
+        refreshDinerCandidates();
+        return allDiners;
+      } catch (error) {
+        renderDinersBoard();
+        throw error;
+      } finally {
+        allDinersLoading = null;
+      }
+    })();
+    return allDinersLoading;
+  }
+  async function toggleDinerActive(dinerOrId) {
+    const id = typeof dinerOrId === 'object' ? dinerOrId?.id : dinerOrId;
+    const target =
+      allDiners.find((d) => d.id === id) || activeDiners.find((d) => d.id === id) || null;
+    if (!target) return null;
+    const saved = await ApiClient.put(`/diners/${encodeURIComponent(target.id)}`, {
+      active: !target.active,
+      version: target.version,
+    });
+    allDiners = allDiners.some((d) => d.id === saved.id)
+      ? allDiners.map((d) => (d.id === saved.id ? saved : d))
+      : [...allDiners, saved];
+    activeDiners = allDiners.filter((d) => d.active !== false);
+    dinersReady = true;
+    cancelWheelPending();
+    window.cleanupActiveSpin?.('preferences');
+    renderTabooSummary();
+    renderDinersBoard();
+    refreshDinerCandidates();
+    toast(
+      saved.active ? `「${saved.name}」已加入同餐过滤` : `「${saved.name}」已设为未上桌`,
+      'success',
+    );
+    return saved;
+  }
+  async function saveDiner(input) {
+    const name = String(input?.name ?? '').trim();
+    if (!name) throw new ApiError(422, 'DINER_NAME_REQUIRED', '请填写饭友姓名');
+    const body = {
+      name,
+      active: input?.active !== false,
+      tabooText: String(input?.tabooText ?? '').trim() || null,
+      allergyText: String(input?.allergyText ?? '').trim() || null,
+      dislikesText: String(input?.dislikesText ?? '').trim() || null,
+    };
+    const id = String(input?.id ?? '').trim();
+    let saved;
+    if (id) {
+      const existing = allDiners.find((d) => d.id === id) || activeDiners.find((d) => d.id === id);
+      const version = Number(input?.version ?? existing?.version);
+      saved = await ApiClient.put(`/diners/${encodeURIComponent(id)}`, { ...body, version });
+      allDiners = allDiners.some((d) => d.id === saved.id)
+        ? allDiners.map((d) => (d.id === saved.id ? saved : d))
+        : [...allDiners, saved];
+    } else {
+      saved = await ApiClient.post('/diners', body);
+      allDiners = [...allDiners, saved];
+    }
+    activeDiners = allDiners.filter((d) => d.active !== false);
+    dinersReady = true;
+    cancelWheelPending();
+    window.cleanupActiveSpin?.('preferences');
+    renderTabooSummary();
+    renderDinersBoard();
+    refreshDinerCandidates();
+    return saved;
+  }
+  async function deactivateDiner(dinerOrId) {
+    const id = typeof dinerOrId === 'object' ? dinerOrId?.id : dinerOrId;
+    const target =
+      allDiners.find((d) => d.id === id) || activeDiners.find((d) => d.id === id) || null;
+    if (!target) return null;
+    const saved = await ApiClient.put(`/diners/${encodeURIComponent(target.id)}`, {
+      active: false,
+      tabooText: null,
+      allergyText: null,
+      dislikesText: null,
+      version: target.version,
+    });
+    allDiners = allDiners.some((d) => d.id === saved.id)
+      ? allDiners.map((d) => (d.id === saved.id ? saved : d))
+      : [...allDiners, saved];
+    activeDiners = allDiners.filter((d) => d.active !== false);
+    dinersReady = true;
+    cancelWheelPending();
+    window.cleanupActiveSpin?.('preferences');
+    renderTabooSummary();
+    renderDinersBoard();
+    refreshDinerCandidates();
+    return saved;
+  }
+  function renderDinersBoard() {
+    const listEl = document.getElementById('dinersCardList');
+    if (!listEl) return;
+    listEl.replaceChildren();
+    const source = allDiners.length ? allDiners : activeDiners;
+    if (!source.length) {
+      const empty = document.createElement('div');
+      empty.className = 'lip-card p-4 text-center text-xs text-[var(--color-ink-secondary)]';
+      empty.textContent = '还没有饭友，点右上角 + 新增饭友';
+      listEl.appendChild(empty);
+      return;
+    }
+    const sorted = source
+      .slice()
+      .sort((a, b) => Number(b.active !== false) - Number(a.active !== false));
+    sorted.forEach((diner) => {
+      const isActive = diner.active !== false;
+      const card = document.createElement('div');
+      card.className = `diner-card${isActive ? '' : ' is-inactive'}`;
+
+      const main = document.createElement('div');
+      main.className = 'diner-card-main';
+      main.setAttribute('role', 'button');
+      main.setAttribute('tabindex', '0');
+      const openEdit = () => window.BentoModal?.open?.('dinerForm', diner.id);
+      main.addEventListener('click', openEdit);
+      main.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          openEdit();
+        }
+      });
+
+      const head = document.createElement('div');
+      head.className = 'flex items-center gap-1.5 min-w-0';
+      const nameEl = document.createElement('span');
+      nameEl.className = 'text-sm font-bold text-[var(--color-ink)] truncate';
+      nameEl.textContent = String(diner.name || '未命名饭友');
+      const editHint = document.createElement('span');
+      editHint.className = 'text-[10.5px] text-[var(--color-ink-tertiary)] flex-shrink-0';
+      editHint.textContent = '编辑';
+      head.appendChild(nameEl);
+      head.appendChild(editHint);
+
+      const words = dinerAvoidPreview(diner);
+      const sub = document.createElement('div');
+      sub.className = 'text-xs mt-1 leading-snug';
+      sub.style.color = words.length ? 'var(--color-apricot-ink)' : 'var(--color-ink-tertiary)';
+      sub.textContent = words.length ? `忌口：${words.join('、')}` : '忌口：无';
+
+      main.appendChild(head);
+      main.appendChild(sub);
+
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = `chip-pill flex-shrink-0${isActive ? ' active' : ''}`;
+      toggleBtn.style.height = '30px';
+      toggleBtn.style.padding = '0 10px';
+      toggleBtn.style.fontSize = '11.5px';
+      toggleBtn.textContent = isActive ? '✓ 同餐' : '未上桌';
+      toggleBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        toggleBtn.disabled = true;
+        void toggleDinerActive(diner)
+          .catch(fail)
+          .finally(() => {
+            toggleBtn.disabled = false;
+          });
+      });
+
+      card.appendChild(main);
+      card.appendChild(toggleBtn);
+      listEl.appendChild(card);
+    });
+  }
+  function renderDinerFormChips() {
+    const host = document.getElementById('dinerFormChips');
+    if (!host) return;
+    host.replaceChildren();
+    if (!dinerFormChips.length) {
+      const hint = document.createElement('span');
+      hint.className = 'text-[11px] text-[var(--color-ink-tertiary)]';
+      hint.textContent = '暂未添加忌口词';
+      host.appendChild(hint);
+      return;
+    }
+    dinerFormChips.forEach((word) => {
+      const chip = document.createElement('span');
+      chip.className = 'diner-avoid-chip';
+      chip.textContent = word;
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.setAttribute('aria-label', `删除忌口词 ${word}`);
+      del.textContent = '×';
+      del.addEventListener('click', () => {
+        dinerFormChips = dinerFormChips.filter((w) => w !== word);
+        renderDinerFormChips();
+      });
+      chip.appendChild(del);
+      host.appendChild(chip);
+    });
+  }
+  function absorbDinerChipInput() {
+    const input = document.getElementById('dinerFormAvoidInput');
+    if (!input) return;
+    const words = parseAvoidList(input.value);
+    words.forEach((w) => {
+      if (!dinerFormChips.includes(w)) dinerFormChips.push(w);
+    });
+    input.value = '';
+    renderDinerFormChips();
+  }
+  function setupDinerFormModal(dinerId) {
+    const editing = dinerId
+      ? allDiners.find((d) => d.id === dinerId) || activeDiners.find((d) => d.id === dinerId) || null
+      : null;
+    dinerFormDeactivateArmed = false;
+    dinerFormChips = editing ? parseAvoidList(editing.tabooText) : [];
+    const titleEl = document.getElementById('dinerFormModalTitle');
+    const idEl = document.getElementById('dinerFormId');
+    const nameEl = document.getElementById('dinerFormName');
+    const avoidEl = document.getElementById('dinerFormAvoidInput');
+    const allergyEl = document.getElementById('dinerFormAllergy');
+    const dislikesEl = document.getElementById('dinerFormDislikes');
+    const activeEl = document.getElementById('dinerFormActive');
+    const deactWrap = document.getElementById('dinerFormDeactivateWrap');
+    const deactBtn = document.getElementById('dinerFormDeactivateBtn');
+    const submitBtn = document.getElementById('dinerFormSubmitBtn');
+    const errEl = document.getElementById('dinerFormError');
+    if (titleEl) titleEl.textContent = editing ? '编辑饭友与忌口' : '新增饭友';
+    if (idEl) idEl.value = editing ? editing.id : '';
+    if (nameEl) nameEl.value = editing ? editing.name || '' : '';
+    if (avoidEl) avoidEl.value = '';
+    if (allergyEl) allergyEl.value = editing ? editing.allergyText || '' : '';
+    if (dislikesEl) dislikesEl.value = editing ? editing.dislikesText || '' : '';
+    if (activeEl) activeEl.checked = editing ? editing.active !== false : true;
+    if (deactWrap) deactWrap.classList.toggle('hidden', !editing);
+    if (deactBtn) deactBtn.textContent = '移出同餐（停用并清空忌口）';
+    if (submitBtn) submitBtn.textContent = editing ? '保存修改' : '添加饭友';
+    if (errEl) errEl.textContent = '';
+    renderDinerFormChips();
+  }
+  function wireDinerFormModal() {
+    window.setupDinerFormModal = setupDinerFormModal;
+    const form = document.getElementById('dinerEditForm');
+    if (!form || form.dataset.dinerFormBound) return;
+    form.dataset.dinerFormBound = 'true';
+    document.getElementById('dinerFormAddChipBtn')?.addEventListener('click', absorbDinerChipInput);
+    document.getElementById('dinerFormAvoidInput')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        absorbDinerChipInput();
+      }
+    });
+    const deactBtn = document.getElementById('dinerFormDeactivateBtn');
+    deactBtn?.addEventListener('click', async () => {
+      if (dinerFormBusy) return;
+      if (!dinerFormDeactivateArmed) {
+        dinerFormDeactivateArmed = true;
+        deactBtn.textContent = '再点一次确认移出同餐并清空忌口';
+        return;
+      }
+      const id = document.getElementById('dinerFormId')?.value || '';
+      if (!id) return;
+      dinerFormBusy = true;
+      deactBtn.disabled = true;
+      try {
+        await deactivateDiner(id);
+        window.BentoModal?.close?.(true);
+        toast('已移出同餐并清空忌口', 'success');
+      } catch (err) {
+        const errEl = document.getElementById('dinerFormError');
+        if (errEl) errEl.textContent = err?.message || '操作失败，请稍后重试';
+      } finally {
+        dinerFormBusy = false;
+        dinerFormDeactivateArmed = false;
+        deactBtn.disabled = false;
+      }
+    });
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      if (dinerFormBusy) return;
+      absorbDinerChipInput();
+      const errEl = document.getElementById('dinerFormError');
+      if (errEl) errEl.textContent = '';
+      const id = document.getElementById('dinerFormId')?.value || '';
+      const name = (document.getElementById('dinerFormName')?.value || '').trim();
+      if (!name) {
+        if (errEl) errEl.textContent = '请填写饭友姓名';
+        return;
+      }
+      const submitBtn = document.getElementById('dinerFormSubmitBtn');
+      dinerFormBusy = true;
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        await saveDiner({
+          id,
+          name,
+          active: Boolean(document.getElementById('dinerFormActive')?.checked),
+          tabooText: dinerFormChips.join('、'),
+          allergyText: document.getElementById('dinerFormAllergy')?.value || '',
+          dislikesText: document.getElementById('dinerFormDislikes')?.value || '',
+        });
+        window.BentoModal?.close?.(true);
+        toast(id ? `已更新饭友「${name}」` : `已添加饭友「${name}」`, 'success');
+      } catch (err) {
+        if (errEl) errEl.textContent = err?.message || '保存失败，请稍后重试';
+      } finally {
+        dinerFormBusy = false;
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
   }
   async function submitTabooSettings() {
     if (tabooPending || !dinersReady) return false;
@@ -5272,10 +5621,12 @@
   const settingsRowButton = (title) => settingsRow(title)?.querySelector('button') || null;
   async function wireSettings() {
     wireTabooSettings();
+    wireDinerFormModal();
     // 家庭云事件监听必须先于任何可能阻塞/失败的设置读取，避免 PIN 锁屏或
     // loadSettings 异常期间丢失 dafan:sync:* 事件。
     wireHouseholdSettings();
     await Promise.all([loadSettings().catch(fail), loadActiveDiners().catch(fail)]);
+    void loadAllDiners().catch(() => undefined);
     applyHouseholdDefaultNickname();
     const backupButton =
       document.getElementById('google2BackupButton') || settingsRowButton(SETTINGS_ROW_TITLES.backup);
@@ -5514,6 +5865,13 @@
       householdState.lastStatus?.phase === 'syncing' ||
       householdState.lastStatus?.pendingInitialUpload === true;
     badge.classList.toggle('is-pulsing', syncing);
+    // 同步脉冲点 #18：联动各主 Tab 左上角抽屉按钮微绿点（未绑定离线隐藏、同步中暖杏、冲突标红）
+    const bound = householdState.lastStatus?.bound === true;
+    document.querySelectorAll('[data-sync-pulse="true"]').forEach((dot) => {
+      dot.classList.toggle('is-offline', !bound);
+      dot.classList.toggle('is-syncing', bound && (syncing || next.tone === 'syncing' || next.tone === 'lag'));
+      dot.classList.toggle('is-conflict', bound && (next.tone === 'conflict' || next.tone === 'denied' || next.tone === 'removed'));
+    });
   }
   function formatMemberJoinedAt(value) {
     if (typeof value !== 'string' || !value) return '加入日期未知';
@@ -6547,8 +6905,310 @@
   function installLegacyDataViews() {
     installAdapterThemeStyles();
     let statisticsRequest = 0;
-    // v3.0 已清退旧饮食日历页、2000 热量柱状图与饱腹度条；
-    // 这里统一对接 GET /api/v1/taste-stats，供美味统计子页消费（M5-2 完整铺开可视化）。
+
+    const setMetricWithRoll = (node, nextText) => {
+      if (!node) return;
+      const changed = node.textContent !== String(nextText);
+      node.textContent = String(nextText);
+      if (changed && node.classList) {
+        node.classList.remove('stats-num-roll');
+        void node.offsetWidth;
+        node.classList.add('stats-num-roll');
+      }
+    };
+
+    const isEntityInActivePending = (kind, id) => {
+      const plan = window.BentoService?.plans?.getActivePendingMeal?.();
+      const items = Array.isArray(plan?.planItems) ? plan.planItems : [];
+      if (kind === 'RECIPE') return items.some((it) => it && it.recipeId === id);
+      return items.some((it) => it && it.storeId === id);
+    };
+
+    const renderTasteStatsView = (dto) => {
+      if (!dto || typeof dto !== 'object') return;
+      const cookCount = Number(dto.homeCookCount ?? dto.homemadeCount ?? 0) || 0;
+      const outCount =
+        dto.eatOutCount !== undefined
+          ? Number(dto.eatOutCount) || 0
+          : (Number(dto.takeoutCount) || 0) + (Number(dto.dineInCount) || 0);
+      const totalMeals = Number(dto.totalMeals ?? cookCount + outCount) || cookCount + outCount;
+      const triedTotal =
+        (Number(dto.triedRecipeCount) || 0) + (Number(dto.triedStoreCount) || 0);
+
+      const summary = document.getElementById('tasteStatsSummary');
+      if (summary) summary.textContent = `在家下厨 ${cookCount} 次，外卖探店 ${outCount} 次`;
+
+      const triedBadge = document.getElementById('tasteStatsTriedBadge');
+      if (triedBadge) triedBadge.textContent = `已拔草 ${triedTotal} 样美味`;
+
+      const totalFigure = document.getElementById('tasteStatsTotalFigure');
+      if (totalFigure) totalFigure.textContent = String(totalMeals);
+
+      const ringArc = document.getElementById('tasteStatsRingArc');
+      if (ringArc) {
+        const pct = totalMeals > 0 ? Math.min(1, Math.max(0, cookCount / totalMeals)) : 0;
+        const dash = Math.round(pct * 188.5);
+        ringArc.setAttribute('stroke-dasharray', `${dash} 189`);
+      }
+
+      // 7 日本周开饭节奏柱状图（今日柱杏橘色高亮）
+      const weekBars = Array.isArray(dto.weekBars) ? dto.weekBars : [];
+      const weekTotal = weekBars.reduce((sum, b) => sum + (Number(b?.total) || 0), 0);
+      const weekTotalEl = document.getElementById('tasteStatsWeekTotal');
+      if (weekTotalEl) weekTotalEl.textContent = `共 ${weekTotal} 餐`;
+
+      const barsHost = document.getElementById('tasteStatsWeekBars');
+      const labelsHost = document.getElementById('tasteStatsWeekLabels');
+      if (barsHost && labelsHost) {
+        barsHost.replaceChildren();
+        labelsHost.replaceChildren();
+        const fallbackDays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+        const normalizedBars = weekBars.length === 7
+          ? weekBars
+          : fallbackDays.map((label) => ({ label, total: 0, isToday: false }));
+        const maxDay = Math.max(1, ...normalizedBars.map((b) => Number(b?.total) || 0));
+
+        normalizedBars.forEach((bar, idx) => {
+          const val = Number(bar?.total) || 0;
+          const isToday = Boolean(bar?.isToday);
+          const col = document.createElement('div');
+          col.className = 'stats-week-col';
+          if (val > 0) {
+            const num = document.createElement('span');
+            num.className = 'font-serif-display font-bold text-xs';
+            num.style.color = isToday ? 'var(--color-apricot-ink)' : 'var(--color-ink-secondary)';
+            num.textContent = String(val);
+            col.appendChild(num);
+          }
+          const pillar = document.createElement('div');
+          pillar.className = `ms-vbar${isToday ? ' today' : ''}${val <= 0 ? ' stub' : ''}`;
+          pillar.style.height = val > 0 ? `${Math.round(22 + (val / maxDay) * 52)}px` : '10px';
+          pillar.style.animationDelay = `${idx * 35}ms`;
+          col.appendChild(pillar);
+          barsHost.appendChild(col);
+
+          const lbl = document.createElement('span');
+          if (isToday) lbl.className = 'is-today';
+          const shortLabel = String(bar?.label || fallbackDays[idx] || '').replace(/^周/, '');
+          lbl.textContent = shortLabel || String(bar?.label || '');
+          labelsHost.appendChild(lbl);
+        });
+      }
+
+      // 双统计砖（接入 3D 滚筒跳字 #7）
+      const favCount =
+        Number(
+          dto.favoriteTotalCount ??
+            (Number(dto.favoriteRecipeCount) || 0) + (Number(dto.favoriteStoreCount) || 0),
+        ) || 0;
+      const photoCount = Number(dto.photoRecordCount ?? dto.photoTotalCount ?? 0) || 0;
+      setMetricWithRoll(document.getElementById('tasteStatsFavCount'), favCount);
+      setMetricWithRoll(document.getElementById('tasteStatsPhotoCount'), photoCount);
+
+      // 最常做与最常吃蓄力排行柱（#16，零卡路里维度）
+      const rankHost = document.getElementById('tasteStatsRankList');
+      if (rankHost) {
+        rankHost.replaceChildren();
+        const combined = [
+          ...(Array.isArray(dto.topRecipes) ? dto.topRecipes : []).slice(0, 3).map((r) => ({
+            name: String(r?.name || '私房菜'),
+            count: Number(r?.count) || 0,
+          })),
+          ...(Array.isArray(dto.topStores) ? dto.topStores : []).slice(0, 3).map((s) => ({
+            name: String(s?.name || '好店'),
+            count: Number(s?.count) || 0,
+          })),
+        ]
+          .filter((item) => item.count > 0)
+          .sort((a, b) => b.count - a.count)
+          .slice(0, 5);
+
+        if (!combined.length) {
+          const empty = document.createElement('div');
+          empty.className = 'text-xs text-[var(--color-ink-tertiary)] py-1';
+          empty.textContent = '记录几次下厨或探店后，这里会自动生成你的常吃排行';
+          rankHost.appendChild(empty);
+        } else {
+          const topMax = Math.max(1, combined[0].count);
+          combined.forEach((item, idx) => {
+            const row = document.createElement('div');
+            row.className = 'stats-rank-row';
+            const nameEl = document.createElement('span');
+            nameEl.className = 'stats-rank-name';
+            nameEl.textContent = item.name;
+            const track = document.createElement('div');
+            track.className = 'stats-rank-track';
+            const fill = document.createElement('div');
+            fill.className = 'stats-rank-fill';
+            fill.style.width = `${Math.max(14, Math.round((item.count / topMax) * 100))}%`;
+            fill.style.background = idx === 0 ? 'var(--color-forest)' : 'var(--color-leaf)';
+            fill.style.opacity = idx === 0 ? '1' : '0.8';
+            track.appendChild(fill);
+            const cnt = document.createElement('span');
+            cnt.className = 'font-serif-display font-bold text-xs text-right text-[var(--color-ink-secondary)]';
+            cnt.textContent = String(item.count);
+            row.appendChild(nameEl);
+            row.appendChild(track);
+            row.appendChild(cnt);
+            rankHost.appendChild(row);
+          });
+        }
+      }
+
+      // 收藏未拔草唤醒清单（支持一键 + 待吃）
+      const untriedHost = document.getElementById('tasteStatsUntriedList');
+      if (untriedHost) {
+        untriedHost.replaceChildren();
+        const untriedItems = [
+          ...(Array.isArray(dto.untriedRecipes) ? dto.untriedRecipes : []).map((r) => ({
+            kind: 'RECIPE',
+            id: String(r?.id || ''),
+            name: String(r?.name || '私房菜'),
+            tag: '没做过',
+            favorite: Boolean(r?.favorite),
+            channel: 'HOME',
+          })),
+          ...(Array.isArray(dto.untriedStores) ? dto.untriedStores : []).map((s) => ({
+            kind: 'STORE',
+            id: String(s?.id || ''),
+            name: String(s?.name || '好店'),
+            tag: '没去过',
+            favorite: Boolean(s?.favorite),
+            channel: s?.supportsDineIn ? 'DINE_IN' : 'TAKEOUT',
+          })),
+        ]
+          .filter((x) => x.id)
+          .sort((a, b) => Number(b.favorite) - Number(a.favorite))
+          .slice(0, 8);
+
+        if (!untriedItems.length) {
+          const allDone = document.createElement('div');
+          allDone.className = 'text-xs font-semibold text-[var(--color-forest)] py-1';
+          allDone.textContent = '收藏的菜和店都拔过草啦';
+          untriedHost.appendChild(allDone);
+        } else {
+          untriedItems.forEach((item) => {
+            const row = document.createElement('div');
+            row.className = 'stats-untried-row';
+            const left = document.createElement('div');
+            left.className = 'flex items-center gap-1.5 min-w-0 flex-1';
+            const title = document.createElement('strong');
+            title.className = 'text-xs font-bold text-[var(--color-ink)] truncate';
+            title.textContent = item.name;
+            const badge = document.createElement('span');
+            badge.className = 'm4-chip m4-chip-muted flex-shrink-0';
+            badge.textContent = item.tag;
+            left.appendChild(title);
+            left.appendChild(badge);
+
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            const syncBtn = () => {
+              const picked = isEntityInActivePending(item.kind, item.id);
+              btn.className = `chip-pill${picked ? ' active' : ''}`;
+              btn.style.height = '28px';
+              btn.style.padding = '0 10px';
+              btn.style.fontSize = '11px';
+              btn.textContent = picked ? '已选' : '+ 待吃';
+            };
+            syncBtn();
+            btn.addEventListener('click', () => {
+              const payload =
+                item.kind === 'RECIPE'
+                  ? { kind: 'RECIPE', recipeId: item.id }
+                  : { kind: 'STORE', storeId: item.id, channel: item.channel };
+              const runner =
+                typeof window.v3TogglePendingItem === 'function'
+                  ? window.v3TogglePendingItem(payload)
+                  : window.BentoService?.plans?.togglePendingItem?.(payload);
+              Promise.resolve(runner)
+                .then(() => syncBtn())
+                .catch(fail);
+            });
+
+            row.appendChild(left);
+            row.appendChild(btn);
+            untriedHost.appendChild(row);
+          });
+        }
+      }
+
+      // 横向实拍拍立得照片墙（支持 1~6 张多图角标与 Lightbox 滑动）
+      const wallHost = document.getElementById('tasteStatsPhotoWall');
+      const wallCountEl = document.getElementById('tasteStatsPhotoWallCount');
+      const wallItems = Array.isArray(dto.photoWall) ? dto.photoWall : [];
+      if (wallCountEl) wallCountEl.textContent = `${wallItems.length} 组`;
+      if (wallHost) {
+        wallHost.replaceChildren();
+        if (!wallItems.length) {
+          const empty = document.createElement('div');
+          empty.className = 'lip-card p-3.5 text-xs text-[var(--color-ink-tertiary)] w-full';
+          empty.textContent = '做菜或探店打卡时拍张照片，会在这里组成你的美味拍立得墙';
+          wallHost.appendChild(empty);
+        } else {
+          wallItems.forEach((entry) => {
+            const rawPhotos =
+              Array.isArray(entry?.photos) && entry.photos.length
+                ? entry.photos
+                : entry?.coverPhoto
+                  ? [entry.coverPhoto]
+                  : [];
+            const photos = rawPhotos
+              .map((src) => (typeof src === 'string' ? src.trim() : ''))
+              .filter((src) => src.startsWith('/uploads/') || src.startsWith('data:image/'));
+            if (!photos.length) return;
+
+            const card = document.createElement('div');
+            card.className = 'stats-polaroid';
+            card.setAttribute('role', 'button');
+            card.setAttribute('tabindex', '0');
+
+            const media = document.createElement('div');
+            media.className = 'stats-polaroid-media';
+            const img = document.createElement('img');
+            img.src = photos[0];
+            img.alt = String(entry?.title || '实拍记录');
+            media.appendChild(img);
+            if (photos.length > 1) {
+              const badge = document.createElement('span');
+              badge.className = 'stats-po-badge';
+              badge.textContent = `${photos.length}张`;
+              media.appendChild(badge);
+            }
+
+            const title = document.createElement('div');
+            title.className = 'text-xs font-bold text-[var(--color-ink)] mt-1.5 truncate';
+            title.textContent = String(entry?.title || '美味记录');
+            const note = document.createElement('div');
+            note.className = 'text-[11px] text-[var(--color-ink-secondary)] truncate mt-0.5';
+            note.textContent = String(entry?.notes || entry?.recordDate || '');
+
+            const openPhoto = () => {
+              window.openImageLightbox?.({
+                photos,
+                index: 0,
+                title: String(entry?.title || '美味记录'),
+                date: String(entry?.recordDate || ''),
+                note: String(entry?.notes || ''),
+              });
+            };
+            card.addEventListener('click', openPhoto);
+            card.addEventListener('keydown', (ev) => {
+              if (ev.key === 'Enter' || ev.key === ' ') {
+                ev.preventDefault();
+                openPhoto();
+              }
+            });
+
+            card.appendChild(media);
+            card.appendChild(title);
+            card.appendChild(note);
+            wallHost.appendChild(card);
+          });
+        }
+      }
+    };
+
     const renderRealStatistics = async () => {
       const seq = ++statisticsRequest;
       const panel = document.getElementById('page-stats') || document.getElementById('page-statistics');
@@ -6556,12 +7216,7 @@
       try {
         const dto = await ApiClient.get('/taste-stats');
         if (seq !== statisticsRequest) return dto;
-        const summary = document.getElementById('tasteStatsSummary');
-        if (summary && dto) {
-          const cook = Number(dto.homemadeCount) || 0;
-          const out = (Number(dto.takeoutCount) || 0) + (Number(dto.dineInCount) || 0);
-          summary.textContent = `在家下厨 ${cook} 次，外卖探店 ${out} 次`;
-        }
+        renderTasteStatsView(dto);
         return dto;
       } catch (error) {
         if (seq === statisticsRequest) fail(error);
@@ -6571,6 +7226,7 @@
       }
     };
     window.renderStatistics = renderRealStatistics;
+    window.DafanStatsAdapter = { render: renderRealStatistics, applyDto: renderTasteStatsView };
     window.__dafanRealViewsInstalled = true;
   }
   function wireLegacyEntryPoints() {
@@ -7905,6 +8561,13 @@
   };
   window.DafanDinerAdapter = {
     loadActiveDiners,
+    loadAllDiners,
+    refreshDinersPage: () => loadAllDiners().catch(() => renderDinersBoard()),
+    listAllDiners: () => (allDiners.length ? allDiners.slice() : activeDiners.slice()),
+    activeDiners: () => activeDiners.slice(),
+    toggleDinerActive,
+    saveDiner,
+    deactivateDiner,
     openTabooSettings,
     closeTabooSettings,
     submitTabooSettings,

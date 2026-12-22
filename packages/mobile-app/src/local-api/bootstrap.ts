@@ -22,6 +22,13 @@ import { recoverBackupFiles } from '../modules/backup/service.js';
 import { createSettingsService } from '../modules/settings/service.js';
 import { canConvertUnit, convertQuantity } from '../modules/units.js';
 import { aiStream, type AiStreamClientBridge } from '../native/ai-stream.js';
+import {
+  createAiChatViewController,
+  createKitchenAiClient,
+  readLiveKitchenContext,
+  type AiChatViewController,
+  type KitchenAiClient,
+} from '../ai/index.js';
 import { appSecurity, type NativeMemberRemovedNotice } from '../native/app-security.js';
 import { formDraftStore, type FormDraftStore } from '../native/draft-store.js';
 import { imagePrepBridge, type ImagePrepBridge } from '../native/image-prep.js';
@@ -86,6 +93,8 @@ interface DafanNativeWindow {
   DafanBackupShare?: { exportBlob(blob: Blob): Promise<'shared' | 'downloaded'> };
   DafanMapNavigation?: MapNavigationController;
   DafanAiStream?: AiStreamClientBridge;
+  DafanAI?: KitchenAiClient;
+  DafanAiChat?: AiChatViewController;
   DafanImagePrep?: ImagePrepBridge;
   DafanFormDrafts?: FormDraftStore;
   DafanV3Contracts?: {
@@ -545,9 +554,17 @@ if (householdSyncHost && typeof window !== 'undefined') {
 
 registerDomainRoutes(localApi, getDatabase, settings, householdSync);
 const hostWindow = nativeWindow();
+export const kitchenAiClient = createKitchenAiClient({
+  streamBridge: aiStream,
+  readContext: readLiveKitchenContext,
+});
+export const aiChatView = createAiChatViewController(kitchenAiClient);
+
 if (hostWindow) {
   hostWindow.DafanMapNavigation = mapNavigation;
   hostWindow.DafanAiStream = aiStream;
+  hostWindow.DafanAI = kitchenAiClient;
+  hostWindow.DafanAiChat = aiChatView;
   hostWindow.DafanImagePrep = imagePrepBridge;
   hostWindow.DafanFormDrafts = formDraftStore;
   hostWindow.DafanV3Contracts = Object.freeze({
@@ -563,7 +580,20 @@ if (hostWindow) {
   try {
     window.addEventListener(BEFORE_WIPE_EVENT, () => {
       formDraftStore.clearAll();
+      aiChatView.clearAll();
+      kitchenAiClient.clearConfig();
     });
+    const initAiUi = () => {
+      aiChatView.wire();
+      aiChatView.refreshKeyIndicators();
+    };
+    if (typeof document !== 'undefined') {
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', initAiUi, { once: true });
+      } else {
+        initAiUi();
+      }
+    }
   } catch {
     // ignore
   }
