@@ -5141,9 +5141,9 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       '--tile-sage': '#22322B',
       '--tile-oat': '#272C28',
     });
-    expect(snap.tagLight).toBe('暖昼');
-    expect(snap.tagDark).toBe('暗夜');
-    expect(snap.tagRestored).toBe('暖昼');
+    expect(snap.tagLight).toBe('浅色');
+    expect(snap.tagDark).toBe('深色');
+    expect(snap.tagRestored).toBe('浅色');
   }, 120000);
 
   it('M3-V3-AC3 备料纯搜索回车不误新增 + 待买滚筒角标 + 脏表单返回自动暂存草稿零拦截框', async () => {
@@ -5479,6 +5479,1414 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(res.prepHasOverrideTag).toBe(true);
     expect(res.freeUnitDisablesQty, '选择适量/少许时必须禁用数量输入框').toBe(true);
   }, 120000);
+
+  it('T-002 五块核心组件防裸奔视觉回归：过期安全·短名单卡态·画册/店铺/冰箱/6图打卡', async () => {
+    if (!requireRuntime()) return;
+    await setDeviceMetrics(390, 844, true, 2);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+
+    interface T002Result {
+      expiredPipShown: boolean;
+      expiredPipHasWarning: boolean;
+      expiredPipNotToday: boolean;
+      expiredPipNoEatPrompt: boolean;
+      expiredNotInHits: boolean;
+      heroCardOk: boolean;
+      shortlistRowsCount: number;
+      rowsCardOk: boolean;
+      heroSelected: boolean;
+      rowsSelected: boolean;
+      toneOk: boolean;
+      heroAddWidth: number;
+      rowAddMinWidth: number;
+      albumVisualHeight: number;
+      chipOverlapsIcon: boolean;
+      chipOverlapsFav: boolean;
+      seamSize: { width: number; height: number };
+      seamBottomGap: number;
+      storeCardRound: boolean;
+      storeHasShell: boolean;
+      storeAddWidth: number;
+      storeMetaWrapOk: boolean;
+      storeHoursOk: boolean;
+      initialAll: boolean;
+      fridgeStackedOk: boolean;
+      expBtnActive: boolean;
+      otherBtnsInactive: boolean;
+      expiredFilteredOut: boolean;
+      filterCleared: boolean;
+      allRestored: boolean;
+      titleClamp: boolean;
+      titleWrapOk: boolean;
+      sepHidden: boolean;
+      noBlankIconCircle: boolean;
+      pendingBeforeLabel: string;
+      pendingBeforeIcon: string;
+      pendingAfterLabel: string;
+      pendingAfterIcon: string;
+      pendingNoPlus: boolean;
+      pendingNoRawTwice: boolean;
+      pendingSvgCount: number;
+      stripHeight: number;
+      gridCols: number;
+      thumbCards: number;
+      coverPillVisible: boolean;
+      rmWidth: number;
+      previewVisible: boolean;
+      notesAccessible: boolean;
+      previewAccessible: boolean;
+      coldCtaStyled: boolean;
+      toolsOwnedOk: boolean;
+      toolsMissingOk: boolean;
+    }
+
+    const res = await chrome!.ws.evaluate<T002Result>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        window.setAppTheme('light');
+
+        // ---- 1. 种子数据（t2- 前缀） ----
+        const savedPantry = window.BentoService.pantry.data;
+        const fullPantry = [
+          { id: 't2-p-expired', name: '过期鲜奶', category: '蛋奶豆制', stock: 200, unit: 'ml', unitKey: 'MILLILITER', expireDaysLeft: -2, version: 1 },
+          { id: 't2-p-expiring', name: '鲜香菇', category: '蔬菜', stock: 300, unit: 'g', unitKey: 'GRAM', expireDaysLeft: 1, version: 1 },
+          { id: 't2-p-fresh', name: '西蓝花', category: '蔬菜', stock: 500, unit: 'g', unitKey: 'GRAM', expireDaysLeft: 6, version: 1 },
+        ];
+        window.BentoService.pantry.data = fullPantry;
+        window.BentoService.recipes.data = [
+          {
+            id: 't2-r-expired-use',
+            name: '过期奶炖菜（不可优先）',
+            icon: '🥘',
+            category: '暖胃炖菜',
+            cookTimeMinutes: 20,
+            favorite: true,
+            ingredients: [{ ingredientId: 't2-p-expired', name: '过期鲜奶', quantity: 100, unit: 'MILLILITER', amount: '100ml' }],
+            steps: [],
+            tools: [],
+          },
+          {
+            id: 't2-r-expiring-use',
+            name: '香菇滑鸡',
+            icon: '🍳',
+            category: '快手家常',
+            cookTimeMinutes: 15,
+            favorite: false,
+            ingredients: [{ ingredientId: 't2-p-expiring', name: '鲜香菇', quantity: 100, unit: 'GRAM', amount: '100g' }],
+            steps: [],
+            tools: [],
+          },
+          {
+            id: 't2-r-plain',
+            name: '清炒时蔬',
+            icon: '🥦',
+            category: '清爽时蔬',
+            cookTimeMinutes: 10,
+            favorite: false,
+            ingredients: [],
+            steps: [],
+            tools: [],
+          },
+        ];
+        window.BentoService.stores.data = [
+          {
+            id: 't2-s-tk',
+            name: '巷口外卖铺',
+            category: '特色正餐与烧腊小吃',
+            price: 32,
+            rating: 4.5,
+            hours: '09:00-22:00',
+            supportsTakeout: true,
+            supportsDineIn: false,
+            menuItems: [{ name: '招牌烧鹅饭', price: 32, isSignature: true }],
+            favorite: true,
+          },
+          {
+            id: 't2-s-di',
+            name: '陈记深井烧腊铺',
+            category: '粤式烧腊',
+            price: 58,
+            supportsTakeout: false,
+            supportsDineIn: true,
+            address: '深井老街88号',
+            menuItems: [
+              { name: '深井烧鹅', price: 58, isSignature: true },
+              { name: '蜜汁叉烧饭', price: 32, icon: '🍱', isSignature: false },
+            ],
+            favorite: false,
+          },
+        ];
+        window.BentoService.plans.data = [
+          {
+            id: 't2-free',
+            date: '9999-12-31',
+            slot: '自由',
+            isFreePending: true,
+            isCompleted: false,
+            planItems: [
+              { itemType: 'RECIPE', recipeId: 't2-r-expired-use', title: '过期奶炖菜（不可优先）' },
+              { itemType: 'RECIPE', recipeId: 't2-r-expiring-use', title: '香菇滑鸡' },
+              { itemType: 'STORE', storeId: 't2-s-tk', channel: 'TAKEOUT', storeType: 'TAKEOUT', pickedDishes: ['招牌烧鹅饭'], title: '巷口外卖铺' },
+            ],
+          },
+        ];
+
+        // ---- 2. 过期安全 pip-nudge ----
+        window.BentoService.pantry.data = fullPantry.filter((p) => p.id !== 't2-p-expiring');
+        window.renderEatPipNudge();
+        const pipNudge = document.getElementById('eatPipNudge');
+        const pipText = (document.getElementById('eatPipBubbleText')?.textContent || '').trim();
+        const expiredPipShown = !!pipNudge && !pipNudge.classList.contains('hidden');
+        const expiredPipHasWarning = pipText.includes('已过期') && pipText.includes('检查处理');
+        const expiredPipNotToday = !pipText.includes('今天到期');
+        const expiredPipNoEatPrompt = !pipText.includes('先吃掉');
+        window.BentoService.pantry.data = fullPantry;
+        const insp = window.v3InspectRecipe(window.BentoService.recipes.getById('t2-r-expired-use'));
+        const expiredNotInHits = insp.expiringHits.every((h) => Number(h.expireDaysLeft) >= 0);
+
+        // ---- 3. 首页短名单 ----
+        const originalFetch = window.fetch;
+        window.fetch = (input, init) => {
+          const url = typeof input === 'string' ? input : String(input?.url || '');
+          if (url.includes('/recommendations/shortlist')) {
+            return Promise.reject(new Error('t002 local'));
+          }
+          if (url.includes('/api/v1/diners')) {
+            return Promise.resolve(
+              new Response(JSON.stringify({ success: true, data: { items: [], total: 0, page: 1, pageSize: 100, totalPages: 1 } }), {
+                status: 200,
+                headers: { 'content-type': 'application/json' },
+              }),
+            );
+          }
+          return originalFetch.call(window, input, init);
+        };
+        await window.DafanDinerAdapter?.loadActiveDiners?.().catch(() => undefined);
+        window.switchPage('home');
+        window.renderEatPipNudge();
+        window.renderEatShortlist(true);
+        window.renderPlans();
+        await wait(140);
+        window.fetch = originalFetch;
+
+        const shortlistRoot = document.getElementById('eatShortlistContainer');
+        const hero = shortlistRoot ? shortlistRoot.querySelector('.hero-pick-card') : null;
+        const rows = shortlistRoot ? Array.from(shortlistRoot.querySelectorAll('.shortlist-row')) : [];
+        const heroStyle = hero ? getComputedStyle(hero) : null;
+        const heroCardOk = !!hero && !!heroStyle && parseFloat(heroStyle.borderRadius) > 0 && heroStyle.boxShadow !== 'none';
+        const shortlistRowsCount = rows.length;
+        const rowsCardOk =
+          rows.length === 3 &&
+          rows.every((r) => {
+            const st = getComputedStyle(r);
+            return parseFloat(st.borderRadius) > 0 && st.boxShadow !== 'none';
+          });
+        const heroSelected = !!hero && hero.classList.contains('is-selected');
+        const rowsSelected = rows.filter((r) => r.classList.contains('is-selected')).length >= 1;
+        const toneList = ['tone-sage', 'tone-oat', 'tone-apricot'];
+        const rowToneClasses = rows.map((r) => {
+          const tile = r.querySelector('.ms-plate-tile');
+          const cls = tile ? String(tile.className || '') : '';
+          return toneList.filter((tone) => cls.includes(tone));
+        });
+        const toneOk = rows.length === 3 && rowToneClasses.every((tags) => tags.length > 0);
+        const heroAddBtn = hero ? hero.querySelector('button.ms-check-disc') : null;
+        const heroAddWidth = heroAddBtn ? heroAddBtn.getBoundingClientRect().width : 0;
+        const rowAddMinWidth = rows.length
+          ? Math.min(
+              ...rows.map((r) => {
+                const btn = r.querySelector('button.ms-check-disc');
+                return btn ? btn.getBoundingClientRect().width : 0;
+              }),
+            )
+          : 0;
+
+        // ---- 4. 点菜页 ----
+        window.switchPage('order');
+        window.setOrderSegment('cook');
+        await wait(140);
+        const albumCards = Array.from(document.querySelectorAll('#recipesCardGrid .album-card'));
+        let card = document.querySelector('#recipesCardGrid .album-card[data-recipe-id="t2-r-expiring-use"]');
+        if (!card) card = albumCards.find((c) => c.querySelector('.album-status-chip')) || null;
+        const albumVisual = card ? card.querySelector('.album-visual') : null;
+        const albumVisualHeight = albumVisual ? albumVisual.getBoundingClientRect().height : 0;
+        const chip = card ? card.querySelector('.album-status-chip') : null;
+        const icon = card ? card.querySelector('.album-icon') : null;
+        const fav = card ? card.querySelector('.album-fav-btn') || card.querySelector('.m5-fav-btn') : null;
+        const rectOf = (el) => (el ? el.getBoundingClientRect() : null);
+        const overlap = (a, b) => {
+          if (!a || !b) return false;
+          return !(
+            a.right <= b.left + 0.5 ||
+            a.left >= b.right - 0.5 ||
+            a.bottom <= b.top + 0.5 ||
+            a.top >= b.bottom - 0.5
+          );
+        };
+        const chipOverlapsIcon = overlap(rectOf(chip), rectOf(icon));
+        const chipOverlapsFav = overlap(rectOf(chip), rectOf(fav));
+        const seam = card ? card.querySelector('.album-seam-add') : null;
+        const seamRect = seam ? seam.getBoundingClientRect() : null;
+        const stageRect = albumVisual ? albumVisual.getBoundingClientRect() : null;
+        const seamSize = seamRect ? { width: seamRect.width, height: seamRect.height } : { width: 0, height: 0 };
+        const seamBottomGap = stageRect && seamRect ? stageRect.bottom - seamRect.bottom : -999;
+
+        window.setOrderSegment('takeout');
+        await wait(120);
+        const storeCard = document.querySelector('#storeCardGrid .store-ticket');
+        const storeCardRound = !!storeCard && parseFloat(getComputedStyle(storeCard).borderRadius) > 0;
+        const storeHasShell =
+          !!storeCard && !!storeCard.querySelector('.st-top') && !!storeCard.querySelector('.st-thumb') && !!storeCard.querySelector('.st-main');
+        const storeAddBtn = storeCard ? storeCard.querySelector('.shortlist-add-btn') : null;
+        const storeAddWidth = storeAddBtn ? storeAddBtn.getBoundingClientRect().width : 0;
+        const storeMeta = storeCard ? storeCard.querySelector('.st-meta') : null;
+        const storeMetaStyle = storeMeta ? getComputedStyle(storeMeta) : null;
+        const storeMetaWrapOk =
+          !!storeMeta &&
+          !!storeMetaStyle &&
+          storeMetaStyle.whiteSpace === 'normal' &&
+          storeMetaStyle.textOverflow !== 'ellipsis' &&
+          storeMeta.scrollWidth <= storeMeta.clientWidth + 1;
+        const storeHours = storeCard ? storeCard.querySelector('.st-hours') : null;
+        const storeHoursText = storeCard ? storeCard.querySelector('.st-hours-text') : null;
+        const storeHoursOk =
+          !!storeHours &&
+          !!storeHoursText &&
+          storeHoursText.textContent === '09:00-22:00' &&
+          storeHoursText.scrollWidth <= storeHoursText.clientWidth + 1;
+
+        // ---- 5. 冰箱 ----
+        window.switchPage('utensils');
+        window.setUtensilsSegment('fridge');
+        await wait(120);
+        const statBtns = Array.from(document.querySelectorAll('#fridgeStatGrid .fridge-stat-card'));
+        const initialAll =
+          statBtns.length === 3 &&
+          statBtns.every((b) => !b.classList.contains('is-active') && b.getAttribute('aria-pressed') === 'false');
+        const stackedFlags = statBtns.map((b) => {
+          const num = b.querySelector('.fsc-num');
+          const lbl = b.querySelector('.fsc-lbl');
+          if (!num || !lbl) return false;
+          const numRect = num.getBoundingClientRect();
+          const lblRect = lbl.getBoundingClientRect();
+          const numFont = parseFloat(getComputedStyle(num).fontSize);
+          const lblFont = parseFloat(getComputedStyle(lbl).fontSize);
+          const verticalOk = numRect.bottom <= lblRect.top + 1;
+          const centerDiff = Math.abs((numRect.left + numRect.right) / 2 - (lblRect.left + lblRect.right) / 2);
+          return verticalOk && centerDiff <= 2 && numFont > lblFont;
+        });
+        const fridgeStackedOk = statBtns.length === 3 && stackedFlags.every(Boolean);
+        const expBtn = document.getElementById('fridgeStat-expiring');
+        if (expBtn) expBtn.click();
+        await wait(100);
+        const expBtnActive =
+          !!expBtn && expBtn.classList.contains('is-active') && expBtn.getAttribute('aria-pressed') === 'true';
+        const otherBtnsInactive = statBtns
+          .filter((b) => b !== expBtn)
+          .every((b) => !b.classList.contains('is-active') && b.getAttribute('aria-pressed') === 'false');
+        const expiredFilteredOut =
+          !document.querySelector('#inventoryCardGrid [data-pantry-id="t2-p-expired"]') &&
+          !!document.querySelector('#inventoryCardGrid [data-pantry-id="t2-p-expiring"]');
+        if (expBtn) expBtn.click();
+        await wait(100);
+        const filterCleared = statBtns.every(
+          (b) => !b.classList.contains('is-active') && b.getAttribute('aria-pressed') === 'false',
+        );
+        const allRestored =
+          !!document.querySelector('#inventoryCardGrid [data-pantry-id="t2-p-expired"]') &&
+          !!document.querySelector('#inventoryCardGrid [data-pantry-id="t2-p-expiring"]');
+
+        // ---- 5b. 厨房工具状态：OWNED 与 MISSING 不得混同 ----
+        const savedTools = window.BentoService.tools.data;
+        window.BentoService.tools.data = [
+          { id: 't2-t-owned', name: '台式小烤箱', status: 'OWNED' },
+          { id: 't2-t-missing', name: '空气炸锅', status: 'MISSING' },
+        ];
+        window.renderTools();
+        await wait(80);
+        const ownedTile = document.querySelector('#toolsCardGrid .tool-tile[data-tool-id="t2-t-owned"]');
+        const missingTile = document.querySelector('#toolsCardGrid .tool-tile[data-tool-id="t2-t-missing"]');
+        const toolsOwnedOk =
+          !!ownedTile &&
+          ownedTile.classList.contains('owned') &&
+          (ownedTile.querySelector('.m5-state-chip')?.textContent || '').includes('厨房已有');
+        const toolsMissingOk =
+          !!missingTile &&
+          missingTile.classList.contains('unowned') &&
+          (missingTile.querySelector('.m5-state-chip')?.textContent || '').includes('待添置');
+        window.BentoService.tools.data = savedTools;
+        window.renderTools();
+        await wait(60);
+
+        // ---- 6. 店铺详情 ----
+        window.switchPage('order');
+        window.setOrderSegment('dinein');
+        await wait(80);
+        window.BentoModal.open('storeDetail', 't2-s-di');
+        await wait(420);
+        const nameEl = document.getElementById('storeDetailName');
+        const nameStyle = nameEl ? getComputedStyle(nameEl) : null;
+        const titleClampRaw = nameStyle
+          ? String(nameStyle.webkitLineClamp || nameStyle.getPropertyValue('-webkit-line-clamp') || '')
+          : '';
+        const titleClamp = titleClampRaw === '2';
+        const titleWrapOk = !!nameStyle && nameStyle.whiteSpace === 'normal';
+        const sep1 = document.getElementById('storeDetailMetaSeparator1');
+        const sep2 = document.getElementById('storeDetailMetaSeparator2');
+        const isSepHidden = (sep) => !sep || getComputedStyle(sep).display === 'none' || sep.classList.contains('hidden');
+        const sepHidden = isSepHidden(sep1) && isSepHidden(sep2);
+        const menuCards = Array.from(document.querySelectorAll('#storeDetailMenuList .m4-card'));
+        const noBlankIconCircle =
+          menuCards.length >= 2 &&
+          !menuCards[0].querySelector('.m4-icon-tile') &&
+          !!menuCards[1].querySelector('.m4-icon-tile');
+        const pendingBtn = document.getElementById('btnStoreDetailPending');
+        const pendingBeforeLabel = document.getElementById('storeDetailPendingLabel')?.textContent || '';
+        const pendingBeforeIcon =
+          pendingBtn?.querySelector('[data-dafan-icon]')?.getAttribute('data-dafan-icon') || '';
+        window.BentoService.plans.data[0].planItems.push({
+          itemType: 'STORE',
+          storeId: 't2-s-di',
+          channel: 'DINE_IN',
+          storeType: 'DINE_IN',
+          pickedDishes: ['深井烧鹅'],
+          title: '陈记深井烧腊铺',
+        });
+        window.BentoModal.setupStoreDetail('t2-s-di');
+        await wait(120);
+        const pendingAfterLabel = document.getElementById('storeDetailPendingLabel')?.textContent || '';
+        const pendingAfterIcon = document.getElementById('storeDetailPendingIcon')?.getAttribute('data-dafan-icon') || '';
+        const pendingNoPlus = !pendingBtn?.querySelector('[data-dafan-icon="plus"]');
+        const pendingText = pendingBtn?.textContent || '';
+        const pendingNoRawTwice =
+          !(pendingText.includes('+') && pendingText.includes('✓')) && pendingText.trim() === '已在待吃';
+        const pendingSvgCount = pendingBtn ? pendingBtn.querySelectorAll('svg').length : 0;
+        window.BentoModal.close(true);
+        await wait(260);
+
+        // ---- 7. 6 图打卡 ----
+        window.switchPage('home');
+        window.setAppTheme('light');
+        window.BentoModal.open('mealFinish');
+        await wait(420);
+        const logoRes = await fetch('/assets/images/app-logo-chef-bear.webp');
+        const blob = await logoRes.blob();
+        const files = Array.from({ length: 6 }, (_, i) => new File([blob], 't2-photo-' + (i + 1) + '.webp', { type: 'image/webp' }));
+        await window.onMealFinishPhotosSelected({ target: { files, value: '' } });
+        await wait(500);
+        const strip = document.getElementById('mfPhotoStrip');
+        const stripHeight = strip ? strip.getBoundingClientRect().height : 0;
+        const gridCols = strip ? getComputedStyle(strip).gridTemplateColumns.split(' ').filter(Boolean).length : 0;
+        const thumbCards = strip ? strip.querySelectorAll('.po-thumb-card').length : 0;
+        const coverPill = strip ? strip.querySelector('.po-cover-pill') : null;
+        const coverRect = coverPill ? coverPill.getBoundingClientRect() : null;
+        const coverPillVisible = !!coverRect && coverRect.width > 0 && coverRect.height > 0;
+        const rmEl = strip ? strip.querySelector('.po-thumb-rm') : null;
+        const rmWidth = rmEl ? rmEl.getBoundingClientRect().width : 0;
+        const notesEl = document.getElementById('mfNotesInput');
+        const previewEl = document.getElementById('mfDeductPreview');
+        const body = document.querySelector('#modalMealFinish .m4-body');
+        const foot = document.querySelector('#modalMealFinish .m4-foot');
+        const previewVisible =
+          !!previewEl && !previewEl.classList.contains('hidden') && (previewEl.textContent || '').trim().length > 0;
+        const reach = (el) => {
+          if (!el || !body || !foot || el.classList.contains('hidden')) return false;
+          const r = el.getBoundingClientRect();
+          const b = body.getBoundingClientRect();
+          const f = foot.getBoundingClientRect();
+          return r.height > 0 && r.bottom <= f.top + 1 && r.bottom > b.top && r.top < f.top;
+        };
+        if (body) {
+          body.scrollTop = 0;
+          await wait(50);
+        }
+        const notesAccessible = reach(notesEl);
+        if (body) {
+          body.scrollTop = body.scrollHeight;
+          await wait(50);
+        }
+        const previewAccessible = reach(previewEl);
+        window.BentoModal.close(true);
+        await wait(120);
+        window.BentoService.pantry.data = savedPantry;
+
+        // ---- 8. 首页冷启动空态按钮不得裸奔 ----
+        window.renderEatShortlistDom([]);
+        await wait(60);
+        const coldBtn = document.querySelector('#eatShortlistContainer .m5-empty-actions > .lip-button');
+        const coldRect = coldBtn ? coldBtn.getBoundingClientRect() : null;
+        const coldCtaStyled =
+          !!coldBtn &&
+          !!coldRect &&
+          coldRect.height >= 40 &&
+          coldRect.width >= 220 &&
+          coldBtn.scrollWidth <= coldBtn.clientWidth + 1;
+
+        return {
+          expiredPipShown,
+          expiredPipHasWarning,
+          expiredPipNotToday,
+          expiredPipNoEatPrompt,
+          expiredNotInHits,
+          heroCardOk,
+          shortlistRowsCount,
+          rowsCardOk,
+          heroSelected,
+          rowsSelected,
+          toneOk,
+          heroAddWidth,
+          rowAddMinWidth,
+          albumVisualHeight,
+          chipOverlapsIcon,
+          chipOverlapsFav,
+          seamSize,
+          seamBottomGap,
+          storeCardRound,
+          storeHasShell,
+          storeAddWidth,
+          storeMetaWrapOk,
+          storeHoursOk,
+          initialAll,
+          fridgeStackedOk,
+          expBtnActive,
+          otherBtnsInactive,
+          expiredFilteredOut,
+          filterCleared,
+          allRestored,
+          titleClamp,
+          titleWrapOk,
+          sepHidden,
+          noBlankIconCircle,
+          pendingBeforeLabel,
+          pendingBeforeIcon,
+          pendingAfterLabel,
+          pendingAfterIcon,
+          pendingNoPlus,
+          pendingNoRawTwice,
+          pendingSvgCount,
+          stripHeight,
+          gridCols,
+          thumbCards,
+          coverPillVisible,
+          rmWidth,
+          previewVisible,
+          notesAccessible,
+          previewAccessible,
+          coldCtaStyled,
+          toolsOwnedOk,
+          toolsMissingOk,
+        };
+      })()`);
+
+    console.info(`[chromium-safe-area] T-002 实际值 ${JSON.stringify(res)}`);
+    expect(res.expiredPipShown, '只有过期食材时必须显示过期安全提醒').toBe(true);
+    expect(res.expiredPipHasWarning, '过期提醒必须包含「已过期」与「检查处理」').toBe(true);
+    expect(res.expiredPipNotToday, '过期提醒严禁误标为「今天到期」').toBe(true);
+    expect(res.expiredPipNoEatPrompt, '过期提醒严禁出现「先吃掉」引导').toBe(true);
+    expect(res.expiredNotInHits, 'v3InspectRecipe 临期命中严禁包含过期食材').toBe(true);
+
+    expect(res.heroCardOk, '首页短名单 Hero 卡必须有圆角与投影').toBe(true);
+    expect(res.shortlistRowsCount).toBe(3);
+    expect(res.rowsCardOk, '首页短名单 3 行卡片必须有圆角与投影').toBe(true);
+    expect(res.heroSelected, 'Hero 已加入待吃必须高亮选中态').toBe(true);
+    expect(res.rowsSelected, '短名单中已加入待吃的行必须高亮选中态').toBe(true);
+    expect(res.toneOk, '短名单每行餐盘瓷砖必须有暖调 tone 类').toBe(true);
+    expect(res.heroAddWidth, 'Hero 加待吃按钮必须有可点击尺寸').toBeGreaterThanOrEqual(28);
+    expect(res.rowAddMinWidth, '短名单行加待吃按钮必须有可点击尺寸').toBeGreaterThanOrEqual(28);
+
+    expect(res.albumVisualHeight, '画册卡片视觉区必须有高度').toBeGreaterThanOrEqual(90);
+    expect(res.chipOverlapsIcon, '状态徽章严禁与菜品图标重叠').toBe(false);
+    expect(res.chipOverlapsFav, '状态徽章严禁与收藏按钮重叠').toBe(false);
+    expect(res.seamSize.width, '画册加菜圆钮宽度不得裸奔').toBeGreaterThanOrEqual(28);
+    expect(res.seamSize.height, '画册加菜圆钮高度不得裸奔').toBeGreaterThanOrEqual(28);
+    expect(res.seamBottomGap, '画册加菜圆钮必须贴近视觉区底边').toBeGreaterThanOrEqual(0);
+    expect(res.seamBottomGap, '画册加菜圆钮不得远离视觉区底边').toBeLessThanOrEqual(20);
+    expect(res.storeCardRound, '外卖店铺卡必须有圆角').toBe(true);
+    expect(res.storeHasShell, '外卖店铺卡必须包含 st-top/st-thumb/st-main 壳层').toBe(true);
+    expect(res.storeAddWidth, '外卖店铺卡加待吃按钮必须有可点击尺寸').toBeGreaterThanOrEqual(28);
+    expect(res.storeMetaWrapOk, '店铺卡 metadata 必须换行完整展示而不是省略截断').toBe(true);
+    expect(res.storeHoursOk, '店铺卡营业时间必须完整展示在独立时钟行且不溢出').toBe(true);
+
+    expect(res.initialAll, '冰箱统计卡初始必须全部未选中且 aria-pressed=false').toBe(true);
+    expect(res.fridgeStackedOk, '冰箱统计卡数字与标签必须上下分层且字号有层级').toBe(true);
+    expect(res.expBtnActive, '点击临期统计卡必须进入选中态').toBe(true);
+    expect(res.otherBtnsInactive, '点击临期统计卡后其余统计卡必须保持未选中').toBe(true);
+    expect(res.expiredFilteredOut, '临期筛选必须过滤掉已过期食材并保留临期食材').toBe(true);
+    expect(res.filterCleared, '再次点击临期统计卡必须清空筛选态').toBe(true);
+    expect(res.allRestored, '清空筛选后必须恢复展示过期与临期食材').toBe(true);
+
+    expect(res.titleClamp, '店铺详情标题必须启用 2 行截断').toBe(true);
+    expect(res.titleWrapOk, '店铺详情标题必须允许正常换行').toBe(true);
+    expect(res.sepHidden, '店铺详情 metadata 分隔符必须永久隐藏').toBe(true);
+    expect(res.noBlankIconCircle, '无图标菜单项不得生成空白 m4-icon-tile').toBe(true);
+    expect(res.pendingBeforeLabel.includes('整店待吃'), '未加入待吃前按钮文案应为整店待吃').toBe(
+      true,
+    );
+    expect(res.pendingBeforeIcon, '未加入待吃前图标应为 plus').toBe('plus');
+    expect(res.pendingAfterLabel, '加入待吃后按钮文案应为已在待吃').toBe('已在待吃');
+    expect(res.pendingAfterIcon, '加入待吃后图标应为 check').toBe('check');
+    expect(res.pendingNoPlus, '加入待吃后不得残留 plus 图标').toBe(true);
+    expect(res.pendingNoRawTwice, '加入待吃后不得出现原始 +/✓ 文本重复').toBe(true);
+    expect(res.pendingSvgCount, '加入待吃按钮应挂载且仅挂载 1 枚 SVG 图标').toBe(1);
+
+    expect(res.stripHeight, '6 图打卡缩略条必须有可见高度').toBeGreaterThan(0);
+    expect(res.stripHeight, '6 图打卡缩略条高度不得超出 240px').toBeLessThanOrEqual(240);
+    expect(res.gridCols, '6 图打卡缩略条必须为 3 列网格').toBe(3);
+    expect(res.thumbCards, '6 图打卡必须渲染 6 个缩略卡').toBe(6);
+    expect(res.coverPillVisible, '首张照片必须显示封面角标').toBe(true);
+    expect(res.rmWidth, '照片删除按钮不得裸奔').toBeGreaterThanOrEqual(20);
+    expect(res.previewVisible, '本餐合并扣减预览必须显示且非空').toBe(true);
+    expect(res.notesAccessible, '滚动到顶部时心得输入框必须可访问且不被底栏遮挡').toBe(true);
+    expect(res.previewAccessible, '滚动到底部时扣减预览必须可访问且不被底栏遮挡').toBe(true);
+
+    expect(res.coldCtaStyled, '首页冷启动空态 CTA 必须有 m5-empty-actions 壳层且尺寸完整').toBe(
+      true,
+    );
+    expect(res.toolsOwnedOk, 'OWNED 工具必须显示厨房已有态').toBe(true);
+    expect(res.toolsMissingOk, 'MISSING 工具必须显示待添置未拥有态').toBe(true);
+  }, 120000);
+
+  interface T003ColdStart {
+    coldCards: number;
+    hasMascot: boolean;
+    hasMascotDisc: boolean;
+    title: string;
+    desc: string;
+    btnText: string;
+    btnBg: string;
+    plansChildren: number;
+    plansText: string;
+    pipHidden: boolean;
+    pipMode: string | null;
+  }
+  interface T003Daily {
+    pipVisible: boolean;
+    pipMode: string;
+    pipText: string;
+    plansText: string;
+    recommendHiddenBefore: boolean;
+    recommendHiddenAfter: boolean;
+    wheelActive: boolean;
+  }
+  interface T003Drawer {
+    groupCount: number;
+    groupTitles: string[];
+    itemCount: number;
+    footText: string;
+    tagLight: string;
+    tagDark: string;
+    dataTheme: string | null;
+    inkProbe: string;
+    inkSecondaryProbe: string;
+    inkDarkProbe: string;
+    inkSecondaryDarkProbe: string;
+    itemColorsLight: string[];
+    itemColorsDark: string[];
+    contrastLight: number;
+    contrastDark: number;
+  }
+  interface T003DrawerSmall {
+    scrollH: number;
+    clientH: number;
+    scrollW: number;
+    clientW: number;
+    labelOverflows: boolean;
+  }
+  interface T003Dock {
+    widths: number[];
+    fontSizes: string[];
+    lineHeights: string[];
+    paddings: string[];
+    nowrap: boolean;
+    labelOverflows: boolean;
+    labelHeights: number[];
+    labelLineHeights: number[];
+    dockHeight: number;
+    activeBg: string;
+    activeBorder: string;
+    activeShadow: string;
+    pillPointer: string;
+    pillVisible: boolean;
+    pillWidth: number;
+    tabWidth: number;
+  }
+  interface T003Copy {
+    triedBadge: string;
+    statsText: string;
+    settingsText: string;
+    dinersHelperText: string;
+    modalDinerText: string;
+    deactBtnText: string;
+    deactWrapHidden: boolean;
+  }
+  interface T003Gaps {
+    pendingSectionText: string;
+    deductPreviewText: string;
+    deductVisible: boolean;
+  }
+  interface T003Ai {
+    idsPresent: boolean;
+    labels: string[];
+    intro: string;
+    rowTopDiff: number;
+    footOverflow: number;
+    testHeight: number;
+    clearText: string;
+    clearTopDelta: number;
+    dialogOverflow: number;
+    docOverflow: number;
+  }
+  interface T003Form {
+    phoneClassOk: boolean;
+    phoneAlign: string;
+    hoursClassOk: boolean;
+    hoursAlign: string;
+    categoryValue: string;
+    categoryLabel: string;
+    categoryOverflow: number;
+    categoryChanged: string;
+    panelPadBottom: number;
+    toolsGap: number;
+    shoppingGap: number;
+    importText: string;
+    clearText: string;
+    bulkTopDiff: number;
+    bulkNowrap: boolean;
+    bulkOverflow: number;
+    docOverflow: number;
+  }
+  interface T003Root {
+    docOverflow: number;
+    drawerScrollH: number;
+    drawerClientH: number;
+    drawerScrollW: number;
+    drawerClientW: number;
+    labelOverflows: boolean;
+    pipInViewport: boolean;
+    bulkNowrap: boolean;
+    bulkOverflow: number;
+  }
+
+  // ==========================================================================
+  // T-003 真 Chrome 回归：冷启动单卡 / 常驻问候零空弹窗 / 抽屉主题标签与对比度 /
+  // 12px 底栏 / 去黑话动态静态 / AI 弹窗 / 表单左对齐 / 末行阴影 / 120% 根字号
+  // ==========================================================================
+  it('T-003 真冷启动单卡与常驻问候零空弹窗 + 抽屉标签对比度 + 12px 底栏 + 去黑话文案 + AI 弹窗/表单/末行阴影 + 120% 根字号', async () => {
+    if (!requireRuntime()) return;
+
+    await setDeviceMetrics(390, 844, true, 2);
+    await navigate(baseUrl);
+
+    // ---- A. 真冷启动单卡（初始空数据首屏） ----
+    const cold = await chrome!.ws.evaluate<T003ColdStart>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        window.setAppTheme('light');
+        window.switchPage('home');
+        await wait(140);
+        const cards = Array.from(
+          document.querySelectorAll('#eatShortlistContainer .m5-empty.home-cold-start-card'),
+        );
+        const mascot = cards[0]?.querySelector('.mascot-bear-img');
+        const btn = cards[0]?.querySelector('.m5-empty-actions > button.lip-button');
+        const pip = document.getElementById('eatPipNudge');
+        return {
+          coldCards: cards.length,
+          hasMascot: !!mascot && String(mascot.getAttribute('src') || '').includes('mascot-sprout-bear.webp'),
+          hasMascotDisc: !!cards[0]?.querySelector('.mascot-bear-disc'),
+          title: (cards[0]?.querySelector('.m5-empty-title')?.textContent || '').trim(),
+          desc: cards[0]?.querySelector('.m5-empty-desc')?.textContent || '',
+          btnText: (btn?.textContent || '').trim(),
+          btnBg: btn ? getComputedStyle(btn).backgroundColor : '',
+          plansChildren: document.getElementById('plansListContainer')?.children.length ?? -1,
+          plansText: document.getElementById('plansListContainer')?.textContent || '',
+          pipHidden: !!pip && pip.classList.contains('hidden'),
+          pipMode: pip && pip.dataset && 'mode' in pip.dataset ? pip.dataset.mode : null,
+        };
+      })()`);
+    console.info(`[chromium-safe-area] T-003 cold-start 实际值 ${JSON.stringify(cold)}`);
+    expect(cold.coldCards, '真冷启动首页必须有且只有 1 张小芽熊引导卡').toBe(1);
+    expect(cold.hasMascot, '冷启动引导卡必须含小芽熊 mascot 图').toBe(true);
+    expect(cold.hasMascotDisc, '冷启动引导卡必须含 .mascot-bear-disc').toBe(true);
+    expect(cold.title, '冷启动引导卡标题').toBe('欢迎来搭饭小馆');
+    expect(
+      cold.desc.includes('两步') && cold.desc.includes('点菜'),
+      '说明文案必须含「两步」与「点菜」',
+    ).toBe(true);
+    expect(cold.btnText, '冷启动 CTA 文案').toBe('去点菜逛逛');
+    expect(cold.btnBg, `冷启动 CTA 必须为统一深绿（实际 ${cold.btnBg}）`).toBe('rgb(31, 77, 64)');
+    expect(cold.plansChildren, '冷启动 #plansListContainer 必须清空（无第二张空卡）').toBe(0);
+    expect(cold.pipHidden, '冷启动 #eatPipNudge 必须带 hidden').toBe(true);
+    expect(cold.pipMode, '冷启动 #eatPipNudge 必须删除 dataset.mode').toBeNull();
+
+    // ---- B. 新鲜食材常驻问候 + 点击不弹空弹窗 ----
+    const daily = await chrome!.ws.evaluate<T003Daily>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const svc = window.BentoService;
+        svc.recipes.data = [
+          { id: 't3-r1', name: '番茄炒蛋', icon: '🍳', category: '快手家常', cookTimeMinutes: 15, favorite: true, ingredients: [], steps: [], tools: [] },
+          { id: 't3-r2', name: '青椒肉丝', icon: '🍳', category: '快手家常', cookTimeMinutes: 20, favorite: false, ingredients: [], steps: [], tools: [] },
+          { id: 't3-r3', name: '冬瓜汤', icon: '🍳', category: '清爽时蔬', cookTimeMinutes: 10, favorite: false, ingredients: [], steps: [], tools: [] },
+        ];
+        svc.stores.data = [
+          { id: 't3-s1', name: '巷口烧腊档', category: '粤式烧腊', price: 32, rating: 4.5, supportsTakeout: true, supportsDineIn: false, menuItems: [{ name: '招牌烧鹅饭', price: 32, isSignature: true }], favorite: false },
+          { id: 't3-s2', name: '老城川菜馆', category: '川湘小厨', price: 45, rating: 4.2, supportsTakeout: false, supportsDineIn: true, menuItems: [{ name: '水煮鱼', price: 45, isSignature: true }], favorite: false },
+        ];
+        svc.plans.data = [];
+        svc.pantry.data = [
+          { id: 't3-p1', name: '西蓝花', category: '蔬菜', stock: 500, unit: 'g', unitKey: 'GRAM', expireDaysLeft: 6, version: 1 },
+          { id: 't3-p2', name: '鲜牛奶', category: '蛋奶豆制', stock: 250, unit: 'ml', unitKey: 'MILLILITER', expireDaysLeft: 4, version: 1 },
+        ];
+        const pip = document.getElementById('eatPipNudge');
+        window.renderEatPipNudge();
+        window.renderEatShortlist(true);
+        window.renderPlans();
+        await wait(180);
+        const pipVisible = !!pip && !pip.classList.contains('hidden');
+        const pipMode = pip?.dataset.mode || '';
+        const pipText = document.getElementById('eatPipBubbleText')?.textContent || '';
+        const plansText = document.getElementById('plansListContainer')?.textContent || '';
+        const recommendModal = document.getElementById('modalPantryRecommend');
+        const recommendHiddenBefore = !!recommendModal && recommendModal.classList.contains('hidden');
+        pip?.click();
+        await wait(460);
+        const recommendHiddenAfter = !!recommendModal && recommendModal.classList.contains('hidden');
+        const wheelActive = document.getElementById('page-wheel')?.classList.contains('active') === true;
+        window.switchPage('home');
+        await wait(80);
+        return { pipVisible, pipMode, pipText, plansText, recommendHiddenBefore, recommendHiddenAfter, wheelActive };
+      })()`);
+    console.info(
+      `[chromium-safe-area] T-003 daily 实际值 ${JSON.stringify({
+        pipVisible: daily.pipVisible,
+        pipMode: daily.pipMode,
+        pipText: daily.pipText,
+        plansHasEmptyCard: daily.plansText.includes('待吃餐单还是空的'),
+        recommendHiddenBefore: daily.recommendHiddenBefore,
+        recommendHiddenAfter: daily.recommendHiddenAfter,
+        wheelActive: daily.wheelActive,
+      })}`,
+    );
+    expect(daily.pipVisible, '有新鲜在库食材时 #eatPipNudge 必须常驻可见').toBe(true);
+    expect(daily.pipMode, '日常问候态 dataset.mode 必须为 daily').toBe('daily');
+    expect(
+      daily.pipText.includes('冰箱食材都很新鲜') && daily.pipText.includes('转盘'),
+      `日常问候必须含「冰箱食材都很新鲜」与「转盘」（实际 ${daily.pipText}）`,
+    ).toBe(true);
+    expect(
+      daily.plansText.includes('待吃餐单还是空的'),
+      '非冷启动且无待吃餐单时必须保留「待吃餐单还是空的」空卡',
+    ).toBe(true);
+    expect(daily.recommendHiddenBefore, '点击前临期推荐弹窗必须处于隐藏态').toBe(true);
+    expect(daily.recommendHiddenAfter, 'daily 态点击 #eatPipNudge 绝不能弹出空临期弹窗').toBe(true);
+    expect(daily.wheelActive, 'daily 态点击 #eatPipNudge 必须切到转盘页').toBe(true);
+
+    // ---- C. 抽屉（390×844 浅色→深色：分组/6 项/底注/主题标签/墨色/对比度） ----
+    const drawer = await chrome!.ws.evaluate<T003Drawer>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        window.setAppTheme('light');
+        await wait(120);
+        window.toggleDrawer(true);
+        await wait(420);
+        const drawer = document.getElementById('mobileDrawerRoot');
+        const probe = document.createElement('span');
+        probe.style.display = 'none';
+        drawer.appendChild(probe);
+        const probeColor = (varName) => {
+          probe.style.color = 'var(' + varName + ')';
+          return getComputedStyle(probe).color;
+        };
+        const parseRgb = (str) => {
+          const m = String(str).match(/rgba?\\(([^)]+)\\)/);
+          if (!m) return null;
+          const parts = m[1].split(',').map((s) => Number(s.trim()));
+          return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };
+        };
+        const luminance = ({ r, g, b }) => {
+          const lin = (c) => {
+            const v = c / 255;
+            return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+          };
+          return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+        };
+        const contrast = (c1, c2) => {
+          if (!c1 || !c2) return 0;
+          const l1 = luminance(c1);
+          const l2 = luminance(c2);
+          return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+        };
+        const items = Array.from(drawer.querySelectorAll('.drawer-item'));
+        const inkProbe = probeColor('--color-ink');
+        const inkSecondaryProbe = probeColor('--color-ink-secondary');
+        const drawerBgProbe = probeColor('--color-drawer-bg');
+        const itemColorsLight = items.map((it) => getComputedStyle(it).color);
+        const bgLight = probeColor('--color-drawer-bg');
+        const contrastLight = contrast(parseRgb(itemColorsLight[0]), parseRgb(bgLight));
+        const tagLight = (document.getElementById('drawerThemeTag')?.textContent || '').trim();
+        window.toggleThemeFromDrawer();
+        await wait(480);
+        const dataTheme = document.documentElement.getAttribute('data-theme');
+        const tagDark = (document.getElementById('drawerThemeTag')?.textContent || '').trim();
+        const itemColorsDark = items.map((it) => getComputedStyle(it).color);
+        const bgDark = probeColor('--color-drawer-bg');
+        const inkDarkProbe = probeColor('--color-ink');
+        const inkSecondaryDarkProbe = probeColor('--color-ink-secondary');
+        const contrastDark = contrast(parseRgb(itemColorsDark[0]), parseRgb(bgDark));
+        window.toggleThemeFromDrawer();
+        await wait(320);
+        probe.remove();
+        return {
+          groupCount: drawer.querySelectorAll('.drawer-group').length,
+          groupTitles: Array.from(drawer.querySelectorAll('.drawer-group-title')).map((t) =>
+            (t.textContent || '').trim(),
+          ),
+          itemCount: items.length,
+          footText: (drawer.querySelector('.drawer-foot')?.textContent || '').trim(),
+          tagLight,
+          tagDark,
+          dataTheme,
+          inkProbe,
+          inkSecondaryProbe,
+          inkDarkProbe,
+          inkSecondaryDarkProbe,
+          itemColorsLight,
+          itemColorsDark,
+          contrastLight,
+          contrastDark,
+        };
+      })()`);
+    console.info(`[chromium-safe-area] T-003 drawer 实际值 ${JSON.stringify(drawer)}`);
+    expect(drawer.groupCount, '抽屉必须恰好 2 个 .drawer-group').toBe(2);
+    expect(
+      drawer.groupTitles.includes('厨房助手') && drawer.groupTitles.includes('家庭与设置'),
+      `分组标题必须为厨房助手/家庭与设置（实际 ${drawer.groupTitles.join('|')}）`,
+    ).toBe(true);
+    expect(drawer.itemCount, '抽屉必须精确 6 个 .drawer-item').toBe(6);
+    expect(
+      drawer.footText.includes('搭饭小馆 v3.0') && drawer.footText.includes('数据安全存于本机'),
+      `抽屉底注文案（实际 ${drawer.footText}）`,
+    ).toBe(true);
+    expect(drawer.tagLight, '浅色 #drawerThemeTag').toBe('浅色');
+    expect(
+      drawer.itemColorsLight.every((c) => c === drawer.inkProbe),
+      '浅色 drawer-item 文字颜色必须精确等于 --color-ink 探针',
+    ).toBe(true);
+    expect(
+      drawer.itemColorsLight.every((c) => c !== drawer.inkSecondaryProbe),
+      '浅色 drawer-item 文字颜色严禁为 --color-ink-secondary',
+    ).toBe(true);
+    expect(
+      drawer.contrastLight,
+      `浅色 drawer-item 对比度 ${drawer.contrastLight}`,
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(drawer.dataTheme, 'toggleThemeFromDrawer 后必须 data-theme=dark').toBe('dark');
+    expect(drawer.tagDark, '深色 #drawerThemeTag').toBe('深色');
+    expect(
+      drawer.itemColorsDark.every((c) => c === drawer.inkDarkProbe),
+      '深色 drawer-item 文字颜色仍必须等于深色主题下的 --color-ink 探针',
+    ).toBe(true);
+    expect(
+      drawer.itemColorsDark.every((c) => c !== drawer.inkSecondaryDarkProbe),
+      '深色 drawer-item 文字颜色严禁为深色主题下的 --color-ink-secondary',
+    ).toBe(true);
+    expect(
+      drawer.contrastDark,
+      `深色 drawer-item 对比度 ${drawer.contrastDark}`,
+    ).toBeGreaterThanOrEqual(4.5);
+
+    // ---- D. 360×740 抽屉零滚动 + label 无截断 ----
+    await setDeviceMetrics(360, 740, true, 2);
+    const drawerSmall = await chrome!.ws.evaluate<T003DrawerSmall>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        await wait(200);
+        window.toggleDrawer(true);
+        await wait(420);
+        await wait(80);
+        const drawer = document.getElementById('mobileDrawerRoot');
+        const labels = Array.from(drawer.querySelectorAll('.drawer-item-label'));
+        const out = {
+          scrollH: drawer.scrollHeight,
+          clientH: drawer.clientHeight,
+          scrollW: drawer.scrollWidth,
+          clientW: drawer.clientWidth,
+          labelOverflows: labels.some((l) => l.scrollWidth > l.clientWidth + 1),
+        };
+        window.toggleDrawer(false);
+        await wait(360);
+        return out;
+      })()`);
+    console.info(`[chromium-safe-area] T-003 drawer-small 实际值 ${JSON.stringify(drawerSmall)}`);
+    expect(
+      drawerSmall.scrollH,
+      `360×740 抽屉 scrollHeight=${drawerSmall.scrollH} 不得超过 clientHeight+1`,
+    ).toBeLessThanOrEqual(drawerSmall.clientH + 1);
+    expect(
+      drawerSmall.scrollW,
+      `360×740 抽屉 scrollWidth=${drawerSmall.scrollW}`,
+    ).toBeLessThanOrEqual(drawerSmall.clientW + 1);
+    expect(drawerSmall.labelOverflows, '360×740 所有 drawer-item-label 不得截断').toBe(false);
+
+    // ---- E. 底栏 12px + 4 格均分 + 弹簧片 ----
+    await setDeviceMetrics(360, 800, true, 2);
+    const dock = await chrome!.ws.evaluate<T003Dock>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        window.switchPage('home');
+        await wait(140);
+        const tabs = Array.from(document.querySelectorAll('.mobile-floating-dock .dock-tab'));
+        const widths = tabs.map((t) => Math.round(t.getBoundingClientRect().width * 100) / 100);
+        const labelList = tabs.map((t) => t.querySelector('.dock-tab-label'));
+        const active = document.querySelector('.mobile-floating-dock .dock-tab.active');
+        const pill = document.getElementById('dockActivePill');
+        return {
+          widths,
+          fontSizes: tabs.map((t) => getComputedStyle(t).fontSize),
+          lineHeights: tabs.map((t) => getComputedStyle(t).lineHeight),
+          paddings: tabs.map((t) => getComputedStyle(t).padding),
+          nowrap: labelList.every((l) => getComputedStyle(l).whiteSpace === 'nowrap'),
+          labelOverflows: labelList.some((l) => l.scrollWidth > l.clientWidth + 1),
+          labelHeights: labelList.map((l) => l.getBoundingClientRect().height),
+          labelLineHeights: labelList.map((l) => Number.parseFloat(getComputedStyle(l).lineHeight) || 0),
+          dockHeight: document.querySelector('.mobile-floating-dock').getBoundingClientRect().height,
+          activeBg: active ? getComputedStyle(active).backgroundColor : '',
+          activeBorder: active ? getComputedStyle(active).borderTopColor : '',
+          activeShadow: active ? getComputedStyle(active).boxShadow : '',
+          pillPointer: pill ? getComputedStyle(pill).pointerEvents : '',
+          pillVisible: pill ? pill.classList.contains('is-visible') : false,
+          pillWidth: pill ? pill.getBoundingClientRect().width : 0,
+          tabWidth: active ? active.getBoundingClientRect().width : 0,
+        };
+      })()`);
+    console.info(`[chromium-safe-area] T-003 dock 实际值 ${JSON.stringify(dock)}`);
+    expect(dock.widths.length, '底栏必须 4 格').toBe(4);
+    expect(
+      Math.max(...dock.widths) - Math.min(...dock.widths),
+      `4 格宽度差 ${Math.max(...dock.widths) - Math.min(...dock.widths)}`,
+    ).toBeLessThanOrEqual(1);
+    expect(
+      dock.fontSizes.every((f) => f === '12px'),
+      'dock-tab 字号必须 12px',
+    ).toBe(true);
+    expect(
+      dock.lineHeights.every((v) => v === '14.4px'),
+      'dock-tab line-height 必须 1.2（12px→14.4px）',
+    ).toBe(true);
+    expect(dock.nowrap, 'dock label 必须 nowrap').toBe(true);
+    expect(dock.labelOverflows, 'dock label 不得横向溢出').toBe(false);
+    expect(
+      dock.labelHeights.every((h, i) => h <= dock.labelLineHeights[i] + 1.5),
+      `dock label 高度不得超 lineHeight+1.5（${dock.labelHeights.join('/')} vs ${dock.labelLineHeights.join('/')}）`,
+    ).toBe(true);
+    expect(dock.dockHeight, `dock 高度 ${dock.dockHeight}`).toBeGreaterThanOrEqual(61);
+    expect(dock.activeBg, 'active dock-tab 背景必须透明').toBe('rgba(0, 0, 0, 0)');
+    expect(dock.activeBorder, 'active dock-tab 边框必须透明').toBe('rgba(0, 0, 0, 0)');
+    expect(dock.activeShadow, 'active dock-tab 必须无阴影').toBe('none');
+    expect(dock.pillPointer, '#dockActivePill 必须 pointer-events:none').toBe('none');
+    expect(dock.pillVisible, '#dockActivePill 必须带 is-visible').toBe(true);
+    expect(
+      Math.abs(dock.pillWidth - dock.tabWidth),
+      `弹簧片宽度差 ${Math.abs(dock.pillWidth - dock.tabWidth)}`,
+    ).toBeLessThanOrEqual(3);
+
+    // ---- F1. 去黑话动态（taste-stats stub → 归一化徽章/统计页文案） ----
+    const copy = await chrome!.ws.evaluate<T003Copy>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const rawFetch = window.fetch.bind(window);
+        window.fetch = async (input, init) => {
+          const url = typeof input === 'string' ? input : String(input?.url || '');
+          if (url.includes('/api/v1/taste-stats')) {
+            return new Response(JSON.stringify({
+              success: true,
+              data: {
+                weekRange: { start: '2026-12-21', end: '2026-12-27' },
+                homeCookCount: 2,
+                eatOutCount: 1,
+                totalMeals: 3,
+                triedRecipeCount: 2,
+                totalRecipeCount: 5,
+                triedStoreCount: 1,
+                totalStoreCount: 4,
+                favoriteTotalCount: 4,
+                photoRecordCount: 2,
+                topRecipes: [{ id: 'r1', name: '番茄牛腩煲', count: 3, category: '暖胃炖菜' }],
+                topStores: [{ id: 's1', name: '巷口烧腊档', count: 2, category: '粤式简餐' }],
+                untriedRecipes: [{ id: 'r2', name: '清蒸鲈鱼', category: '鲜美水产' }],
+                untriedStores: [{ id: 's2', name: '老城川菜馆', category: '川湘小厨' }],
+                weekBars: [
+                  { date: '2026-12-21', label: '周一', isToday: false, homeCount: 1, eatOutCount: 0, total: 1 },
+                  { date: '2026-12-22', label: '周二', isToday: true, homeCount: 1, eatOutCount: 1, total: 2 },
+                  { date: '2026-12-23', label: '周三', isToday: false, homeCount: 0, eatOutCount: 0, total: 0 },
+                  { date: '2026-12-24', label: '周四', isToday: false, homeCount: 0, eatOutCount: 0, total: 0 },
+                  { date: '2026-12-25', label: '周五', isToday: false, homeCount: 0, eatOutCount: 0, total: 0 },
+                  { date: '2026-12-26', label: '周六', isToday: false, homeCount: 0, eatOutCount: 0, total: 0 },
+                  { date: '2026-12-27', label: '周日', isToday: false, homeCount: 0, eatOutCount: 0, total: 0 },
+                ],
+                photoWall: [],
+              },
+            }), { status: 200, headers: { 'content-type': 'application/json' } });
+          }
+          return rawFetch(input, init);
+        };
+        window.switchPage('stats');
+        await wait(320);
+        const triedBadge = (document.getElementById('tasteStatsTriedBadge')?.textContent || '').trim();
+        const statsText = document.getElementById('page-stats')?.textContent || '';
+        window.fetch = rawFetch;
+        window.switchPage('security');
+        await wait(140);
+        const settingsText = document.getElementById('page-settings')?.textContent || '';
+        window.switchPage('diners');
+        await wait(180);
+        const dinersHelperText = document.getElementById('page-settings')?.textContent || '';
+        window.BentoModal.open('dinerForm', 'd-1');
+        await wait(180);
+        const modalDinerText = document.getElementById('modalDinerForm')?.textContent || '';
+        const deactBtnText = (document.getElementById('dinerFormDeactivateBtn')?.textContent || '').trim();
+        const deactWrapHidden = document.getElementById('dinerFormDeactivateWrap')?.classList.contains('hidden');
+        window.BentoModal.close(true);
+        await wait(160);
+        return { triedBadge, statsText, settingsText, dinersHelperText, modalDinerText, deactBtnText, deactWrapHidden };
+      })()`);
+    console.info(
+      `[chromium-safe-area] T-003 copy 实际值 ${JSON.stringify({
+        triedBadge: copy.triedBadge,
+        statsHasUntried: copy.statsText.includes('收藏还没吃过'),
+        statsHasPhoto: copy.statsText.includes('餐桌实拍照片'),
+        statsBadWords: ['已拔草', '收藏未拔草', '实拍拍立得'].filter((w) =>
+          copy.statsText.includes(w),
+        ),
+        settingsHasBackup: copy.settingsText.includes(
+          '导出全部菜谱、记录与照片到本地备份，或从备份恢复',
+        ),
+        settingsHasOffline: copy.settingsText.includes('离线账本'),
+        dinersHasTogether: copy.dinersHelperText.includes('一起吃饭'),
+        dinersHasTongCan: copy.dinersHelperText.includes('同餐'),
+        modalHasTogetherCook: copy.modalDinerText.includes('一起吃饭（开启后自动避开 TA 的忌口）'),
+        modalHasTogetherOff: copy.modalDinerText.includes('移出一起吃饭（停用并清空忌口）'),
+        modalHasTongCan: copy.modalDinerText.includes('同餐'),
+        deactBtnText: copy.deactBtnText,
+        deactWrapHidden: copy.deactWrapHidden,
+      })}`,
+    );
+    expect(copy.triedBadge, `统计页徽章实际值「${copy.triedBadge}」`).toBe('已吃过 3 样美味');
+    expect(copy.statsText.includes('收藏还没吃过'), '统计页必须含「收藏还没吃过」').toBe(true);
+    expect(copy.statsText.includes('餐桌实拍照片'), '统计页必须含「餐桌实拍照片」').toBe(true);
+    expect(
+      ['已拔草', '收藏未拔草', '实拍拍立得'].filter((w) => copy.statsText.includes(w)),
+      '统计页严禁残留旧词',
+    ).toEqual([]);
+    expect(
+      copy.settingsText.includes('导出全部菜谱、记录与照片到本地备份，或从备份恢复'),
+      '备份说明文案',
+    ).toBe(true);
+    expect(copy.settingsText.includes('离线账本'), '设置页严禁残留「离线账本」').toBe(false);
+    expect(copy.dinersHelperText.includes('一起吃饭'), '饭友 helper 必须含「一起吃饭」').toBe(true);
+    expect(copy.dinersHelperText.includes('同餐'), '饭友 helper 严禁残留「同餐」').toBe(false);
+    expect(
+      copy.modalDinerText.includes('一起吃饭（开启后自动避开 TA 的忌口）'),
+      '编辑饭友弹窗必须含「一起吃饭（开启后自动避开 TA 的忌口）」',
+    ).toBe(true);
+    expect(
+      copy.modalDinerText.includes('移出一起吃饭（停用并清空忌口）') ||
+        copy.deactBtnText.includes('移出一起吃饭（停用并清空忌口）'),
+      '停用按钮必须为「移出一起吃饭（停用并清空忌口）」',
+    ).toBe(true);
+    expect(copy.deactBtnText.includes('同餐'), '#dinerFormDeactivateBtn 严禁残留「同餐」').toBe(
+      false,
+    );
+
+    // ---- F2. 还缺： / 本次预计扣减 ----
+    const gaps = await chrome!.ws.evaluate<T003Gaps>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const svc = window.BentoService;
+        svc.recipes.data = [
+          { id: 't3-r1', name: '番茄炒蛋', icon: '🍳', category: '快手家常', cookTimeMinutes: 15, favorite: true, ingredients: [{ ingredientId: 't3-p-none', name: '番茄', quantity: 200, unit: 'GRAM', amount: '200g' }], steps: [], tools: [] },
+          { id: 't3-r2', name: '西蓝花小炒', icon: '🍳', category: '清爽时蔬', cookTimeMinutes: 10, favorite: false, ingredients: [{ ingredientId: 't3-p1', name: '西蓝花', quantity: 300, unit: 'GRAM', amount: '300g' }], steps: [], tools: [] },
+        ];
+        svc.pantry.data = [
+          { id: 't3-p1', name: '西蓝花', category: '蔬菜', stock: 500, unit: 'g', unitKey: 'GRAM', expireDaysLeft: 6, version: 1 },
+        ];
+        svc.plans.data = [
+          { id: 't3-free', date: '9999-12-31', slot: '自由', isFreePending: true, isCompleted: false, planItems: [
+            { itemType: 'RECIPE', recipeId: 't3-r1', title: '番茄炒蛋' },
+            { itemType: 'RECIPE', recipeId: 't3-r2', title: '西蓝花小炒' },
+          ] },
+        ];
+        window.switchPage('home');
+        window.renderPlans();
+        await wait(200);
+        const pendingSectionText = document.getElementById('pendingMealSection')?.textContent || '';
+        window.BentoModal.open('mealFinish');
+        await wait(420);
+        const deductPreviewText = document.getElementById('mfDeductPreview')?.textContent || '';
+        const deductVisible = !document.getElementById('mfDeductPreview')?.classList.contains('hidden');
+        window.BentoModal.close(true);
+        await wait(140);
+        return { pendingSectionText, deductPreviewText, deductVisible };
+      })()`);
+    console.info(
+      `[chromium-safe-area] T-003 gaps 实际值 ${JSON.stringify({
+        pendingHasQue: gaps.pendingSectionText.includes('还缺：'),
+        pendingHasJing: gaps.pendingSectionText.includes('净缺料：'),
+        deductVisible: gaps.deductVisible,
+        deductText: gaps.deductPreviewText.slice(0, 60),
+        deductHasKou: gaps.deductPreviewText.includes('本次预计扣减'),
+        deductHasKuai: gaps.deductPreviewText.includes('优先用快到期的'),
+        deductHasFefo: gaps.deductPreviewText.includes('FEFO'),
+      })}`,
+    );
+    expect(gaps.pendingSectionText.includes('还缺：'), '待吃餐单必须含「还缺：」').toBe(true);
+    expect(gaps.pendingSectionText.includes('净缺料：'), '待吃餐单严禁残留「净缺料：」').toBe(
+      false,
+    );
+    expect(gaps.deductVisible, '打卡弹窗扣减预览必须可见').toBe(true);
+    expect(
+      gaps.deductPreviewText.includes('本次预计扣减') &&
+        gaps.deductPreviewText.includes('优先用快到期的'),
+      `扣减预览必须为「本次预计扣减 N 项冰箱食材（优先用快到期的）」（实际 ${gaps.deductPreviewText.slice(0, 40)}）`,
+    ).toBe(true);
+    expect(gaps.deductPreviewText.includes('FEFO'), '扣减预览严禁残留「FEFO」').toBe(false);
+
+    // ---- G. AI 配置弹窗 ----
+    const aiCfg = await chrome!.ws.evaluate<T003Ai>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        window.BentoModal.open('aiConfig');
+        await wait(240);
+        const ids = ['aiCfgBaseUrl', 'aiCfgKey', 'aiCfgKeyToggle', 'aiCfgModel', 'aiCfgFetchBtn', 'aiCfgModelList', 'aiCfgTestResult', 'aiCfgTestBtn', 'aiCfgClearBtn', 'aiCfgSaveBtn'];
+        const idsPresent = ids.every((id) => !!document.getElementById(id));
+        const modal = document.getElementById('modalAiConfig');
+        const labels = Array.from(modal.querySelectorAll('.m4-field > label.m4-label')).map((l) =>
+          (l.textContent || '').trim(),
+        );
+        const intro = (modal.querySelector('.ai-cfg-intro')?.textContent || '').trim();
+        const footRow = modal.querySelector('.m4-foot-row');
+        const testBtn = document.getElementById('aiCfgTestBtn');
+        const saveBtn = document.getElementById('aiCfgSaveBtn');
+        const clearBtn = document.getElementById('aiCfgClearBtn');
+        const rowTopDiff =
+          testBtn && saveBtn
+            ? Math.abs(testBtn.getBoundingClientRect().top - saveBtn.getBoundingClientRect().top)
+            : 999;
+        const footOverflow = footRow ? footRow.scrollWidth - footRow.clientWidth : 0;
+        const testHeight = testBtn ? testBtn.getBoundingClientRect().height : 0;
+        const dialog = modal.querySelector('.modal-dialog');
+        const clearTopDelta =
+          testBtn && saveBtn && clearBtn
+            ? clearBtn.getBoundingClientRect().top -
+              Math.max(testBtn.getBoundingClientRect().bottom, saveBtn.getBoundingClientRect().bottom)
+            : 999;
+        const result = {
+          idsPresent,
+          labels,
+          intro,
+          rowTopDiff,
+          footOverflow,
+          testHeight,
+          clearText: (clearBtn?.textContent || '').trim(),
+          clearTopDelta,
+          dialogOverflow: dialog ? dialog.scrollWidth - dialog.clientWidth : 0,
+          docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        };
+        window.BentoModal.close(true);
+        await wait(160);
+        return result;
+      })()`);
+    console.info(`[chromium-safe-area] T-003 ai-cfg 实际值 ${JSON.stringify(aiCfg)}`);
+    expect(aiCfg.idsPresent, 'AI 弹窗所有原 ID 必须保留').toBe(true);
+    expect(aiCfg.labels, `三 label 实际 ${aiCfg.labels.join(' | ')}`).toEqual([
+      '接口地址（Base URL）',
+      '访问密钥（API Key）',
+      '模型名称（Model）',
+    ]);
+    expect(aiCfg.intro, 'AI 弹窗 intro 文案').toBe('配置一次即可对话和识别菜谱，密钥仅存在本机');
+    expect(aiCfg.rowTopDiff, `测试连接/保存配置 top 差 ${aiCfg.rowTopDiff}`).toBeLessThanOrEqual(
+      1.5,
+    );
+    expect(aiCfg.footOverflow, 'm4-foot-row 不得横向溢出').toBeLessThanOrEqual(1);
+    expect(aiCfg.testHeight, `主按钮高度 ${aiCfg.testHeight}`).toBeGreaterThanOrEqual(44);
+    expect(aiCfg.clearText, '#aiCfgClearBtn 文案').toBe('清空配置');
+    expect(aiCfg.clearTopDelta, `清空配置 top 差 ${aiCfg.clearTopDelta}`).toBeGreaterThanOrEqual(1);
+    expect(aiCfg.dialogOverflow, 'modal-dialog 内容不得横向溢出').toBeLessThanOrEqual(2);
+    expect(aiCfg.docOverflow, 'AI 弹窗打开时无文档横向溢出').toBeLessThanOrEqual(1);
+
+    // ---- H. 表单左对齐 + 分类初态 + 批量按钮 + 末行阴影 ----
+    await chrome!.ws.evaluate<void>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const svc = window.BentoService;
+        svc.tools.data = [
+          { id: 't3-t1', name: '铸铁锅', status: '良好' },
+          { id: 't3-t2', name: '空气炸锅', status: '待补全' },
+          { id: 't3-t3', name: '平底锅', status: '良好' },
+          { id: 't3-t4', name: '蒸锅', status: '待补全' },
+        ];
+        svc.shopping.data = [
+          { id: 't3-sh1', name: '青椒', amount: '2 个', isChecked: false },
+          { id: 't3-sh2', name: '牛肉', amount: '300g', isChecked: true },
+          { id: 't3-sh3', name: '生姜', amount: '1 块', isChecked: false },
+        ];
+        window.renderTools();
+        window.renderShoppingList();
+        await wait(100);
+      })()`);
+    const form = await chrome!.ws.evaluate<T003Form>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        window.switchPage('utensils');
+        window.setUtensilsSegment('tools');
+        await wait(160);
+        const panel = document.getElementById('page-utensils');
+        panel.scrollTop = panel.scrollHeight;
+        await wait(60);
+        const panelPadBottom = Number.parseFloat(getComputedStyle(panel).paddingBottom) || 0;
+        const lastTile = document.querySelector('#toolsCardGrid .tool-tile:last-child');
+        const toolsGap = lastTile ? panel.getBoundingClientRect().bottom - lastTile.getBoundingClientRect().bottom : -999;
+        window.switchPage('shopping');
+        await wait(160);
+        const shopPanel = document.getElementById('page-shopping');
+        shopPanel.scrollTop = shopPanel.scrollHeight;
+        await wait(60);
+        const lastCard = document.querySelector('#shoppingListContainer > *:last-child');
+        const shoppingGap = lastCard ? shopPanel.getBoundingClientRect().bottom - lastCard.getBoundingClientRect().bottom : -999;
+        const importBtn = document.getElementById('btnShoppingImport');
+        const clearBtn = document.getElementById('btnShoppingClear');
+        const importText = (importBtn?.textContent || '').trim();
+        const clearText = (clearBtn?.textContent || '').trim();
+        const bulkTopDiff =
+          importBtn && clearBtn
+            ? Math.abs(importBtn.getBoundingClientRect().top - clearBtn.getBoundingClientRect().top)
+            : 999;
+        const bulkNowrap = [importBtn, clearBtn].every((b) => getComputedStyle(b).whiteSpace === 'nowrap');
+        const bulkOverflow = [importBtn, clearBtn].every((b) => b.scrollWidth <= b.clientWidth + 1) ? 0 : 1;
+        const docOverflow = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+        window.BentoModal.open('storeForm');
+        await wait(200);
+        const phone = document.getElementById('formStorePhone');
+        const hours = document.getElementById('formStoreHours');
+        const phoneClassOk = !!phone && !phone.classList.contains('m4-number');
+        const phoneAlign = phone ? getComputedStyle(phone).textAlign : '';
+        const hoursClassOk = !!hours && !hours.classList.contains('m4-number');
+        const hoursAlign = hours ? getComputedStyle(hours).textAlign : '';
+        window.BentoModal.close(true);
+        await wait(160);
+        window.BentoModal.open('recipeForm');
+        await wait(200);
+        const category = document.getElementById('formRecipeCategory');
+        const categoryValue = category ? category.value : '';
+        const categoryLabel =
+          category && category.selectedOptions[0] ? category.selectedOptions[0].textContent.trim() : '';
+        const categoryOverflow = category ? category.scrollWidth - category.clientWidth : 0;
+        if (category) {
+          category.value = '暖胃炖菜';
+          category.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        await wait(80);
+        const categoryChanged = category ? category.value : '';
+        window.BentoModal.close(true);
+        await wait(160);
+        return {
+          phoneClassOk, phoneAlign, hoursClassOk, hoursAlign,
+          categoryValue, categoryLabel, categoryOverflow, categoryChanged,
+          panelPadBottom, toolsGap, shoppingGap,
+          importText, clearText, bulkTopDiff, bulkNowrap, bulkOverflow, docOverflow,
+        };
+      })()`);
+    console.info(`[chromium-safe-area] T-003 form 实际值 ${JSON.stringify(form)}`);
+    expect(
+      form.phoneClassOk && form.hoursClassOk,
+      '#formStorePhone/#formStoreHours 不得残留 m4-number',
+    ).toBe(true);
+    expect(
+      form.phoneAlign !== 'right' && form.hoursAlign !== 'right',
+      `电话/营业时间必须左对齐（${form.phoneAlign}/${form.hoursAlign}）`,
+    ).toBe(true);
+    expect(form.categoryValue, '#formRecipeCategory 初态 value 必须为空串').toBe('');
+    expect(form.categoryLabel, '#formRecipeCategory 初态首 option 文案').toBe('请选择分类');
+    expect(form.categoryOverflow, '#formRecipeCategory 不得横向溢出').toBeLessThanOrEqual(1);
+    expect(form.categoryChanged, '#formRecipeCategory 赋值「暖胃炖菜」后 value 必须正常变化').toBe(
+      '暖胃炖菜',
+    );
+    expect(
+      form.panelPadBottom,
+      `.view-panel paddingBottom ${form.panelPadBottom}`,
+    ).toBeGreaterThanOrEqual(3);
+    expect(
+      form.toolsGap,
+      `工具页末行阴影不被裁：panel.bottom - tile.bottom = ${form.toolsGap}（3px 阴影设计，允许 0.5px 亚像素舍入）`,
+    ).toBeGreaterThanOrEqual(2.5);
+    expect(
+      form.shoppingGap,
+      `备料页末卡阴影不被裁：panel.bottom - card.bottom = ${form.shoppingGap}（3px 阴影设计，允许 0.5px 亚像素舍入）`,
+    ).toBeGreaterThanOrEqual(2.5);
+    expect(
+      form.importText.includes('买完了，放进冰箱 (1)'),
+      `#btnShoppingImport 实际文案「${form.importText}」`,
+    ).toBe(true);
+    expect(form.clearText, `#btnShoppingClear 实际文案「${form.clearText}」`).toBe('清理已购');
+    expect(form.bulkTopDiff, `批量按钮 top 差 ${form.bulkTopDiff}`).toBeLessThanOrEqual(1.5);
+    expect(form.bulkNowrap, '批量按钮必须 nowrap').toBe(true);
+    expect(form.bulkOverflow, '批量按钮不得横向溢出').toBe(0);
+    expect(form.docOverflow, '无文档横向溢出').toBeLessThanOrEqual(1);
+
+    // ---- I. 120% 根字号 ----
+    const rootScaled = await chrome!.ws.evaluate<T003Root>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        document.documentElement.style.fontSize = '120%';
+        await wait(280);
+        window.switchPage('home');
+        await wait(160);
+        const docOverflowHome =
+          document.documentElement.scrollWidth - document.documentElement.clientWidth;
+        window.toggleDrawer(true);
+        await wait(440);
+        const drawer = document.getElementById('mobileDrawerRoot');
+        const labels = Array.from(drawer.querySelectorAll('.drawer-item-label'));
+        const drawerScrollH = drawer.scrollHeight;
+        const drawerClientH = drawer.clientHeight;
+        const drawerScrollW = drawer.scrollWidth;
+        const drawerClientW = drawer.clientWidth;
+        const labelOverflows = labels.some((l) => l.scrollWidth > l.clientWidth + 1);
+        const clientW = document.documentElement.clientWidth;
+        window.toggleDrawer(false);
+        await wait(360);
+        const pip = document.getElementById('eatPipNudge');
+        const pipRect = pip ? pip.getBoundingClientRect() : null;
+        window.switchPage('shopping');
+        await wait(160);
+        const docOverflowShopping =
+          document.documentElement.scrollWidth - document.documentElement.clientWidth;
+        const importBtn = document.getElementById('btnShoppingImport');
+        const clearBtn = document.getElementById('btnShoppingClear');
+        const bulkNowrap = [importBtn, clearBtn].every((b) => getComputedStyle(b).whiteSpace === 'nowrap');
+        const bulkOverflow = [importBtn, clearBtn].every((b) => b.scrollWidth <= b.clientWidth + 1) ? 0 : 1;
+        document.documentElement.style.fontSize = '';
+        window.setAppTheme('light');
+        window.switchPage('home');
+        return {
+          docOverflow: Math.max(docOverflowHome, docOverflowShopping),
+          drawerScrollH,
+          drawerClientH,
+          drawerScrollW,
+          drawerClientW,
+          labelOverflows,
+          pipInViewport: !!pipRect && pipRect.left >= -1 && pipRect.right <= clientW + 1,
+          bulkNowrap,
+          bulkOverflow,
+        };
+      })()`);
+    console.info(`[chromium-safe-area] T-003 root-120% 实际值 ${JSON.stringify(rootScaled)}`);
+    expect(rootScaled.docOverflow, '120% 根字号下文档不得横向溢出').toBeLessThanOrEqual(1);
+    expect(
+      rootScaled.drawerScrollH,
+      `120% 抽屉 scrollHeight=${rootScaled.drawerScrollH}`,
+    ).toBeLessThanOrEqual(rootScaled.drawerClientH + 1);
+    expect(
+      rootScaled.drawerScrollW,
+      `120% 抽屉 scrollWidth=${rootScaled.drawerScrollW}`,
+    ).toBeLessThanOrEqual(rootScaled.drawerClientW + 1);
+    expect(rootScaled.labelOverflows, '120% 下 drawer-item-label 不得截断').toBe(false);
+    expect(rootScaled.pipInViewport, '120% 下 #eatPipNudge 必须在视口内不溢出').toBe(true);
+    expect(
+      rootScaled.bulkNowrap && rootScaled.bulkOverflow === 0,
+      '120% 下批量按钮不折行不溢出',
+    ).toBe(true);
+  }, 240000);
 
   // ==========================================================================
   // M6（VAN-294）360×800 与 375×812 明暗双态全页/侧栏/弹窗无障碍与控制台零报错巡检

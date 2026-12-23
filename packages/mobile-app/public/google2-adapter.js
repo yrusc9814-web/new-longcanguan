@@ -3442,6 +3442,8 @@
     if (!nodes) return;
     const { container, hint, choose, remove } = nodes;
     const source = recipeCoverState.previewUrl || recipeCoverState.existingUrl || '';
+    const card = container.closest('.cover-upload-card');
+    if (card) card.classList.toggle('has-image', !!source);
     container.querySelectorAll('img').forEach((node) => node.remove());
     hint.textContent = RECIPE_COVER_HINT_TEXT;
     hint.classList.toggle('hidden', !!source);
@@ -3466,7 +3468,7 @@
       });
       container.append(image);
     }
-    if (choose) choose.textContent = source ? '更换封面' : '＋ 点击上传成品美图';
+    if (choose) choose.textContent = source ? '更换封面' : '选择成品美图';
     if (remove) remove.classList.toggle('hidden', !source);
   }
   function resetRecipeCoverState(recipe) {
@@ -3607,7 +3609,7 @@
   // ---------------------------------------------------------------------------
   // 【店铺自定义封面：单图上传 / 预览 / 更换 / 移除闭环（Store.imagePath）】
   // ---------------------------------------------------------------------------
-  const STORE_COVER_HINT_TEXT = '点击上传店铺/招牌实拍图（选填，1 张）';
+  const STORE_COVER_HINT_TEXT = '点击上传店铺封面图（未上传时展示分类餐盘）';
   const storeCoverState = {
     generation: 0,
     file: null,
@@ -3645,6 +3647,8 @@
     if (!nodes) return;
     const { container, hint, choose, remove } = nodes;
     const source = storeCoverState.previewUrl || storeCoverState.existingUrl || '';
+    const card = container.closest('.cover-upload-card');
+    if (card) card.classList.toggle('has-image', !!source);
     container.querySelectorAll('img').forEach((node) => node.remove());
     if (hint) {
       hint.textContent = STORE_COVER_HINT_TEXT;
@@ -3663,7 +3667,7 @@
       });
       container.append(image);
     }
-    if (choose) choose.textContent = source ? '更换实拍图' : '＋ 点击上传实拍图';
+    if (choose) choose.textContent = source ? '更换封面' : '选择店铺封面图';
     if (remove) remove.classList.toggle('hidden', !source);
   }
   function resetStoreCoverState(store) {
@@ -3780,6 +3784,17 @@
       remove.dataset.google2CoverBound = 'true';
       remove.addEventListener('click', handleRemoveStoreCover);
     }
+    // 整张虚线卡可点：无封面且点击非 button/input 时触发隐藏 file input
+    const card = nodes.container.closest('.cover-upload-card') || document.getElementById('storeCoverUploadCard');
+    if (card && !card.dataset.google2CoverCardBound) {
+      card.dataset.google2CoverCardBound = 'true';
+      card.addEventListener('click', (event) => {
+        if (card.classList.contains('has-image')) return;
+        const hit = event.target && typeof event.target.closest === 'function' ? event.target.closest('button, input') : null;
+        if (hit) return;
+        document.getElementById('storeCoverFileInput')?.click();
+      });
+    }
   }
   /** 只读状态接口：供外部（含测试/调试）确认封面会话代次，不提供任何写入入口。 */
   function coverStatusAdapter() {
@@ -3816,6 +3831,17 @@
     if (remove && !remove.dataset.google2CoverBound) {
       remove.dataset.google2CoverBound = 'true';
       remove.addEventListener('click', handleRemoveRecipeCover);
+    }
+    // 整张虚线卡可点：无封面且点击非 button/input 时触发隐藏 file input
+    const card = nodes.container.closest('.cover-upload-card') || document.getElementById('recipeCoverUploadCard');
+    if (card && !card.dataset.google2CoverCardBound) {
+      card.dataset.google2CoverCardBound = 'true';
+      card.addEventListener('click', (event) => {
+        if (card.classList.contains('has-image')) return;
+        const hit = event.target && typeof event.target.closest === 'function' ? event.target.closest('button, input') : null;
+        if (hit) return;
+        document.getElementById('recipeCoverFileInput')?.click();
+      });
     }
     // 表单 submit 兜底监听：内联 onsubmit 在某些宿主（如脚本被 eval 注入的环境）不可达时
     // 仍能走同一条正式提交实现；withSubmitGuard 按 form 去重，真实浏览器里不会重复提交。

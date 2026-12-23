@@ -586,15 +586,30 @@ describe('M5 全链路真实 SQLite 集成：四类动作卡入库、美味统�
       queueMicrotask,
     };
     vm.createContext(context);
+    // T-003：提取 index.html 内的动态文案归一化器（真实运行时同源，保证旧词在渲染后被统一转成新词）
+    const indexHtml = readFileSync(HTML_PATH, 'utf8');
+    const normalizerStart = indexHtml.indexOf('/* T-003-COPY-NORMALIZER-START */');
+    const normalizerEnd = indexHtml.indexOf('/* T-003-COPY-NORMALIZER-END */');
+    expect(normalizerStart).toBeGreaterThan(-1);
+    expect(normalizerEnd).toBeGreaterThan(normalizerStart);
+    vm.runInContext(
+      indexHtml.slice(normalizerStart, normalizerEnd + '/* T-003-COPY-NORMALIZER-END */'.length),
+      context,
+      { filename: 'index.html#copy-normalizer' },
+    );
     vm.runInContext(adapterSource, context, { filename: 'google2-adapter.js' });
 
     const renderStats = windowStub.renderStatistics as () => Promise<unknown>;
     await renderStats();
+    const normalizeLegacyCopyIn = windowStub.normalizeLegacyCopyIn as
+      ((root: unknown) => boolean) | undefined;
+    expect(normalizeLegacyCopyIn).toBeTypeOf('function');
+    normalizeLegacyCopyIn?.(doc.getElementById('tasteStatsTriedBadge'));
 
     expect(doc.getElementById('tasteStatsSummary')?.textContent).toBe(
       '在家下厨 1 次，外卖探店 1 次',
     );
-    expect(doc.getElementById('tasteStatsTriedBadge')?.textContent).toBe('已拔草 2 样美味');
+    expect(doc.getElementById('tasteStatsTriedBadge')?.textContent).toBe('已吃过 2 样美味');
     expect(doc.getElementById('tasteStatsTotalFigure')?.textContent).toBe('2');
     expect(doc.getElementById('tasteStatsWeekTotal')?.textContent).toBe('共 2 餐');
     expect(doc.getElementById('tasteStatsFavCount')?.textContent).toBe('3');
