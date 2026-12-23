@@ -204,6 +204,16 @@ export function availableQuantity(
 }
 
 /**
+ * 单位维度：GRAM/KILOGRAM 同质量维，MILLILITER/LITER 同体积维，
+ * 其它单位（含 OTHER）仅相同单位可归为一组。
+ */
+function unitDimensionOf(unit: QuantityUnit): string | null {
+  if (unit === 'GRAM' || unit === 'KILOGRAM') return 'mass';
+  if (unit === 'MILLILITER' || unit === 'LITER') return 'volume';
+  return null;
+}
+
+/**
  * 配料库存双保险解析：
  * - 优先走显式 `ingredientId`；
  * - 历史 `ingredientId == null` 时，仅当规范化精确同名且存在**唯一**在库活食材时兜底命中，
@@ -454,6 +464,20 @@ export async function recommendFromInventory(
       let wasteScore = 0;
       // 只有「数量 + 单位」都录入的配料才可核对库存；「盐少许」这类自由用量不计入齐备度。
       let structuredCount = 0;
+
+      // DF-06：同食材多行必需配料先合并总需求，再统一扣减活批次库存。
+      // 若逐行判断，100g + 120g 对比 150g 库存会被分别判足，completion 误为 100%。
+      interface GroupedRow {
+        readonly item: RecipeIngredientRow;
+        readonly resolvedId: string;
+        readonly unit: QuantityUnit;
+        readonly stock: StockRow[];
+      }
+      const unresolvedRows: GroupedRow[] = [];
+      const groupedRows = new Map<
+        string,
+        { baseUnit: QuantityUnit; totalRequired: number; rows: GroupedRow[] }
+      >();
       for (const item of items) {
         if (sqlBoolean(item.optional)) continue;
         requiredCount += 1;
@@ -462,46 +486,82 @@ export async function recommendFromInventory(
         const stock = resolved.batches;
         const unit = (item.unit ?? null) as QuantityUnit | null;
         if (item.quantity != null && unit != null) structuredCount += 1;
+        const row: GroupedRow = {
+          item,
+          resolvedId: resolvedId ?? '',
+          unit: (unit ?? 'GRAM') as QuantityUnit,
+          stock,
+        };
         if (!resolvedId || item.quantity == null || unit == null) {
-          missing.push({
-            ingredientId: resolvedId,
-            name: item.ingredientNameSnapshot,
-            quantity: item.quantity,
-            unit,
-            reason: !resolvedId ? '未关联库存食材' : '缺少可计算的数量或单位',
-          });
+          unresolvedRows.push(row);
           continue;
         }
-        const available = availableQuantity(stock, unit);
-        if (!available.convertible || available.quantity < item.quantity) {
+        const dimension = unitDimensionOf(unit);
+        const key = `${resolvedId}::${dimension ?? `u:${unit}`}`;
+        const group = groupedRows.get(key);
+        if (group) {
+          const converted = convertQuantity(item.quantity, unit, group.baseUnit);
+          group.totalRequired += converted ?? item.quantity;
+          group.rows.push(row);
+        } else {
+          groupedRows.set(key, {
+            baseUnit: unit,
+            totalRequired: item.quantity,
+            rows: [row],
+          });
+        }
+      }
+
+      const addWasteScore = (row: GroupedRow): void => {
+        if (!row.resolvedId || !wasteIds.has(row.resolvedId)) return;
+        wasteScore += 1;
+        for (const batch of row.stock) {
+          if (batch.consumePriority) wasteScore += 100;
+          else if (batch.expiryDate && batch.expiryDate <= in24Hours && batch.expiryDate >= today)
+            wasteScore += 50;
+          else if (batch.expiryDate && batch.expiryDate <= in3Days && batch.expiryDate >= today)
+            wasteScore += 25;
+          if (batch.opened) wasteScore += 10;
+        }
+      };
+
+      // 无法归组核对的行（无 resolvedId / 数量或单位缺失）保持原缺失语义。
+      for (const row of unresolvedRows) {
+        missing.push({
+          ingredientId: row.resolvedId || null,
+          name: row.item.ingredientNameSnapshot,
+          quantity: row.item.quantity,
+          unit: row.item.unit as QuantityUnit | null,
+          reason: !row.resolvedId ? '未关联库存食材' : '缺少可计算的数量或单位',
+        });
+      }
+
+      for (const group of groupedRows.values()) {
+        const first = group.rows[0]!;
+        const available = availableQuantity(first.stock, group.baseUnit);
+        const shortfall = Math.max(0, group.totalRequired - available.quantity);
+        if (!available.convertible || shortfall > 0) {
+          // 整组按合并后的总需求统一扣减：组内所有行都不计 satisfied，只生成一条合并缺料项。
           missing.push({
-            ingredientId: resolvedId,
-            name: item.ingredientNameSnapshot,
-            quantity: Math.max(0, item.quantity - available.quantity),
-            unit,
+            ingredientId: first.resolvedId,
+            name: first.item.ingredientNameSnapshot,
+            quantity: shortfall,
+            unit: group.baseUnit,
             reason: available.convertible ? '库存不足' : '库存单位不可换算',
           });
         } else {
-          satisfiedCount += 1;
-          existing.push({
-            ingredientId: resolvedId,
-            name: item.ingredientNameSnapshot,
-            required: item.quantity,
-            available: available.quantity,
-            unit,
-          });
-        }
-        if (resolvedId && wasteIds.has(resolvedId)) {
-          wasteScore += 1;
-          for (const batch of stock) {
-            if (batch.consumePriority) wasteScore += 100;
-            else if (batch.expiryDate && batch.expiryDate <= in24Hours && batch.expiryDate >= today)
-              wasteScore += 50;
-            else if (batch.expiryDate && batch.expiryDate <= in3Days && batch.expiryDate >= today)
-              wasteScore += 25;
-            if (batch.opened) wasteScore += 10;
+          for (const row of group.rows) {
+            satisfiedCount += 1;
+            existing.push({
+              ingredientId: row.resolvedId,
+              name: row.item.ingredientNameSnapshot,
+              required: row.item.quantity,
+              available: available.quantity,
+              unit: row.unit,
+            });
           }
         }
+        for (const row of group.rows) addWasteScore(row);
       }
 
       const missingTools = (toolsByRecipe.get(recipe.id) ?? [])

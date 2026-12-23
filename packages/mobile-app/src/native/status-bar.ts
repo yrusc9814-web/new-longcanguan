@@ -12,12 +12,16 @@ export const STATUS_BAR_BACKGROUNDS = {
   dark: '#141A17',
 } as const;
 
-/** light 主题内容为深色文字，状态栏样式 DARK；dark 主题反之。 */
+/**
+ * 与 @capacitor/status-bar 定义一致：
+ * - Style.DARK = 深色背景上配浅色文字/图标（用于 dark 主题 #141A17 背景）
+ * - Style.LIGHT = 浅色背景上配深色文字/图标（用于 light 主题 #F9F5EB 背景）
+ */
 export function statusBarAppearance(theme: StatusBarTheme): StatusBarAppearance {
   if (theme === 'light') {
-    return { style: 'DARK', backgroundColor: STATUS_BAR_BACKGROUNDS.light };
+    return { style: 'LIGHT', backgroundColor: STATUS_BAR_BACKGROUNDS.light };
   }
-  return { style: 'LIGHT', backgroundColor: STATUS_BAR_BACKGROUNDS.dark };
+  return { style: 'DARK', backgroundColor: STATUS_BAR_BACKGROUNDS.dark };
 }
 
 export function resolveThemeForStatusBar(
@@ -70,7 +74,7 @@ export function createStatusBarController(
 export function createCapacitorStatusBarBridge(): StatusBarBridge {
   return {
     async setStyle(options) {
-      // 插件侧 Style 是 TS enum，按主题映射到对应枚举成员。
+      // 插件侧 Style 是 TS enum：DARK = 深色背景配浅色图标，LIGHT = 浅色背景配深色图标。
       await StatusBar.setStyle({
         style: options.style === 'DARK' ? Style.Dark : Style.Light,
       });

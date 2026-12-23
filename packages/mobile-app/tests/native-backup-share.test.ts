@@ -129,4 +129,45 @@ describe('createBackupShare.export', () => {
     await createBackupShare(deps).export(makeBlob());
     expect(writeCacheFile).toHaveBeenCalledWith('dafan-backup-2026-12-03.zip', 'WFla');
   });
+
+  it('导出进行中再次触发直接拒绝且不并发写删，结束后释放锁可再次导出', async () => {
+    let releaseShare: () => void = () => {};
+    const shareGate = new Promise<void>((resolve) => {
+      releaseShare = resolve;
+    });
+    let markShareStarted: () => void = () => {};
+    const shareStarted = new Promise<void>((resolve) => {
+      markShareStarted = resolve;
+    });
+    let shareCalls = 0;
+    const deps = createDeps({
+      async shareFile() {
+        shareCalls += 1;
+        if (shareCalls === 1) {
+          markShareStarted();
+          await shareGate;
+        }
+      },
+    });
+    const backupShare = createBackupShare(deps);
+
+    const first = backupShare.export(makeBlob());
+    await shareStarted;
+    const callsBeforeSecond = [...deps.calls];
+    expect(callsBeforeSecond).toEqual(['b64:10', 'write:dafan-backup-2026-12-03.zip:QUJD']);
+
+    await expect(backupShare.export(makeBlob())).rejects.toThrow('正在导出备份，请稍候');
+    expect(deps.calls).toEqual(callsBeforeSecond);
+    expect(deps.calls.some((call) => call.startsWith('delete:'))).toBe(false);
+
+    releaseShare();
+    await expect(first).resolves.toBe('shared');
+    expect(deps.calls.at(-1)).toBe('delete:dafan-backup-2026-12-03.zip');
+
+    const third = await backupShare.export(makeBlob());
+    expect(third).toBe('shared');
+    expect(shareCalls).toBe(2);
+    expect(deps.calls.filter((call) => call.startsWith('write:'))).toHaveLength(2);
+    expect(deps.calls.filter((call) => call.startsWith('delete:'))).toHaveLength(2);
+  });
 });

@@ -9,18 +9,18 @@ import {
 } from '../src/native/status-bar.js';
 
 describe('statusBarAppearance', () => {
-  it('light → style DARK + 燕麦奶白背景', () => {
+  it('light → style LIGHT（浅色背景配深色图标）+ 燕麦奶白背景', () => {
     expect(statusBarAppearance('light')).toEqual({
-      style: 'DARK',
+      style: 'LIGHT',
       backgroundColor: STATUS_BAR_BACKGROUNDS.light,
     });
     expect(STATUS_BAR_BACKGROUNDS.light).toBe('#F9F5EB');
     expect(statusBarAppearance('light').backgroundColor).toBe('#F9F5EB');
   });
 
-  it('dark → style LIGHT + 苔夜深绿背景', () => {
+  it('dark → style DARK（深色背景配浅色图标）+ 苔夜深绿背景', () => {
     expect(statusBarAppearance('dark')).toEqual({
-      style: 'LIGHT',
+      style: 'DARK',
       backgroundColor: STATUS_BAR_BACKGROUNDS.dark,
     });
     expect(STATUS_BAR_BACKGROUNDS.dark).toBe('#141A17');
@@ -70,11 +70,11 @@ describe('createStatusBarController.apply', () => {
     const bridge = createBridge();
     const controller = createStatusBarController(bridge, () => true);
     expect(await controller.apply('light')).toBe(true);
-    expect(bridge.calls).toEqual(['overlay:false', 'bg:#F9F5EB', 'style:DARK']);
+    expect(bridge.calls).toEqual(['overlay:false', 'bg:#F9F5EB', 'style:LIGHT']);
 
     bridge.calls.length = 0;
     expect(await controller.apply('dark')).toBe(true);
-    expect(bridge.calls).toEqual(['overlay:false', 'bg:#141A17', 'style:LIGHT']);
+    expect(bridge.calls).toEqual(['overlay:false', 'bg:#141A17', 'style:DARK']);
   });
 
   it('setOverlaysWebView 或 setBackgroundColor 抛错仍继续 setStyle', async () => {
@@ -82,13 +82,13 @@ describe('createStatusBarController.apply', () => {
     vi.spyOn(bridge, 'setOverlaysWebView').mockRejectedValue(new Error('overlay failure'));
     const controller = createStatusBarController(bridge, () => true);
     expect(await controller.apply('light')).toBe(true);
-    expect(bridge.calls).toEqual(['bg:#F9F5EB', 'style:DARK']);
+    expect(bridge.calls).toEqual(['bg:#F9F5EB', 'style:LIGHT']);
 
     const bridge2 = createBridge();
     vi.spyOn(bridge2, 'setBackgroundColor').mockRejectedValue(new Error('bg failure'));
     const controller2 = createStatusBarController(bridge2, () => true);
     expect(await controller2.apply('dark')).toBe(true);
-    expect(bridge2.calls).toEqual(['overlay:false', 'style:LIGHT']);
+    expect(bridge2.calls).toEqual(['overlay:false', 'style:DARK']);
   });
 
   it('setStyle 抛错返回 false 且不抛出', async () => {
@@ -107,7 +107,7 @@ describe('createStatusBarController.apply', () => {
     };
     const controller = createStatusBarController(minimal, () => true);
     expect(await controller.apply('dark')).toBe(true);
-    expect(calls).toEqual(['LIGHT']);
+    expect(calls).toEqual(['DARK']);
   });
 });
 

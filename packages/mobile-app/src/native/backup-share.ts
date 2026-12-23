@@ -26,31 +26,37 @@ export interface BackupShareDeps {
 export function createBackupShare(deps: BackupShareDeps): {
   export(blob: Blob): Promise<'shared' | 'downloaded'>;
 } {
+  let exporting = false;
   return {
     async export(blob) {
       if (blob.size === 0) throw new Error('备份内容为空');
-
-      if (!deps.isNativeAndroid()) {
-        deps.webDownload(blob);
-        return 'downloaded';
-      }
-
-      const fileName = backupFileName(deps.now());
-      const base64 = await deps.blobToBase64(blob);
-      const { uri } = await deps.writeCacheFile(fileName, base64);
+      if (exporting) throw new Error('正在导出备份，请稍候');
+      exporting = true;
       try {
-        await deps.shareFile({
-          title: BACKUP_SHARE_TITLE,
-          url: uri,
-          dialogTitle: BACKUP_SHARE_DIALOG_TITLE,
-        });
-        return 'shared';
-      } finally {
-        try {
-          await deps.deleteCacheFile(fileName);
-        } catch {
-          // 清理失败不掩盖分享结果。
+        if (!deps.isNativeAndroid()) {
+          deps.webDownload(blob);
+          return 'downloaded';
         }
+
+        const fileName = backupFileName(deps.now());
+        const base64 = await deps.blobToBase64(blob);
+        const { uri } = await deps.writeCacheFile(fileName, base64);
+        try {
+          await deps.shareFile({
+            title: BACKUP_SHARE_TITLE,
+            url: uri,
+            dialogTitle: BACKUP_SHARE_DIALOG_TITLE,
+          });
+          return 'shared';
+        } finally {
+          try {
+            await deps.deleteCacheFile(fileName);
+          } catch {
+            // 清理失败不掩盖分享结果。
+          }
+        }
+      } finally {
+        exporting = false;
       }
     },
   };

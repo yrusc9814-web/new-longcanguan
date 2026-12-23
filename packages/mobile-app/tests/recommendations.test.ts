@@ -151,3 +151,63 @@ it('全部候选的必选厨具不可用时返回空结果', async () => {
     results: [],
   });
 });
+
+it('excludeKeys 排除指定菜谱，小写与大写前缀均生效，按 resultType 精确匹配', async () => {
+  const recipe1 = await createRecipe('红烧肉');
+  const recipe2 = await createRecipe('番茄炒蛋');
+  const recipe3 = await createRecipe('麻婆豆腐');
+  const remaining = new Set([recipe2, recipe3]);
+
+  // 锁定多个随机值覆盖 weightedCandidate 的抽样分支，测试后恢复。
+  const spy = vi.spyOn(Math, 'random');
+  for (const value of [0, 0.25, 0.5, 0.75, 0.999]) {
+    spy.mockReturnValue(value);
+    const result = await random({ repeatDays: 0, excludeKeys: [`recipe:${recipe1}`] });
+    expect(result.candidateCount).toBe(2);
+    expect(result.results).toHaveLength(1);
+    const resultId = result.results[0]!.resultId;
+    expect(remaining.has(resultId)).toBe(true);
+    expect(resultId).not.toBe(recipe1);
+  }
+
+  // 大写前缀（shortlist 风格）同样能排除。
+  spy.mockReturnValue(0);
+  const uppercase = await random({ repeatDays: 0, excludeKeys: [`RECIPE:${recipe1}`] });
+  expect(uppercase.candidateCount).toBe(2);
+  expect(uppercase.results[0]!.resultId).not.toBe(recipe1);
+  spy.mockRestore();
+
+  // 全部排除时返回空结果。
+  spy.mockReturnValue(0);
+  const allExcluded = await random({
+    repeatDays: 0,
+    excludeKeys: [`recipe:${recipe1}`, `recipe:${recipe2}`, `recipe:${recipe3}`],
+  });
+  expect(allExcluded).toEqual({ type: 'SINGLE', candidateCount: 0, results: [] });
+  spy.mockRestore();
+});
+
+it('store:<id> 不会误排同 id 的 RECIPE，非法 excludeKeys 返回校验错误', async () => {
+  const spy = vi.spyOn(Math, 'random').mockReturnValue(0);
+  const recipe1 = await createRecipe('红烧肉');
+  const recipe2 = await createRecipe('番茄炒蛋');
+
+  // store:<id> 与 RECIPE 按 resultType 隔离，不误排同 id 的菜谱。
+  const storeExcluded = await random({ repeatDays: 0, excludeKeys: [`store:${recipe1}`] });
+  expect(storeExcluded.candidateCount).toBe(2);
+  const ids = storeExcluded.results.map((item) => item.resultId);
+  expect(ids).toHaveLength(1);
+  expect([recipe1, recipe2]).toContain(ids[0]);
+  spy.mockRestore();
+
+  // excludeKeys 传字符串而非数组时按现有 list 逻辑抛校验错误。
+  const response = await request('/recommendations/random', 'POST', {
+    sourceTypes: ['RECIPE'],
+    repeatDays: 0,
+    excludeKeys: 'recipe:xxx',
+  });
+  expect(response).toMatchObject({
+    status: 400,
+    error: { code: 'VALIDATION_ERROR', message: 'excludeKeys 无效' },
+  });
+});

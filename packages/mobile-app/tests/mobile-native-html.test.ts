@@ -363,6 +363,26 @@ describe('移动端原生外壳：index.html 静态契约', () => {
     expect(shellBlock, '.app-stage-shell { 块内应含 transform: none').toContain('transform: none');
   });
 
+  it('新增菜谱默认高亮「简单」且隐藏字段同步为已填写（AC5 / DF-20）', () => {
+    const setupStart = indexOfOrFail('setupRecipeForm(payload) {');
+    const setupEnd = html.indexOf('setupPantryRecommend(', setupStart);
+    expect(setupEnd).toBeGreaterThan(setupStart);
+    const setup = html.slice(setupStart, setupEnd);
+    // 新增分支：value='简单' + valueState='filled'，且第 1 枚按钮仍保持 active
+    expect(setup).toContain("document.getElementById('formRecipeDifficulty').value = '简单'");
+    expect(setup).toContain(
+      "document.getElementById('formRecipeDifficulty').dataset.valueState = 'filled'",
+    );
+    expect(setup).toContain("if (idx === 0) b.classList.add('active')");
+    // 编辑分支仍尊重原数据：difficulty == null → value 置空 + empty
+    expect(setup).toContain(
+      "document.getElementById('formRecipeDifficulty').value = recipe.difficulty ?? ''",
+    );
+    expect(setup).toContain(
+      "document.getElementById('formRecipeDifficulty').dataset.valueState = recipe.difficulty == null ? 'empty' : 'filled'",
+    );
+  });
+
   it('原生宽屏外壳与三胶囊动态避让契约', () => {
     // 原生容器必须也进入移动外壳，否则宽屏平板/横屏会退化为桌面壳
     const applyStart = indexOfOrFail('function applyAutoMobileMode()');

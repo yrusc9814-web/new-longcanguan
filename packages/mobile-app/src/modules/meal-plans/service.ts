@@ -19,6 +19,7 @@ import {
   type MealRecordRow,
   type MealRole,
   type MealType,
+  type RecordSourceType,
 } from '../meal-records/index.js';
 import { mealPlanDinerId, mealRecordDinerId, newLocalId } from '../meal-records/ids.js';
 import { enqueueMealCommand } from '../meal-records/outbox.js';
@@ -49,8 +50,8 @@ export interface MealPlanServiceContext {
   readonly newId: () => string;
 }
 
-/** 计划完成自动写草稿时唯一可能的两种来源类型。 */
-const AUTOMATIC_SOURCE_TYPES: readonly string[] = ['HOMEMADE', 'DINE_IN'];
+/** 计划完成自动写草稿时可能的来源类型：菜谱计划为 HOMEMADE，探店计划按店铺能力分 DINE_IN / TAKEOUT。 */
+const AUTOMATIC_SOURCE_TYPES: readonly string[] = ['HOMEMADE', 'DINE_IN', 'TAKEOUT'];
 
 const PLAN_INCLUDE_ITEMS_SQL = `SELECT * FROM "MealPlanItem" WHERE "mealPlanId" = ? ORDER BY "sortOrder" ASC, rowid ASC`;
 const PLAN_DINER_ROWS_SQL = `SELECT d.* FROM "MealPlanDiner" pd JOIN "Diner" d ON d."id" = pd."dinerId"
@@ -974,10 +975,19 @@ function isUneditedAutomaticRecord(snapshot: PlanUncompleteSnapshot): boolean {
   );
 }
 
-function planSourceType(plan: MealPlanDto): string {
-  return plan.items.length > 0 && plan.items.every((item) => item.itemType === 'STORE')
-    ? 'DINE_IN'
-    : 'HOMEMADE';
+function planSourceType(plan: MealPlanDto): RecordSourceType {
+  if (plan.items.length > 0 && plan.items.every((item) => item.itemType === 'STORE')) {
+    // 仅当所有条目都关联到「仅支持外卖」的店铺时才记为 TAKEOUT。
+    // 含堂食/双能力店铺或缺少 store 信息的条目保持原有 DINE_IN 兼容行为。
+    const takeoutOnly = plan.items.every(
+      (item) =>
+        item.store !== null &&
+        item.store.supportsTakeout === true &&
+        item.store.supportsDineIn === false,
+    );
+    return takeoutOnly ? 'TAKEOUT' : 'DINE_IN';
+  }
+  return 'HOMEMADE';
 }
 
 /**
@@ -1064,7 +1074,7 @@ export async function completePlan(
     if (plan.status === 'CANCELLED') throw conflict('已取消计划不能完成');
     if (plan.items.length === 0) throw validationError('空计划不能完成');
 
-    const sourceType = planSourceType(plan) as 'DINE_IN' | 'HOMEMADE';
+    const sourceType = planSourceType(plan);
     let recordCreated = false;
     let recordRevived = false;
     let recordId: string;

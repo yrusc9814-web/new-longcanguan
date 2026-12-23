@@ -744,6 +744,77 @@ describe('POST /api/v1/kitchen/recommend 契约', () => {
     ).resolves.toEqual([{ total: 0 }]);
   });
 
+  it('同食材多行必需配料合并总需求后统一扣减库存（DF-06）', async () => {
+    const seedCase = (recipeId: string, ingredientId: string): Array<[string, SqlValue[]]> => [
+      recipeSql({ id: recipeId, name: `合并饭-${ingredientId}` }),
+      recipeIngredientSql({
+        recipeId,
+        ingredientId,
+        name: '大米',
+        quantity: 100,
+        unit: 'GRAM',
+      }),
+      recipeIngredientSql({
+        recipeId,
+        ingredientId,
+        name: '大米',
+        quantity: 120,
+        unit: 'GRAM',
+      }),
+    ];
+
+    await seed([
+      ingredientSql({ id: 'rice-partial', name: '大米甲', quantity: 150 }),
+      batchSql({ id: 'b-partial', ingredientId: 'rice-partial', quantity: 150 }),
+      ingredientSql({ id: 'rice-empty', name: '大米乙', quantity: 0 }),
+      batchSql({ id: 'b-empty', ingredientId: 'rice-empty', quantity: 0 }),
+      ingredientSql({ id: 'rice-enough', name: '大米丙', quantity: 300 }),
+      batchSql({ id: 'b-enough', ingredientId: 'rice-enough', quantity: 300 }),
+      ...seedCase('r-partial', 'rice-partial'),
+      ...seedCase('r-empty', 'rice-empty'),
+      ...seedCase('r-enough', 'rice-enough'),
+    ]);
+
+    const result = await recommendOk({ mode: 'ALLOW_PURCHASE' });
+    const byName = new Map(result.items.map((item) => [item.recipe.name, item]));
+
+    // 库存 150g：两行逐行判足会误得 100%，合并后总需求 220g 缺 70g。
+    const partialItem = byName.get('合并饭-rice-partial');
+    expect(partialItem).toBeDefined();
+    expect(partialItem!.completion).toBeLessThan(100);
+    expect(partialItem!.missingIngredients).toEqual([
+      {
+        ingredientId: 'rice-partial',
+        name: '大米',
+        quantity: 70,
+        unit: 'GRAM',
+        reason: '库存不足',
+      },
+    ]);
+    expect(partialItem!.existingIngredients).toEqual([]);
+    expect(partialItem!.completionLabel).toBe('缺少 1–2 项');
+    expect(partialItem!.reason).toBe('还缺少 1 项食材');
+
+    // 库存 0：缺料 220g（无可换算批次时沿用 availableQuantity 的不可换算语义）。
+    const emptyItem = byName.get('合并饭-rice-empty');
+    expect(emptyItem!.missingIngredients).toEqual([
+      {
+        ingredientId: 'rice-empty',
+        name: '大米',
+        quantity: 220,
+        unit: 'GRAM',
+        reason: '库存单位不可换算',
+      },
+    ]);
+    expect(emptyItem!.completion).toBe(0);
+
+    // 库存 300g：组内满足，两行均计入 satisfied。
+    const enoughItem = byName.get('合并饭-rice-enough');
+    expect(enoughItem!.completion).toBe(100);
+    expect(enoughItem!.missingIngredients).toEqual([]);
+    expect(enoughItem!.existingIngredients).toHaveLength(2);
+  });
+
   it('真实适配器穿透本地路由：成功契约与 400 映射一致', async () => {
     await seed([
       ingredientSql({ id: 'rice', name: '大米', quantity: 100 }),

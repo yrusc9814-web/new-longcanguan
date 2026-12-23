@@ -115,13 +115,20 @@ function commandRows(rows: readonly OutboxRow[]): OutboxRow[] {
   return rows.filter((row) => row.kind === 'command');
 }
 
-async function seedStore(db: DatabaseHandle, id = 'store-1', name = '小馆'): Promise<void> {
+async function seedStore(
+  db: DatabaseHandle,
+  id = 'store-1',
+  name = '小馆',
+  capabilities: { readonly supportsDineIn?: boolean; readonly supportsTakeout?: boolean } = {},
+): Promise<void> {
   const timestamp = NOW.toISOString();
+  const supportsDineIn = capabilities.supportsDineIn ?? true;
+  const supportsTakeout = capabilities.supportsTakeout ?? false;
   await db.withWriteTransaction(async (tx) => {
     await tx.run(
       `INSERT INTO "Store" ("id","name","supportsDineIn","supportsTakeout","version","createdAt","updatedAt")
-       VALUES (?,?,1,0,1,?,?)`,
-      [id, name, timestamp, timestamp],
+       VALUES (?,?,?,?,1,?,?)`,
+      [id, name, supportsDineIn ? 1 : 0, supportsTakeout ? 1 : 0, timestamp, timestamp],
     );
   });
 }
@@ -1066,6 +1073,181 @@ describe('T-004 A：排餐 / 记录 / 菜谱打卡与确定性同步命令', () 
       sourceType: 'HOMEMADE',
       status: 'DRAFT',
     });
+    expect(await db.query('PRAGMA foreign_key_check')).toEqual([]);
+  });
+
+  it('AC4 / DF-08：仅外卖店铺计划完成记为 TAKEOUT，可撤销并复活同一草稿', async () => {
+    const { router, db } = harness;
+    await seedStore(db, 'store-takeout', '外卖小馆', {
+      supportsDineIn: false,
+      supportsTakeout: true,
+    });
+
+    const created = await call<Record<string, unknown>>(router, 'POST', '/api/v1/plans', {
+      planDate: TODAY,
+      mealType: 'LUNCH',
+      dinerCount: 1,
+      items: [{ itemType: 'STORE', storeId: 'store-takeout' }],
+    });
+    expect(created.status).toBe(201);
+    const planId = created.body.data!.id as string;
+    const planItems = created.body.data!.items as Array<{
+      store: { supportsDineIn: boolean; supportsTakeout: boolean } | null;
+    }>;
+    expect(planItems[0]?.store).toMatchObject({ supportsDineIn: false, supportsTakeout: true });
+
+    const completed = await call<Record<string, unknown>>(
+      router,
+      'POST',
+      `/api/v1/plans/${planId}/complete`,
+      { version: 1 },
+    );
+    expect(completed.status).toBe(200);
+    expect(completed.body.data).toMatchObject({
+      idempotent: false,
+      recordCreated: true,
+      recordRevived: false,
+    });
+    const firstRecord = completed.body.data!.record as {
+      id: string;
+      status: string;
+      sourceType: string;
+      deletedAt: string | null;
+    };
+    expect(firstRecord).toMatchObject({
+      status: 'DRAFT',
+      sourceType: 'TAKEOUT',
+      deletedAt: null,
+    });
+
+    const [stored] = await db.query<{ id: string; sourceType: string }>(
+      `SELECT "id","sourceType" FROM "MealRecord" WHERE "id" = ?`,
+      [firstRecord.id],
+    );
+    expect(stored).toEqual({ id: firstRecord.id, sourceType: 'TAKEOUT' });
+
+    const firstPayload = JSON.parse(commandRows(await outbox(db))[0]!.payloadJson as string);
+    expect(firstPayload).toMatchObject({
+      recordCreated: true,
+      recordRevived: false,
+      record: { id: firstRecord.id, sourceType: 'TAKEOUT' },
+    });
+
+    // 撤销完成：TAKEOUT 自动草稿可软删并保留 provenance 快照。
+    const reverted = await call<Record<string, unknown>>(
+      router,
+      'POST',
+      `/api/v1/plans/${planId}/uncomplete`,
+      { version: 2 },
+    );
+    expect(reverted.status).toBe(200);
+    expect(reverted.body.data!.removedRecord).toEqual({ id: firstRecord.id });
+    const revertedPlan = reverted.body.data!.plan as { status: string; version: number };
+    expect(revertedPlan).toMatchObject({ status: 'PLANNED', version: 3 });
+    const [tombstone] = await db.query<{
+      deletedAt: string | null;
+      planUncompleteProof: string | null;
+    }>(`SELECT "deletedAt","planUncompleteProof" FROM "MealRecord" WHERE "id" = ?`, [
+      firstRecord.id,
+    ]);
+    expect(tombstone?.deletedAt).toBe(NOW.toISOString());
+    expect(JSON.parse(tombstone!.planUncompleteProof!).snapshot).toMatchObject({
+      sourceType: 'TAKEOUT',
+      status: 'DRAFT',
+    });
+
+    // 再次完成：复活同一草稿，来源仍为 TAKEOUT。
+    const revived = await call<Record<string, unknown>>(
+      router,
+      'POST',
+      `/api/v1/plans/${planId}/complete`,
+      { version: revertedPlan.version },
+    );
+    expect(revived.status).toBe(200);
+    expect(revived.body.data).toMatchObject({
+      idempotent: false,
+      recordCreated: false,
+      recordRevived: true,
+    });
+    expect(revived.body.data!.record).toMatchObject({
+      id: firstRecord.id,
+      status: 'DRAFT',
+      sourceType: 'TAKEOUT',
+      deletedAt: null,
+    });
+    const revivedPlan = revived.body.data!.plan as { version: number };
+    const revivedPayload = JSON.parse(commandRows(await outbox(db))[2]!.payloadJson as string);
+    expect(revivedPayload).toMatchObject({
+      recordCreated: false,
+      recordRevived: true,
+      record: { id: firstRecord.id, sourceType: 'TAKEOUT' },
+    });
+
+    // 重复完成幂等，不再追加命令。
+    const repeated = await call<Record<string, unknown>>(
+      router,
+      'POST',
+      `/api/v1/plans/${planId}/complete`,
+      { version: revivedPlan.version },
+    );
+    expect(repeated.status).toBe(200);
+    expect(repeated.body.data).toMatchObject({
+      idempotent: true,
+      recordCreated: false,
+      recordRevived: false,
+    });
+    expect(repeated.body.data!.record).toMatchObject({
+      id: firstRecord.id,
+      sourceType: 'TAKEOUT',
+    });
+    expect(commandRows(await outbox(db))).toHaveLength(3);
+    expect(await db.query('PRAGMA foreign_key_check')).toEqual([]);
+  });
+
+  it('AC4 / DF-08：含堂食能力的双能力或混合店铺计划完成仍记为 DINE_IN', async () => {
+    const { router, db } = harness;
+    await seedStore(db, 'store-both', '堂食外卖两用', {
+      supportsDineIn: true,
+      supportsTakeout: true,
+    });
+    await seedStore(db, 'store-takeout', '仅外卖', {
+      supportsDineIn: false,
+      supportsTakeout: true,
+    });
+    await seedStore(db, 'store-dine', '仅堂食', {
+      supportsDineIn: true,
+      supportsTakeout: false,
+    });
+
+    const cases: ReadonlyArray<[string, string, string[]]> = [
+      ['双能力店铺', TODAY, ['store-both']],
+      ['仅外卖+仅堂食混合', '2026-11-22', ['store-takeout', 'store-dine']],
+      ['仅外卖+双能力混合', '2026-11-23', ['store-takeout', 'store-both']],
+    ];
+    for (const [label, planDate, storeIds] of cases) {
+      const created = await call<Record<string, unknown>>(router, 'POST', '/api/v1/plans', {
+        planDate,
+        mealType: 'LUNCH',
+        dinerCount: 1,
+        items: storeIds.map((storeId) => ({ itemType: 'STORE', storeId })),
+      });
+      expect(created.status, label).toBe(201);
+      const planId = created.body.data!.id as string;
+      const completed = await call<Record<string, unknown>>(
+        router,
+        'POST',
+        `/api/v1/plans/${planId}/complete`,
+        { version: 1 },
+      );
+      expect(completed.status, label).toBe(200);
+      const record = completed.body.data!.record as { id: string; sourceType: string };
+      expect(record.sourceType, label).toBe('DINE_IN');
+      const [stored] = await db.query<{ sourceType: string }>(
+        `SELECT "sourceType" FROM "MealRecord" WHERE "id" = ?`,
+        [record.id],
+      );
+      expect(stored?.sourceType, label).toBe('DINE_IN');
+    }
     expect(await db.query('PRAGMA foreign_key_check')).toEqual([]);
   });
 

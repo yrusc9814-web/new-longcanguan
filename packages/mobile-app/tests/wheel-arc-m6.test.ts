@@ -195,6 +195,7 @@ function makeHarness(
   items: WheelCandidate[],
   bentoRecipes: Record<string, Record<string, unknown>>,
   renderWheelSlices?: () => void,
+  fetchImpl?: typeof fetch,
 ): WheelHarness {
   const goBtn = new MiniElement('button');
   goBtn.id = 'wheelGoBtn';
@@ -223,7 +224,7 @@ function makeHarness(
       documentElement: null,
     },
     localStorage,
-    fetch: jsonFetch(routes),
+    fetch: fetchImpl ?? jsonFetch(routes),
     location: windowStub.location,
     console,
     URL,
@@ -1308,6 +1309,125 @@ describe('F. 滚轮状态机回归（mode_switch 解锁 / busy 三键同步 / �
     );
     expect(updateSlice, '一期圆饼遗留的单道清空拦截必须删除').not.toContain(
       "['all', 'cook'].includes(wheelCandidateMode)",
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// G. excludeKeys 请求体契约 / 空态 GO 防遮挡 / 新增菜谱默认难度（DF-07 / DF-16 / AC5）
+// ---------------------------------------------------------------------------
+
+describe('G. 转盘 excludeKeys 契约、空态 GO 防遮挡与新增菜谱默认难度', () => {
+  it('adapter recommendationBody 读取 window.getWheelExcludedKeys 写入 excludeKeys，缺省时不报错', () => {
+    const routes = new Map<string, unknown>([]);
+    const harness = makeHarness(routes, [], {});
+    const adapter = harness.windowStub.DafanWheelAdapter as {
+      recommendationBody: (mode: string, options?: unknown) => Record<string, unknown>;
+    };
+    expect(adapter, 'adapter 未导出 DafanWheelAdapter').toBeDefined();
+    // harness 未注入 getWheelExcludedKeys 时不得报错，且不写入 excludeKeys
+    const bareBody = adapter.recommendationBody('cook', {});
+    expect(bareBody.sourceTypes).toEqual(['RECIPE']);
+    expect('excludeKeys' in bareBody, '无排除项时不得写入 excludeKeys 字段').toBe(false);
+
+    // 宿主注入排除项后必须进入请求体（格式与 wheelExcludedKeys 一致），去重去空
+    (harness.windowStub as { getWheelExcludedKeys?: () => string[] }).getWheelExcludedKeys = () => [
+      'recipe:r1',
+      'store:s1',
+      'recipe:r1',
+      '',
+    ];
+    const body = adapter.recommendationBody('cook', {});
+    expect(body.excludeKeys).toEqual(['recipe:r1', 'store:s1']);
+  });
+
+  it('options.excludeKeys 优先于 window.getWheelExcludedKeys', () => {
+    const routes = new Map<string, unknown>([]);
+    const harness = makeHarness(routes, [], {});
+    const adapter = harness.windowStub.DafanWheelAdapter as {
+      recommendationBody: (mode: string, options?: unknown) => Record<string, unknown>;
+    };
+    (harness.windowStub as { getWheelExcludedKeys?: () => string[] }).getWheelExcludedKeys = () => [
+      'recipe:r9',
+    ];
+    const body = adapter.recommendationBody('cook', { excludeKeys: ['store:s2'] });
+    expect(body.excludeKeys).toEqual(['store:s2']);
+  });
+
+  it('resolveTargetIndex 发出的 /recommendations/random 请求体携带当前排除 key', async () => {
+    const capturedBodies: Array<Record<string, unknown>> = [];
+    const items: WheelCandidate[] = Array.from({ length: 8 }, (_, i) => ({
+      type: 'recipe',
+      id: `r${i}`,
+      title: `菜${i}`,
+    }));
+    // 捕获型 fetch：记录 /recommendations/random 请求体；diners 路由放行。
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.includes('/recommendations/random')) {
+        capturedBodies.push(JSON.parse(String(init?.body ?? '{}')));
+        return new Response(JSON.stringify({ success: false, error: { code: 'NOT_FOUND' } }), {
+          status: 404,
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          success: true,
+          data: { items: [{ id: 'd1', name: '张小厨', active: true }], total: 1 },
+        }),
+        { status: 200 },
+      );
+    }) as typeof fetch;
+    const harness = makeHarness(new Map(), items, {}, undefined, fetchImpl);
+    (harness.windowStub as { getWheelExcludedKeys?: () => string[] }).getWheelExcludedKeys = () => [
+      'recipe:r1',
+    ];
+    await harness.adapter.resolveTargetIndex('cook');
+    expect(capturedBodies.length, '必须发出 /recommendations/random 请求').toBeGreaterThan(0);
+    const randomBody = capturedBodies.find((body) => body.excludeKeys !== undefined);
+    expect(randomBody).toBeDefined();
+    expect(randomBody?.excludeKeys).toContain('recipe:r1');
+  });
+
+  it('refreshWheelEmptyState：count=0 时 GO 按钮加 hidden，count>0 时移除 hidden（DF-16）', () => {
+    const slice = functionSlice(html, 'refreshWheelEmptyState');
+    expect(slice, 'refreshWheelEmptyState 未落地').not.toBe('');
+    expect(slice, '必须读取 #wheelGoBtn').toContain("getElementById('wheelGoBtn')");
+    // count>0 分支：隐藏空态并恢复 GO
+    const positiveAt = slice.indexOf('if (count > 0) {');
+    expect(positiveAt, '缺少 count > 0 分支').toBeGreaterThanOrEqual(0);
+    const positiveBlock = slice.slice(positiveAt, slice.indexOf('return;', positiveAt));
+    expect(positiveBlock, 'count>0 必须隐藏空态').toContain("empty.classList.add('hidden')");
+    expect(positiveBlock, 'count>0 必须恢复 GO 按钮').toContain(
+      "goBtn?.classList.remove('hidden')",
+    );
+    // count=0 分支：展示空态前先隐藏 GO，防止按钮遮挡空态
+    const hideGoAt = slice.indexOf("goBtn?.classList.add('hidden')");
+    expect(hideGoAt, 'count=0 必须隐藏 GO 按钮').toBeGreaterThanOrEqual(0);
+    expect(hideGoAt, '隐藏 GO 必须先于空态展示').toBeLessThan(
+      slice.indexOf("empty.classList.remove('hidden')"),
+    );
+  });
+
+  it('index.html 暴露只读 window.getWheelExcludedKeys（返回 wheelExcludedKeys 快照）', () => {
+    expect(html).toContain('window.getWheelExcludedKeys = () => Array.from(wheelExcludedKeys)');
+  });
+
+  it('新增菜谱默认高亮「简单」且隐藏字段同步 value=简单 / valueState=filled（AC5 / DF-20）', () => {
+    const setupSlice = sectionSlice(html, 'setupRecipeForm(payload) {', 'setupPantryRecommend(');
+    expect(setupSlice, 'setupRecipeForm 未落地').not.toBe('');
+    // 新增分支：value='简单' + valueState='filled'，且第 1 枚按钮仍保持 active
+    expect(setupSlice).toContain("document.getElementById('formRecipeDifficulty').value = '简单'");
+    expect(setupSlice).toContain(
+      "document.getElementById('formRecipeDifficulty').dataset.valueState = 'filled'",
+    );
+    expect(setupSlice).toContain("if (idx === 0) b.classList.add('active')");
+    // 编辑分支仍尊重原数据：difficulty == null → value 置空 + empty
+    expect(setupSlice).toContain(
+      "document.getElementById('formRecipeDifficulty').value = recipe.difficulty ?? ''",
+    );
+    expect(setupSlice).toContain(
+      "document.getElementById('formRecipeDifficulty').dataset.valueState = recipe.difficulty == null ? 'empty' : 'filled'",
     );
   });
 });

@@ -37,6 +37,7 @@ interface Input {
   acquisitionModes: Acquisition[];
   inventoryOnly: boolean;
   favoriteOnly: boolean;
+  excludeKeys: string[];
   repeatDays?: number;
 }
 
@@ -78,6 +79,7 @@ function parseInput(body: Record<string, unknown>): Input {
     acquisitionModes: list(body.acquisitionModes, 'acquisitionModes', ['DINE_IN', 'TAKEOUT']),
     inventoryOnly: body.inventoryOnly === true,
     favoriteOnly: body.favoriteOnly === true,
+    excludeKeys: list(body.excludeKeys, 'excludeKeys'),
     repeatDays,
   };
 }
@@ -328,8 +330,21 @@ async function recommend(db: DatabaseClient, input: Input, now: Date) {
       : [],
   ]);
   const candidates = [...recipes, ...stores];
-  const selected = weightedCandidate(candidates);
-  return { type: 'SINGLE', candidateCount: candidates.length, results: selected ? [selected] : [] };
+  // DF-07：先按 excludeKeys 过滤候选，再做加权抽样，避免 weightedCandidate 只取 top 5 时漏排。
+  // key 兼容 recipe:<id> / store:<id> 与 shortlist 的 RECIPE:<id> / STORE:<id>（前缀大小写不敏感），
+  // 按 resultType + resultId 精确匹配，不按 title 猜测。
+  const excludeSet = new Set(
+    input.excludeKeys.map((key) => {
+      const separator = key.indexOf(':');
+      if (separator < 0) return key;
+      return `${key.slice(0, separator).toUpperCase()}${key.slice(separator)}`;
+    }),
+  );
+  const filtered = candidates.filter(
+    (candidate) => !excludeSet.has(`${candidate.resultType}:${candidate.resultId}`),
+  );
+  const selected = weightedCandidate(filtered);
+  return { type: 'SINGLE', candidateCount: filtered.length, results: selected ? [selected] : [] };
 }
 
 interface ShortlistInput {

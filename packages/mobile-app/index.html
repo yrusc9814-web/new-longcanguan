@@ -14758,8 +14758,9 @@
           if (newIconField) newIconField.value = '🍳';
           document.getElementById('formRecipeTime').value = '';
           document.getElementById('formRecipeTime').dataset.valueState = 'new';
-          document.getElementById('formRecipeDifficulty').value = '';
-          document.getElementById('formRecipeDifficulty').dataset.valueState = 'empty';
+          // 新增菜谱默认高亮「简单」，隐藏字段必须与视觉一致，否则提交的 difficulty 与显示不符
+          document.getElementById('formRecipeDifficulty').value = '简单';
+          document.getElementById('formRecipeDifficulty').dataset.valueState = 'filled';
           document.querySelectorAll('#recipeDifficultyGroup button').forEach((b, idx) => {
             if (idx === 0) b.classList.add('active');
             else b.classList.remove('active');
@@ -20223,6 +20224,8 @@
     // 否则已排除项会通过 updateWheelCandidates / 扇区替换重新回到候选或最终结果。
     const wheelExcludedKeys = new Set();
     const wheelItemKey = (item) => (item ? `${item.type}:${item.id || item.title}` : '');
+    // DF-07 前端部分：adapter 无法直接访问本作用域，暴露只读快照供请求体构建读取
+    window.getWheelExcludedKeys = () => Array.from(wheelExcludedKeys);
     function excludeWheelItem(item) {
       const key = wheelItemKey(item);
       if (key) wheelExcludedKeys.add(key);
@@ -20666,11 +20669,15 @@
     function refreshWheelEmptyState() {
       const empty = document.getElementById('wheelEmptyState');
       if (!empty) return;
+      // AC6-1 / DF-16：空态面板与 GO 按钮互斥展示，空态出现时必须隐藏 GO，防止遮挡空态
+      const goBtn = document.getElementById('wheelGoBtn');
       const count = dynamicWheelItems ? dynamicWheelItems.length : 0;
       if (count > 0) {
         empty.classList.add('hidden');
+        goBtn?.classList.remove('hidden');
         return;
       }
+      goBtn?.classList.add('hidden');
       const guide = WHEEL_EMPTY_GUIDE[wheelCandidateMode] || WHEEL_EMPTY_GUIDE.all;
       const isStoreMode = wheelCandidateMode === 'dinein' || wheelCandidateMode === 'takeout';
       const art = document.getElementById('wheelEmptyArt');

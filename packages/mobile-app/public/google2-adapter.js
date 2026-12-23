@@ -1585,8 +1585,78 @@
       const shopping = window.BentoService?.shopping;
       if (!shopping?.replenishRecipe) return toast();
       const pantry = window.BentoService?.pantry?.data || [];
+      const today = localDateKey(0);
+      // DF-05 过期批次不计入可用库存：
+      // - 有批次明细（batches / inventoryBatches）时只汇总未过期有效批次，绝不回退 matched.stock；
+      // - 无明细时按汇总字段兜底：expireDaysLeft < 0 或合法 expiryDate < today 都按 0 可用。
+      const computeAvailableStock = (matched) => {
+        if (!matched) return 0;
+        const detail = Array.isArray(matched.batches) && matched.batches.length
+          ? matched.batches
+          : Array.isArray(matched.inventoryBatches) && matched.inventoryBatches.length
+            ? matched.inventoryBatches
+            : null;
+        if (detail) {
+          let total = 0;
+          for (const batch of detail) {
+            if (!batch || batch.deletedAt) continue;
+            const qty = Number(batch.quantity);
+            if (!Number.isFinite(qty) || qty <= 0) continue;
+            if (batch.expiryDate != null && String(batch.expiryDate) < today) continue;
+            const fromUnit = batch.unit ?? batch.unitKey ?? matched.unitKey;
+            const converted = convertQuantity(qty, fromUnit, matched.unitKey);
+            if (converted == null) continue;
+            total += converted;
+          }
+          return total;
+        }
+        if (matched.expireDaysLeft != null && Number(matched.expireDaysLeft) < 0) return 0;
+        if (
+          matched.expiryDate != null &&
+          /^\d{4}-\d{2}-\d{2}$/.test(String(matched.expiryDate)) &&
+          String(matched.expiryDate) < today
+        ) {
+          return 0;
+        }
+        const stock = Number(matched.stock);
+        return Number.isFinite(stock) && stock > 0 ? stock : 0;
+      };
+      const pushReplenishItem = (name, rawAmount, ingredientId, matched, demand) => {
+        const available = computeAvailableStock(matched);
+        let deficit = null;
+        if (demand && matched && available > 0) {
+          const converted = convertQuantity(available, matched.unitKey, demand.unit);
+          if (converted != null) deficit = roundQuantity(demand.quantity - converted);
+        }
+        // 需求与可用库存同维且有正可用量：差额 <= 0 表示充足，跳过；否则按差额补货
+        if (deficit !== null && deficit <= 0) return;
+        if (demand) {
+          const isDeficit = deficit !== null;
+          const quantity = isDeficit ? deficit : demand.quantity;
+          const standardText = `${demand.quantity}${UNIT_LABELS[demand.unit] ?? ''}`;
+          items.push({
+            ingredientId,
+            ingredientName: name,
+            quantity,
+            unit: demand.unit,
+            amountText: !isDeficit && rawAmount && rawAmount !== standardText ? rawAmount : null,
+          });
+        } else {
+          // 自由规格 / 不可换算 / 无库存：全量按原文补货，绝不静默漏买，也绝不拼括号进名称
+          items.push({
+            ingredientId,
+            ingredientName: name,
+            quantity: null,
+            unit: null,
+            amountText: rawAmount || '适量',
+          });
+        }
+      };
       const items = [];
+      const rows = [];
       for (const ing of recipe.ingredients || []) {
+        // DF-23 选配食材不进入默认补货清单（与 recommend.ts 的 optional 口径一致）
+        if (ing.optional === true || ing.optional === 1) continue;
         const name = String(ing.name ?? '').trim();
         if (!name) continue;
         const rawAmount = String(ing.amountText ?? ing.amount ?? '').trim();
@@ -1613,34 +1683,49 @@
             ? { quantity: Number(ing.quantity), unit: ing.unit }
             : null;
         const demand = structuredDemand || parseShoppingAmount(rawAmount);
-        const stock = matched ? Number(matched.stock) : 0;
-        let deficit = null;
-        if (demand && matched && Number.isFinite(stock) && stock > 0) {
-          const converted = convertQuantity(stock, matched.unitKey, demand.unit);
-          if (converted != null) deficit = roundQuantity(demand.quantity - converted);
+        rows.push({ name, rawAmount, ingredientId, matched, demand });
+      }
+      // DF-06 同食材多行需求汇总：按食材 ID / 严格归一化同名分组，只生成一条补货项
+      const groups = [];
+      const groupIndex = new Map();
+      for (const row of rows) {
+        const key = row.ingredientId
+          ? `id:${row.ingredientId}`
+          : `name:${normalizeShoppingName(row.name)}`;
+        const existing = groupIndex.get(key);
+        if (existing) existing.push(row);
+        else {
+          const group = [row];
+          groupIndex.set(key, group);
+          groups.push(group);
         }
-        // 需求与库存同维且有正库存：差额 <= 0 表示充足，跳过；否则按差额补货
-        if (deficit !== null && deficit <= 0) continue;
-        if (demand) {
-          const isDeficit = deficit !== null;
-          const quantity = isDeficit ? deficit : demand.quantity;
-          const standardText = `${demand.quantity}${UNIT_LABELS[demand.unit] ?? ''}`;
-          items.push({
-            ingredientId,
-            ingredientName: name,
-            quantity,
-            unit: demand.unit,
-            amountText: !isDeficit && rawAmount && rawAmount !== standardText ? rawAmount : null,
-          });
-        } else {
-          // 自由规格 / 不可换算 / 无库存：全量按原文补货，绝不静默漏买，也绝不拼括号进名称
-          items.push({
-            ingredientId,
-            ingredientName: name,
-            quantity: null,
-            unit: null,
-            amountText: rawAmount || '适量',
-          });
+      }
+      for (const group of groups) {
+        let merged = false;
+        if (group.length > 1 && group.every((r) => r.demand)) {
+          const baseUnit = group[0].demand.unit;
+          const convertedAll = group.map((r) =>
+            convertQuantity(r.demand.quantity, r.demand.unit, baseUnit),
+          );
+          // 同维度可换算才合并总需求（g+kg / ml+L 等）；不可换算不强加，逐行独立处理
+          if (convertedAll.every((v) => v != null)) {
+            const firstNamed = group.find((r) => r.name);
+            // 合并组没有单一对应原文：amountText 置空，由合并后的 quantity+unit 合成展示，
+            // 避免沿用首行原文（如 100g）与合并总量（220g）不一致。
+            pushReplenishItem(
+              firstNamed.name,
+              '',
+              group[0].ingredientId,
+              group[0].matched,
+              { quantity: roundQuantity(convertedAll.reduce((sum, v) => sum + v, 0)), unit: baseUnit },
+            );
+            merged = true;
+          }
+        }
+        if (!merged) {
+          for (const row of group) {
+            pushReplenishItem(row.name, row.rawAmount, row.ingredientId, row.matched, row.demand);
+          }
         }
       }
       if (!items.length) {
@@ -8335,6 +8420,20 @@
     }
     if (options?.favoriteOnly === true) body.favoriteOnly = true;
     if (options?.inventoryOnly === true) body.inventoryOnly = true;
+    // DF-07 前端部分：把当前转盘排除项随请求带给后端，避免已排除项再次中签。
+    // 优先 options.excludeKeys；否则读取宿主页注入的 window.getWheelExcludedKeys()。
+    let excludeKeys = Array.isArray(options?.excludeKeys) ? options.excludeKeys : null;
+    if (!excludeKeys && typeof window.getWheelExcludedKeys === 'function') {
+      try {
+        excludeKeys = window.getWheelExcludedKeys();
+      } catch {
+        excludeKeys = null;
+      }
+    }
+    if (Array.isArray(excludeKeys)) {
+      const keys = [...new Set(excludeKeys.map((key) => String(key ?? '').trim()).filter(Boolean))];
+      if (keys.length) body.excludeKeys = keys;
+    }
     return body;
   }
   async function fetchShortlistRecommendations({ excludeKeys = [], limit = 4, favoriteOnly = false } = {}) {
