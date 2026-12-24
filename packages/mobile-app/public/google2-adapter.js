@@ -2621,6 +2621,7 @@
       return service.data;
     };
     let activePendingPlanId = null;
+    const finishCheckinKeys = new Map();
     const normalizePlanItemForBody = (entry, index) => {
       if (entry?.itemType === 'RECIPE' && entry.recipeId) {
         return {
@@ -2989,82 +2990,68 @@
       const photoList = uploadedPhotos.length ? uploadedPhotos : null;
       const noteText = String(notes || '').trim() || null;
       const dinerIds = activeDiners.map((d) => d.id);
-      const createdRecords = [];
-      const recipeItems = active.planItems.filter((it) => it.itemType === 'RECIPE' && it.recipeId);
-      const storeItems = active.planItems.filter((it) => it.itemType === 'STORE' && it.storeId);
-      for (const item of recipeItems) {
-        const recipe = window.BentoService?.recipes?.getById?.(item.recipeId) || null;
-        const result = await ApiClient.post(
-          `/recipes/${encodeURIComponent(item.recipeId)}/cook-checkin`,
-          {
-            recordDate: dateStr,
-            mealType: backendMealType,
-            sourceType: 'HOMEMADE',
-            title: recipe?.name || item.title || '在家下厨',
-            photos: photoList,
-            notes: noteText,
-            dinerIds,
-          },
-        );
-        if (result?.record) {
-          const mapped = mapRecord(result.record);
-          mapped.recipeId = item.recipeId;
-          createdRecords.push(mapped);
-        }
+      const deductionPayload = (deductStock && Array.isArray(deductions) ? deductions : [])
+        .map((d) => {
+          const ingredientId = String(d?.ingredientId || '').trim();
+          const quantity = Number(d?.deductInStockUnit ?? d?.quantity);
+          const unit = toBackendUnit(d?.stockUnit ?? d?.unit);
+          if (!ingredientId || !(quantity > 0) || !unit) return null;
+          return {
+            ingredientId,
+            deductInStockUnit: Math.round(quantity * 1000) / 1000,
+            stockUnit: unit,
+            unit,
+          };
+        })
+        .filter(Boolean);
+      // 同一 planId + version 的提交复用同一幂等键：网络失败重试或响应丢失重发都不会重复记账/扣库。
+      const attemptTarget = `${active.id}:${active.version}`;
+      let idempotencyKey = finishCheckinKeys.get(attemptTarget);
+      if (!idempotencyKey) {
+        idempotencyKey = `finish-${active.id}-${active.version}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+        finishCheckinKeys.set(attemptTarget, idempotencyKey);
       }
-      for (const item of storeItems) {
-        const store = window.BentoService?.stores?.getById?.(item.storeId) || null;
-        const sourceType = item.storeType === 'TAKEOUT' ? 'TAKEOUT' : 'DINE_IN';
-        const customName =
-          item.customName ||
-          encodeStoreSelectionLocal({ channel: sourceType, pickedDishes: item.pickedDishes || [] });
-        const dto = await ApiClient.post('/records', {
+      let result;
+      try {
+        result = await ApiClient.post(`/plans/${encodeURIComponent(active.id)}/finish-checkin`, {
+          version: active.version,
+          idempotencyKey,
           recordDate: dateStr,
           mealType: backendMealType,
-          sourceType,
-          status: 'CONFIRMED',
-          title: store?.name || item.title || (sourceType === 'TAKEOUT' ? '外卖好店' : '堂食餐厅'),
           photos: photoList,
           notes: noteText,
           dinerIds,
-          items: [
-            {
-              itemType: 'STORE',
-              storeId: item.storeId,
-              ...(customName ? { customName } : {}),
-              sortOrder: 0,
-            },
-          ],
+          deductStock: Boolean(deductStock),
+          deductions: deductionPayload,
         });
-        if (dto) createdRecords.push(mapRecord(dto));
-      }
-      let deductedCount = 0;
-      if (deductStock && Array.isArray(deductions) && deductions.length > 0) {
-        for (const d of deductions) {
-          const ingId = String(d?.ingredientId || '').trim();
-          const qty = Number(d?.deductInStockUnit ?? d?.quantity);
-          const unit = toBackendUnit(d?.stockUnit ?? d?.unit);
-          if (!ingId || !(qty > 0) || !unit) continue;
+      } catch (error) {
+        // 版本冲突：提示错误并刷新最新排餐状态，避免继续拿旧 version 死磕。
+        if (error && (error.status === 409 || error.code === 'VERSION_CONFLICT')) {
           try {
-            const latest =
-              (await window.BentoService?.pantry?.getByIdRemote?.(ingId)) ||
-              window.BentoService?.pantry?.getById?.(ingId);
-            if (!latest || !(Number(latest.stock) > 0)) continue;
-            const capped = Math.min(qty, Number(latest.stock));
-            if (!(capped > 0)) continue;
-            await ApiClient.post(`/ingredients/${encodeURIComponent(ingId)}/consume`, {
-              mode: 'QUANTITY',
-              ingredientVersion: latest.version,
-              quantity: Math.round(capped * 1000) / 1000,
-              unit: latest.unitKey || unit,
-            });
-            deductedCount += 1;
+            await reload();
           } catch {
-            // 单项扣库失败或已耗尽不阻塞整餐打卡记录
+            /* 刷新失败保留当前缓存，仍抛出冲突错误提示用户 */
           }
+          emit('plans:changed');
+          throw new ApiError(
+            409,
+            error.code || 'VERSION_CONFLICT',
+            error.message || '排餐已更新，请刷新后重试',
+            error.details,
+          );
         }
+        throw error;
       }
-      await service.delete(active.id, { silent: true });
+      finishCheckinKeys.delete(attemptTarget);
+      const createdRaw = Array.isArray(result?.records)
+        ? result.records
+        : result?.record
+          ? [result.record]
+          : [];
+      const createdRecords = createdRaw.map(mapRecord);
+      service.data = service.data.filter((x) => x.id !== active.id);
+      if (activePendingPlanId === active.id) activePendingPlanId = null;
+      emit('plans:changed');
       const recordsService = window.BentoService?.records;
       if (recordsService && createdRecords.length > 0) {
         const existingIds = new Set(createdRecords.map((r) => r.id));
@@ -3082,8 +3069,10 @@
       markDashboardDirty();
       return {
         recordsCount: createdRecords.length,
-        deductedCount,
+        deductedCount: Number(result?.deductedCount) || 0,
         photos: uploadedPhotos,
+        records: createdRecords,
+        idempotent: result?.idempotent === true,
       };
     };
     service.remove = service.delete;
@@ -7707,46 +7696,25 @@
                       document.querySelectorAll('#formRecipeIngList .recipe-ing-row'),
                     );
                     if (!rows.length) return existing?.ingredients || [];
+                    const pantryService = window.BentoService?.pantry;
+                    const pantryListRaw = pantryService?.getAll?.() || pantryService?.data || [];
+                    const pantryList = Array.isArray(pantryListRaw) ? pantryListRaw : [];
+                    const findPantryByName = (value) => {
+                      const target = String(value || '').trim();
+                      if (!target) return null;
+                      return (
+                        pantryList.find(
+                          (p) => p && String(p.name || '').trim() === target,
+                        ) || null
+                      );
+                    };
+                    const customUnitToken = '__custom__';
                     return rows
                       .map((row) => {
                         const name = row.querySelector('.recipe-ing-name')?.value.trim() || '';
                         const qtyNode = row.querySelector('.recipe-ing-qty');
                         const unitNode = row.querySelector('.recipe-ing-unit');
                         const amount = row.querySelector('.recipe-ing-amount')?.value.trim() || '';
-                        const boundIngId = row.dataset.boundIngredientId || null;
-                        if (qtyNode && unitNode) {
-                          const unitRaw = String(unitNode.value || '').trim();
-                          const isFree = unitRaw === '适量' || unitRaw === '少许';
-                          if (isFree) {
-                            return {
-                              ingredientId: boundIngId || null,
-                              name,
-                              quantity: null,
-                              unit: null,
-                              amountText: unitRaw,
-                              optional: row.dataset.optional === 'true',
-                              isPrimary: row.dataset.isPrimary === 'true',
-                            };
-                          }
-                          const parsedUnit = toStandardShoppingUnit(unitRaw);
-                          const rawQty = String(qtyNode.value || '').trim();
-                          const qtyNum = rawQty === '' ? null : Number(rawQty);
-                          const validQty = qtyNum !== null && Number.isFinite(qtyNum) && qtyNum > 0;
-                          return {
-                            ingredientId: boundIngId || null,
-                            name,
-                            quantity: validQty && parsedUnit ? qtyNum : null,
-                            unit: validQty && parsedUnit ? parsedUnit : null,
-                            amountText:
-                              validQty && parsedUnit
-                                ? null
-                                : rawQty
-                                  ? `${rawQty}${unitRaw}`
-                                  : '适量',
-                            optional: row.dataset.optional === 'true',
-                            isPrimary: row.dataset.isPrimary === 'true',
-                          };
-                        }
                         // 行身份优先：ingredientRowId 是菜谱食材行自身 ID，与库存 ingredientId 语义不同
                         // （两个 ID 可以不同）。旧行查找先按行自身 ID 精确匹配，再按库存 ID 兜底，
                         // 最后仅按原始名称兼容旧行；新增行不按位置继承已删除行的 ingredientId/flags。
@@ -7771,15 +7739,90 @@
                                   ).trim() === row.dataset.originalName,
                               )
                             : undefined);
-                        // 未改动的行原样沿用后端既有数量/单位（后端枚举 OTHER 等无法从展示文案反推，避免静默丢失）。
-                        // 新增行没有 originalName，绝不按位置继承被删除旧行的身份与 flags。
                         const oldName = String(
                           row.dataset.originalName ?? old?.name ?? old?.originalName ?? '',
                         ).trim();
                         const renamed = !!old && name !== oldName;
+                        // DF-04：新版双层 DOM 写的是 data-ingredient-id（旧键 boundIngredientId 仅兼容）。
+                        let resolvedIngredientId =
+                          row.dataset.ingredientId || row.dataset.boundIngredientId || null;
+                        if (!resolvedIngredientId && old && !renamed) {
+                          resolvedIngredientId = old.ingredientId ?? null;
+                        }
+                        // 新建或改名精确命中冰箱食材时才绑定目标 ID；失败时清掉旧关联。
+                        if (renamed || !resolvedIngredientId) {
+                          const matched = findPantryByName(name);
+                          resolvedIngredientId = matched
+                            ? matched.id
+                            : renamed
+                              ? null
+                              : resolvedIngredientId;
+                        }
+                        // 冰箱缓存已加载但关联 ID 已不存在（删除/换绑）：不写回失效引用。
+                        if (
+                          resolvedIngredientId &&
+                          pantryList.length > 0 &&
+                          !pantryList.some((p) => p && p.id === resolvedIngredientId)
+                        ) {
+                          resolvedIngredientId = null;
+                        }
+                        const optionalFlag = old ? !!old.optional : row.dataset.optional === 'true';
+                        const primaryFlag = old ? !!old.isPrimary : row.dataset.isPrimary === 'true';
+                        if (qtyNode && unitNode) {
+                          const unitRaw = String(unitNode.value || '').trim();
+                          const isFree = unitRaw === '适量' || unitRaw === '少许';
+                          const customText =
+                            row.dataset.customAmountText ||
+                            (unitRaw === customUnitToken
+                              ? String(unitNode.selectedOptions?.[0]?.textContent || '').trim()
+                              : '');
+                          // R2-03：未改动的自定义自由规格原文原样写回，绝不重置为「适量」。
+                          if (unitRaw === customUnitToken && customText) {
+                            return {
+                              ingredientId: resolvedIngredientId,
+                              name: name || old?.name || '',
+                              quantity: null,
+                              unit: null,
+                              amountText: customText,
+                              optional: optionalFlag,
+                              isPrimary: primaryFlag,
+                            };
+                          }
+                          if (isFree) {
+                            return {
+                              ingredientId: resolvedIngredientId,
+                              name,
+                              quantity: null,
+                              unit: null,
+                              amountText: unitRaw,
+                              optional: optionalFlag,
+                              isPrimary: primaryFlag,
+                            };
+                          }
+                          const parsedUnit = toStandardShoppingUnit(unitRaw);
+                          const rawQty = String(qtyNode.value || '').trim();
+                          const qtyNum = rawQty === '' ? null : Number(rawQty);
+                          const validQty = qtyNum !== null && Number.isFinite(qtyNum) && qtyNum > 0;
+                          return {
+                            ingredientId: resolvedIngredientId,
+                            name,
+                            quantity: validQty && parsedUnit ? qtyNum : null,
+                            unit: validQty && parsedUnit ? parsedUnit : null,
+                            amountText:
+                              validQty && parsedUnit
+                                ? null
+                                : rawQty
+                                  ? `${rawQty}${unitRaw}`
+                                  : customText || '适量',
+                            optional: optionalFlag,
+                            isPrimary: primaryFlag,
+                          };
+                        }
+                        // 未改动的行原样沿用后端既有数量/单位（后端枚举 OTHER 等无法从展示文案反推，避免静默丢失）。
+                        // 新增行没有 originalName，绝不按位置继承被删除旧行的身份与 flags。
                         if (old && amount === (old.amount ?? '')) {
                           return {
-                            ingredientId: renamed ? null : (old.ingredientId ?? null),
+                            ingredientId: resolvedIngredientId,
                             name: name || old.name || '',
                             quantity: typeof old.quantity === 'number' ? old.quantity : null,
                             unit: old.unit ?? null,
@@ -7799,7 +7842,7 @@
                           (match[2] === '' ||
                             (parsedUnit !== null && UNIT_LABELS[parsedUnit] === match[2]));
                         return {
-                          ingredientId: old && !renamed ? (old.ingredientId ?? null) : null,
+                          ingredientId: resolvedIngredientId,
                           name,
                           quantity: losslesslyRepresentable ? Number(match[1]) : null,
                           unit: losslesslyRepresentable ? parsedUnit : null,

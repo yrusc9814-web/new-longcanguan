@@ -16,11 +16,13 @@ import { SyncHttpError } from './http';
 import type { SyncHttpClient } from './http';
 import {
   createColumnCache,
+  OutboxChangedDuringSnapshotError,
   readAllRows,
   readSyncState,
   replaceAllRows,
   tableOrder,
   writeSyncState,
+  type OutboxWatermark,
 } from './ledger';
 import type { ImageAssetRef } from './images';
 import { pullUntilIdle } from './pull';
@@ -37,6 +39,17 @@ export interface SnapshotOptions {
   /** 请求头 x-household-epoch 覆盖（切代际后本地 sync_state 尚未更新时使用）。 */
   readonly headerEpoch?: number;
   readonly onApplied?: (changes: readonly SyncRowChange[]) => void;
+  /** 下载前发件箱水位：整库替换前校验，下载期间有并发写入则冲突重试。 */
+  readonly expectedOutboxWatermark?: OutboxWatermark;
+  /**
+   * 命中 OutboxChangedDuringSnapshotError 时回调（用于重新落安全备份并返回新水位），
+   * 调用方复用已下载到内存的快照数据重试整库替换。
+   */
+  readonly onOutboxConflict?: (
+    error: OutboxChangedDuringSnapshotError,
+  ) => Promise<OutboxWatermark | null | undefined> | OutboxWatermark | null | undefined;
+  /** 整库替换最大尝试次数（含首次）。默认 5，耗尽仍冲突时抛错中止。 */
+  readonly maxApplyAttempts?: number;
 }
 
 function parsePage(raw: unknown): SyncSnapshotPage {
@@ -117,18 +130,52 @@ export async function downloadSnapshot(options: SnapshotOptions): Promise<Snapsh
   }
 
   const cache = createColumnCache();
-  await replaceAllRows(
-    options.database,
-    cache,
-    BUSINESS_TABLES.map((table) => ({
-      table,
-      rows: all
-        .filter((row) => String(row.table) === table && row.row !== null)
-        .map((row) => row.row!),
-    })),
-    { epoch, seq },
-    { clearOutbox: true },
-  );
+  const tables = BUSINESS_TABLES.map((table) => ({
+    table,
+    rows: all
+      .filter((row) => String(row.table) === table && row.row !== null)
+      .map((row) => row.row!),
+  }));
+  // 并发写屏障：整库替换前校验 sync_outbox 水位；下载期间有新写入则重新备份后用同一份
+  // 已下载快照重试，最多 5 次。耗尽仍冲突时抛错中止切换（本地库与发件箱原样保留）。
+  const maxAttempts = Math.max(1, options.maxApplyAttempts ?? 5);
+  let expectedWatermark = options.expectedOutboxWatermark;
+  let applied = false;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    try {
+      await replaceAllRows(
+        options.database,
+        cache,
+        tables,
+        { epoch, seq },
+        {
+          clearOutbox: true,
+          ...(expectedWatermark ? { expectedOutboxWatermark: expectedWatermark } : {}),
+        },
+      );
+      applied = true;
+      break;
+    } catch (error) {
+      if (
+        error instanceof OutboxChangedDuringSnapshotError &&
+        options.onOutboxConflict &&
+        attempt + 1 < maxAttempts
+      ) {
+        const next = await options.onOutboxConflict(error);
+        if (!next) throw error;
+        expectedWatermark = next;
+        continue;
+      }
+      throw error;
+    }
+  }
+  if (!applied) {
+    throw new SyncHttpError(
+      409,
+      'OUTBOX_CHANGED_DURING_SNAPSHOT',
+      '快照下载期间本地持续写入，已中止切换',
+    );
+  }
 
   const caughtUp = await pullUntilIdle({
     database: options.database,

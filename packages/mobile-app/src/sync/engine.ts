@@ -33,9 +33,11 @@ import {
   outboxCount,
   pendingOutbox,
   readBinding,
+  readOutboxWatermark,
   readSyncState,
   writeBinding,
   type LocalBinding,
+  type OutboxWatermark,
 } from './ledger.js';
 import {
   createSyncHttpClient,
@@ -672,20 +674,34 @@ export class SyncEngine {
       // 先丢弃旧代际的待下载/待重试任务，再登记新快照里的图片。
       this.clearImageQueue();
       this.deferredAuthoritative.clear();
-      const latestSafetyBackup = await this.backupBeforeEpochSwitch(epoch, serverEpoch);
+      const initial = await this.backupBeforeEpochSwitch(epoch, serverEpoch);
+      let latestSafetyBackup = initial.latestSafetyBackup;
       const result = await downloadSnapshot({
         database,
         http: this.http,
         epoch: serverEpoch,
         headerEpoch: serverEpoch,
         pageSize: this.options.snapshotPageSize,
+        expectedOutboxWatermark: initial.watermark,
+        maxApplyAttempts: 5,
+        onOutboxConflict: async () => {
+          // 下载期间本地有新写入：重新打包（含新业务行 + 发件箱）并更新 latestSafetyBackup，
+          // 再复用已下载到内存的快照数据重试整库替换。
+          const refreshed = await this.backupBeforeEpochSwitch(epoch, serverEpoch);
+          latestSafetyBackup = refreshed.latestSafetyBackup;
+          return refreshed.watermark;
+        },
         onApplied: (changes) => this.queueImageDownloads(changes),
       });
       await this.enqueueLedgerImages(database);
       this.lastError = null;
       this.lastErrorCode = null;
       this.phase = 'epoch-reset';
-      this.events(EPOCH_RESET_EVENT, { epoch: serverEpoch, seq: result.seq, latestSafetyBackup });
+      this.events(EPOCH_RESET_EVENT, {
+        epoch: serverEpoch,
+        seq: result.seq,
+        latestSafetyBackup,
+      });
       this.startImageDownloads();
       await this.emitState('epoch-reset');
       this.wake();
@@ -696,14 +712,17 @@ export class SyncEngine {
 
   /**
    * 旧 epoch 有待同步数据时，必须先落一份本地安全备份再丢弃发件箱。
-   * AC2④ 的"先备份后切代际"由此保证。
+   * AC2④ 的"先备份后切代际"由此保证；返回安全备份名与对应发件箱水位。
    */
   private async backupBeforeEpochSwitch(
     fromEpoch: number,
     toEpoch: number,
-  ): Promise<string | null> {
+  ): Promise<{ latestSafetyBackup: string | null; watermark: OutboxWatermark }> {
     const database = await this.options.getDatabase();
-    if ((await outboxCount(database)) === 0) return null;
+    const watermark = await readOutboxWatermark(database);
+    if (watermark.count === 0) {
+      return { latestSafetyBackup: null, watermark };
+    }
     const uploads = this.options.files ?? uploadFiles;
     const backup = await createSafetyBackup({
       database,
@@ -719,7 +738,7 @@ export class SyncEngine {
         backup.name,
       ]);
     });
-    return backup.name;
+    return { latestSafetyBackup: backup.name, watermark: backup.outboxWatermark };
   }
 
   // ---------------------------------------------------------------- 错误与事件

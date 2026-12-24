@@ -104,6 +104,20 @@ function normalizeName(value: string): string {
   return value.trim().toLocaleLowerCase();
 }
 
+/**
+ * 补货对齐的计量维度键（DF-06 跨维不覆盖）：
+ * - 质量维 GRAM/KILOGRAM → `mass`；
+ * - 体积维 MILLILITER/LITER → `volume`；
+ * - 其它结构化单位 → `u:<unit>`；
+ * - 自由规格 → `free:<normalizedAmount>`。
+ */
+function shoppingDimensionKey(unit: string | null, amountText: string | null): string {
+  if (unit === 'GRAM' || unit === 'KILOGRAM') return 'mass';
+  if (unit === 'MILLILITER' || unit === 'LITER') return 'volume';
+  if (unit) return `u:${unit}`;
+  return `free:${normalizeName(amountText ?? '')}`;
+}
+
 async function readListRow(
   client: DatabaseClient | WriteTransaction,
   id: string,
@@ -659,8 +673,15 @@ export async function replenishRecipe(
       throw new LocalApiError(409, 'CONFLICT', '仅进行中的购物清单支持补齐缺料');
     const baseItems = await itemBaseSnapshot(tx, listId);
     let sortOrder = await nextSortOrder(tx, listId);
-    const keyFor = (ingredientId: string | null, name: string) =>
-      ingredientId ? `id:${ingredientId}` : `name:${normalizeName(name)}`;
+    const keyFor = (
+      ingredientId: string | null,
+      name: string,
+      unit: string | null,
+      amountText: string | null,
+    ) => {
+      const base = ingredientId ? `id:${ingredientId}` : `name:${normalizeName(name)}`;
+      return `${base}|${shoppingDimensionKey(unit, amountText)}`;
+    };
     const byKey = new Map<string, (typeof normalized)[number]>();
     for (const item of normalized) {
       const [ingredient] = item.ingredientId
@@ -670,7 +691,10 @@ export async function replenishRecipe(
           )
         : [];
       const ingredientId = ingredient?.id ?? null;
-      byKey.set(keyFor(ingredientId, item.name), { ...item, ingredientId });
+      byKey.set(keyFor(ingredientId, item.name, item.unit, item.amountText), {
+        ...item,
+        ingredientId,
+      });
     }
     const rows = await tx.query<ShoppingListItemRow>(
       `SELECT * FROM "ShoppingListItem" WHERE "shoppingListId" = ? AND "sourceType" = ?
@@ -680,7 +704,8 @@ export async function replenishRecipe(
     let mutated = false;
     for (const [key, item] of byKey) {
       const existing = rows.find(
-        (row) => keyFor(row.ingredientId, row.ingredientNameSnapshot) === key,
+        (row) =>
+          keyFor(row.ingredientId, row.ingredientNameSnapshot, row.unit, row.amountText) === key,
       );
       if (existing) {
         // 用户已手改过该行：跳过自动覆盖，保护手填的数量/单位/分类/备注。

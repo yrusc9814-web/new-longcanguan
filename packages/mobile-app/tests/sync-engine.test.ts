@@ -879,6 +879,166 @@ describe('engine：绑定与代际切换', () => {
     expect(events.some((event) => event.name === 'dafan:sync:epoch-reset')).toBe(true);
   });
 
+  it('EPOCH_RESET 并发写入屏障：下载中途写入 Diner 触发重备份，ZIP 保留新增数据与 pending', async () => {
+    const database = await db();
+    const backups: Array<{ name: string; bytes: Uint8Array }> = [];
+    let snapshotPages = 0;
+    const { engine, events } = await boundEngine(
+      database,
+      async (url) => {
+        const path = new URL(url).pathname;
+        if (path === '/api/sync/snapshot') {
+          snapshotPages += 1;
+          if (snapshotPages === 1) {
+            return json(200, {
+              epoch: 4,
+              seq: 50,
+              rows: [
+                {
+                  table: 'Recipe',
+                  id: 'r-cloud',
+                  row: {
+                    id: 'r-cloud',
+                    name: '云端新代际',
+                    version: 1,
+                    updatedAt: NOW.toISOString(),
+                  },
+                },
+              ],
+              nextCursor: 'page-2',
+              isEmpty: false,
+            });
+          }
+          if (snapshotPages === 2) {
+            // 模拟下载分页期间本地正常业务写入：Diner 行 + outbox 操作。
+            await database.withWriteTransaction(async (tx) => {
+              await tx.run(
+                `INSERT INTO "Diner" ("id","name","version","updatedAt") VALUES ('d-new','新饭友',1,?)`,
+                [NOW.toISOString()],
+              );
+              await tx.enqueue({
+                opId: 'op-diner-new',
+                entity: 'Diner',
+                entityId: 'd-new',
+                kind: 'upsert',
+                baseVersion: null,
+                payload: { id: 'd-new', name: '新饭友', version: 1 },
+              });
+            });
+            return json(200, { epoch: 4, seq: 50, rows: [], nextCursor: null, isEmpty: false });
+          }
+        }
+        return json(200, { epoch: 4, entries: [], nextSeq: 50, hasMore: false });
+      },
+      {
+        safetyBackupStore: {
+          async write(backup) {
+            backups.push({ name: backup.name, bytes: backup.bytes });
+            return `safety-backups/${backup.name}`;
+          },
+        },
+      },
+    );
+
+    await engine.handleEpochReset(4);
+
+    const diners = await database.query<{ id: string }>('SELECT "id" FROM "Diner"');
+    const [state] = await database.query<{ latestSafetyBackup: string | null }>(
+      'SELECT "latestSafetyBackup" FROM "sync_state" WHERE "id" = 1',
+    );
+    // 不再出现「Diner=0 且 latestSafetyBackup=null」的静默丢数据组合。
+    expect(diners.length === 0 && state?.latestSafetyBackup === null).toBe(false);
+    expect(state?.latestSafetyBackup).not.toBeNull();
+    expect(backups).toHaveLength(1);
+    expect(state?.latestSafetyBackup).toBe(backups[0]!.name);
+    expect(await readSyncState(database)).toMatchObject({ epoch: 4, lastSeq: 50 });
+    expect(await pendingOutbox(database, 4, 10)).toHaveLength(0);
+
+    const { unzipSync } = await import('fflate');
+    const entries = unzipSync(backups[0]!.bytes);
+    const dinerRows = JSON.parse(new TextDecoder().decode(entries['db/Diner.json'])) as Array<{
+      id: string;
+      name: string;
+    }>;
+    expect(dinerRows.some((row) => row.id === 'd-new' && row.name === '新饭友')).toBe(true);
+    const pending = JSON.parse(new TextDecoder().decode(entries['sync/pending.json'])) as Array<{
+      opId: string;
+      entity: string;
+      entityId: string;
+    }>;
+    expect(
+      pending.some(
+        (row) => row.opId === 'op-diner-new' && row.entity === 'Diner' && row.entityId === 'd-new',
+      ),
+    ).toBe(true);
+    const resetEvent = events.find((event) => event.name === 'dafan:sync:epoch-reset');
+    expect(resetEvent?.detail).toMatchObject({ latestSafetyBackup: backups[0]!.name });
+  });
+
+  it('EPOCH_RESET 持续并发冲突：重试耗尽中止切换，保留本地库与发件箱', async () => {
+    const database = await db();
+    await database.withWriteTransaction(async (tx) => {
+      await tx.run(
+        `INSERT INTO "Diner" ("id","name","version","updatedAt") VALUES ('d-original','原饭友',1,?)`,
+        [NOW.toISOString()],
+      );
+      await tx.enqueue({
+        opId: 'op-original',
+        entity: 'Diner',
+        entityId: 'd-original',
+        kind: 'upsert',
+        baseVersion: null,
+        payload: { id: 'd-original', name: '原饭友', version: 1 },
+      });
+    });
+    let injected = 0;
+    const { engine } = await boundEngine(
+      database,
+      async (url) => {
+        const path = new URL(url).pathname;
+        if (path === '/api/sync/snapshot') {
+          return json(200, { epoch: 4, seq: 50, rows: [], nextCursor: null, isEmpty: false });
+        }
+        return json(200, { epoch: 4, entries: [], nextSeq: 50, hasMore: false });
+      },
+      {
+        safetyBackupStore: {
+          async write() {
+            injected += 1;
+            const id = `d-concurrent-${injected}`;
+            await database.withWriteTransaction(async (tx) => {
+              await tx.run(
+                `INSERT INTO "Diner" ("id","name","version","updatedAt") VALUES (?,?,1,?)`,
+                [id, '并发饭友', NOW.toISOString()],
+              );
+              await tx.enqueue({
+                opId: `op-${id}`,
+                entity: 'Diner',
+                entityId: id,
+                kind: 'upsert',
+                baseVersion: null,
+                payload: { id, name: '并发饭友', version: 1 },
+              });
+            });
+            return `safety-backups/fake-${injected}.zip`;
+          },
+        },
+      },
+    );
+
+    await engine.handleEpochReset(4);
+
+    // 首次备份 + 4 次冲突回调 = 5 次写入；最后一次冲突耗尽 5 次尝试后中止，切换未发生。
+    expect(injected).toBe(5);
+    expect(await readSyncState(database)).toMatchObject({ epoch: EPOCH, lastSeq: 0 });
+    const diners = await database.query<{ id: string }>('SELECT "id" FROM "Diner" ORDER BY "id"');
+    expect(diners.some((row) => row.id === 'd-original')).toBe(true);
+    expect(
+      await database.query('SELECT "opId" FROM "sync_outbox" WHERE "opId" = ?', ['op-original']),
+    ).toHaveLength(1);
+    expect((await engine.status()).phase).toBe('error');
+  });
+
   it('可信 MEMBER_REVOKED 让引擎停机并调用注入的 onRevoked；429 只退避不清退', async () => {
     const database = await db();
     const revocations: string[] = [];

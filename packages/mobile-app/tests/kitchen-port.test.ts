@@ -387,13 +387,118 @@ describe('POST /api/v1/kitchen/recommend 契约', () => {
         name: '昨日米',
         quantity: 50,
         unit: 'GRAM',
-        reason: '库存单位不可换算',
+        reason: '库存不足',
       },
     ]);
 
     const only = await recommendOk({ mode: 'ONLY_INVENTORY' });
     expect(only.candidateCount).toBe(1);
     expect(only.items.map((item) => item.recipe.name)).toEqual(['当天饭']);
+  });
+
+  it('混合过期+新鲜批次只计活批次；全过期标准单位归因库存不足、OTHER 仍判不可换算', async () => {
+    await seed([
+      ingredientSql({ id: 'mix', name: '混合米', quantity: 180 }),
+      batchSql({ id: 'b-mix-old', ingredientId: 'mix', quantity: 100, expiryDate: '2026-11-20' }),
+      batchSql({ id: 'b-mix-new', ingredientId: 'mix', quantity: 180, expiryDate: '2026-11-25' }),
+      ingredientSql({ id: 'other', name: '花椒', quantity: 5, unit: 'OTHER' }),
+      batchSql({ id: 'b-other', ingredientId: 'other', quantity: 5, unit: 'OTHER' }),
+      ingredientSql({ id: 'all-stale', name: '全过期米', quantity: 100 }),
+      batchSql({
+        id: 'b-all-stale',
+        ingredientId: 'all-stale',
+        quantity: 100,
+        expiryDate: '2026-11-20',
+      }),
+      recipeSql({ id: 'r-mix', name: '混合饭' }),
+      recipeIngredientSql({
+        recipeId: 'r-mix',
+        ingredientId: 'mix',
+        name: '混合米',
+        quantity: 150,
+        unit: 'GRAM',
+      }),
+      recipeSql({ id: 'r-mix-over', name: '混合超量饭' }),
+      recipeIngredientSql({
+        recipeId: 'r-mix-over',
+        ingredientId: 'mix',
+        name: '混合米',
+        quantity: 200,
+        unit: 'GRAM',
+      }),
+      recipeSql({ id: 'r-all-stale', name: '全过期标准饭' }),
+      recipeIngredientSql({
+        recipeId: 'r-all-stale',
+        ingredientId: 'all-stale',
+        name: '全过期米',
+        quantity: 50,
+        unit: 'GRAM',
+      }),
+      recipeSql({ id: 'r-other', name: '伪单位饭' }),
+      recipeIngredientSql({
+        recipeId: 'r-other',
+        ingredientId: 'other',
+        name: '花椒',
+        quantity: 2,
+        unit: 'OTHER',
+      }),
+    ]);
+
+    const result = await recommendOk({ mode: 'ALLOW_PURCHASE' });
+    const byName = new Map(result.items.map((item) => [item.recipe.name, item]));
+    expect(byName.get('混合饭')?.completion).toBe(100);
+    expect(byName.get('混合超量饭')?.missingIngredients).toEqual([
+      {
+        ingredientId: 'mix',
+        name: '混合米',
+        quantity: 20,
+        unit: 'GRAM',
+        reason: '库存不足',
+      },
+    ]);
+    expect(byName.get('全过期标准饭')?.missingIngredients).toEqual([
+      {
+        ingredientId: 'all-stale',
+        name: '全过期米',
+        quantity: 50,
+        unit: 'GRAM',
+        reason: '库存不足',
+      },
+    ]);
+    expect(byName.get('伪单位饭')?.missingIngredients).toEqual([
+      {
+        ingredientId: 'other',
+        name: '花椒',
+        quantity: 2,
+        unit: 'OTHER',
+        reason: '库存单位不可换算',
+      },
+    ]);
+  });
+
+  it('冰箱食材改名后菜谱按 ingredientId 关联仍命中，齐备度保持 100%', async () => {
+    await seed([
+      ingredientSql({ id: 'tomato-id', name: '大番茄', quantity: 500 }),
+      batchSql({ id: 'b-tomato', ingredientId: 'tomato-id', quantity: 500 }),
+      recipeSql({ id: 'r-linked', name: '番茄炒蛋' }),
+      recipeIngredientSql({
+        recipeId: 'r-linked',
+        ingredientId: 'tomato-id',
+        name: '番茄',
+        quantity: 100,
+        unit: 'GRAM',
+      }),
+    ]);
+    const result = await recommendOk({ mode: 'ALLOW_PURCHASE' });
+    const item = result.items.find((entry) => entry.recipe.name === '番茄炒蛋');
+    expect(item?.completion).toBe(100);
+    expect(item?.missingIngredients).toEqual([]);
+    expect(item?.existingIngredients[0]).toMatchObject({
+      ingredientId: 'tomato-id',
+      name: '番茄',
+      required: 100,
+      available: 500,
+    });
   });
 
   it('无活批次的历史存量派生等效批次，但存在正数量批次（含过期）的食材不自愈', async () => {
@@ -795,7 +900,7 @@ describe('POST /api/v1/kitchen/recommend 契约', () => {
     expect(partialItem!.completionLabel).toBe('缺少 1–2 项');
     expect(partialItem!.reason).toBe('还缺少 1 项食材');
 
-    // 库存 0：缺料 220g（无可换算批次时沿用 availableQuantity 的不可换算语义）。
+    // 库存 0：缺料 220g；标准单位过滤后无活批次属于「库存不足」。
     const emptyItem = byName.get('合并饭-rice-empty');
     expect(emptyItem!.missingIngredients).toEqual([
       {
@@ -803,7 +908,7 @@ describe('POST /api/v1/kitchen/recommend 契约', () => {
         name: '大米',
         quantity: 220,
         unit: 'GRAM',
-        reason: '库存单位不可换算',
+        reason: '库存不足',
       },
     ]);
     expect(emptyItem!.completion).toBe(0);

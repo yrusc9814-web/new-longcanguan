@@ -12,6 +12,7 @@ import {
 } from '@dafan/shared/sync';
 
 import type { DatabaseClient, WriteTransaction } from '../db/database.js';
+import { DatabaseError } from '../db/errors.js';
 import { BUSINESS_TABLES, SYNC_OUTBOX_TABLE, SYNC_STATE_TABLE } from '../db/schema.js';
 import type { SqlValue } from '../db/types.js';
 
@@ -652,19 +653,65 @@ export async function tableOrder(database: Pick<DatabaseClient, 'query'>): Promi
   return ordered;
 }
 
+/** 发件箱水位：行数与最大 rowid，同一事务内与快照/备份一起读取。 */
+export interface OutboxWatermark {
+  readonly count: number;
+  readonly maxRowId: number;
+}
+
+export async function readOutboxWatermark(
+  client: Pick<DatabaseClient, 'query'> | Pick<WriteTransaction, 'query'>,
+): Promise<OutboxWatermark> {
+  const [row] = await client.query<{ count: number; maxRowId: number | null }>(
+    `SELECT COUNT(*) AS "count", COALESCE(MAX(rowid), 0) AS "maxRowId" FROM "${SYNC_OUTBOX_TABLE}"`,
+  );
+  return {
+    count: Number(row?.count ?? 0),
+    maxRowId: Number(row?.maxRowId ?? 0),
+  };
+}
+
+/**
+ * 快照下载期间发件箱发生变化：整库替换必须中止，避免静默清空并发写入。
+ * 继承 DatabaseError 以便穿越写事务边界时仍保留专用类型与原样回滚。
+ */
+export class OutboxChangedDuringSnapshotError extends DatabaseError {
+  readonly reason = 'OUTBOX_CHANGED_DURING_SNAPSHOT';
+  constructor(
+    readonly expected: OutboxWatermark,
+    readonly actual: OutboxWatermark,
+  ) {
+    super('INVALID_STATE', '快照下载期间本地发件箱发生变化，已中止整库替换', 409);
+    this.name = 'OutboxChangedDuringSnapshotError';
+  }
+}
+
 /** 整库替换（快照/云端恢复）：单事务内清空 27 表并写入新行。 */
 export async function replaceAllRows(
   database: DatabaseClient,
   cache: ColumnCache,
   tables: readonly { table: string; rows: readonly Record<string, unknown>[] }[],
   state: { epoch: number; seq: number },
-  options: { readonly clearOutbox?: boolean } = {},
+  options: {
+    readonly clearOutbox?: boolean;
+    /** 传入时在删除任何行之前校验 sync_outbox 水位，不一致立即抛错回滚。 */
+    readonly expectedOutboxWatermark?: OutboxWatermark;
+  } = {},
 ): Promise<number> {
   const ordered = await tableOrder(database);
   // 列集合必须在事务外预热：事务内不能再走 DatabaseClient.query（同一写锁会死锁）。
   await Promise.all(ordered.map((table) => tableColumns(database, cache, table)));
   const byTable = new Map(tables.map((entry) => [entry.table, entry.rows]));
   return database.withWriteTransaction(async (tx) => {
+    if (options.expectedOutboxWatermark) {
+      const current = await readOutboxWatermark(tx);
+      if (
+        current.count !== options.expectedOutboxWatermark.count ||
+        current.maxRowId !== options.expectedOutboxWatermark.maxRowId
+      ) {
+        throw new OutboxChangedDuringSnapshotError(options.expectedOutboxWatermark, current);
+      }
+    }
     await tx.exec('PRAGMA defer_foreign_keys = ON');
     for (const table of [...ordered].reverse()) await tx.run(`DELETE FROM "${table}"`);
     let written = 0;

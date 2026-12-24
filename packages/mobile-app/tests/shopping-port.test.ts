@@ -527,6 +527,82 @@ describe('replenish-recipe（D5 补缺收敛）', () => {
     expect(sameRecipe[0]).toMatchObject({ quantity: 120 });
   });
 
+  it('同食材跨维度补货（250g + 2个）各自保留；同维度幂等更新且保护 userOverride', async () => {
+    const { db, router } = harness;
+    await seedList(db, { id: 'list-cross-dim' });
+    const first = await call<{ version: number; items: Array<Record<string, unknown>> }>(
+      router,
+      'POST',
+      '/api/v1/shopping-lists/list-cross-dim/replenish-recipe',
+      {
+        version: 1,
+        recipeId: 'recipe-cross-dim',
+        items: [
+          { ingredientName: '鸡胸肉', quantity: 250, unit: 'GRAM' },
+          { ingredientName: '鸡胸肉', quantity: 2, unit: 'PIECE' },
+        ],
+      },
+    );
+    expect(first.status).toBe(200);
+    expect(first.body.data!.items).toHaveLength(2);
+    expect(
+      first.body.data!.items.map((item) => [item.ingredientName, item.unit, item.quantity]),
+    ).toEqual([
+      ['鸡胸肉', 'GRAM', 250],
+      ['鸡胸肉', 'PIECE', 2],
+    ]);
+
+    // 同维度再次补货：更新原 GRAM 行，不新建第三行。
+    const second = await call<{ version: number; items: Array<Record<string, unknown>> }>(
+      router,
+      'POST',
+      '/api/v1/shopping-lists/list-cross-dim/replenish-recipe',
+      {
+        version: 2,
+        recipeId: 'recipe-cross-dim',
+        items: [{ ingredientName: '鸡胸肉', quantity: 300, unit: 'GRAM' }],
+      },
+    );
+    expect(second.status).toBe(200);
+    expect(second.body.data!.items).toHaveLength(2);
+    expect(second.body.data!.items.find((item) => item.unit === 'GRAM')).toMatchObject({
+      quantity: 300,
+    });
+    expect(second.body.data!.items.find((item) => item.unit === 'PIECE')).toMatchObject({
+      quantity: 2,
+    });
+
+    // 手改 GRAM 行（userOverride=1）后再次补货：该行不被覆盖，PIECE 行正常更新。
+    await db.withWriteTransaction(async (tx) => {
+      await tx.run(
+        `UPDATE "ShoppingListItem" SET "quantity" = 999, "userOverride" = 1 WHERE "unit" = 'GRAM' AND "shoppingListId" = ?`,
+        ['list-cross-dim'],
+      );
+    });
+    const third = await call<{ version: number; items: Array<Record<string, unknown>> }>(
+      router,
+      'POST',
+      '/api/v1/shopping-lists/list-cross-dim/replenish-recipe',
+      {
+        version: 3,
+        recipeId: 'recipe-cross-dim',
+        items: [
+          { ingredientName: '鸡胸肉', quantity: 500, unit: 'GRAM' },
+          { ingredientName: '鸡胸肉', quantity: 3, unit: 'PIECE' },
+        ],
+      },
+    );
+    expect(third.status).toBe(200);
+    expect(third.body.data!.items).toHaveLength(2);
+    expect(third.body.data!.items.find((item) => item.unit === 'GRAM')).toMatchObject({
+      quantity: 999,
+      userOverride: true,
+    });
+    expect(third.body.data!.items.find((item) => item.unit === 'PIECE')).toMatchObject({
+      quantity: 3,
+    });
+  });
+
   it('空 recipeId 返回 422 SHOPPING_RECIPE_REQUIRED', async () => {
     const { router } = harness;
     await seedList(harness.db, { id: 'list-recipe-empty' });

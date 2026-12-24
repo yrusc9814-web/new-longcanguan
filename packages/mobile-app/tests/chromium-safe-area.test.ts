@@ -7221,6 +7221,835 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       await navigate(baseUrl);
     }
   }, 120000);
+
+  it('T-006 AC1 320/360px 菜谱表单配料行几何：数量框可点、单位框不溢出、中心直击、无横溢', async () => {
+    if (!requireRuntime()) return;
+    interface IngRowGeometry {
+      width: number;
+      qtyWidth: number;
+      qtyContentWidth: number;
+      unitLeft: number;
+      unitRight: number;
+      modalLeft: number;
+      modalRight: number;
+      centerInViewport: boolean;
+      centerHit: boolean;
+      rowOverflow: boolean;
+      bottomTierOverflow: boolean;
+      docOverflow: boolean;
+      unitValue: string;
+    }
+    const sizes: Array<[number, number]> = [
+      [320, 740],
+      [360, 800],
+    ];
+    const snapshots: IngRowGeometry[] = [];
+    for (const [width, height] of sizes) {
+      await setDeviceMetrics(width, height, true, 2);
+      await navigate(baseUrl);
+      await installM4RemoteStubs();
+      const snapshot = await chrome!.ws.evaluate<IngRowGeometry>(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const nextFrame = () =>
+          new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        window.setAppTheme('light');
+        const recipe = {
+          id: 't6-narrow-recipe',
+          name: '窄屏几何测试菜',
+          category: '快手家常',
+          icon: '🍳',
+          cookTimeMinutes: 20,
+          difficulty: '简单',
+          favorite: false,
+          version: 2,
+          ingredients: [
+            { id: 'ri-1', name: '番茄', amount: '2个', quantity: 2, unit: 'PIECE', amountText: null, optional: false, isPrimary: false },
+            { id: 'ri-2', name: '鸡蛋', amount: '3个', quantity: 3, unit: 'PIECE', amountText: null, optional: false, isPrimary: false }
+          ],
+          steps: [],
+          tools: []
+        };
+        window.BentoService.pantry.data = [];
+        window.BentoService.tools.data = [];
+        window.BentoService.recipes.data = [recipe];
+        await window.BentoModal.open('recipeForm', recipe.id);
+        await wait(420);
+        const rows = Array.from(document.querySelectorAll('#formRecipeIngList .recipe-ing-row'));
+        const row = rows[0];
+        const qty = row.querySelector('.recipe-ing-qty');
+        const unit = row.querySelector('.recipe-ing-unit');
+        unit.scrollIntoView({ block: 'center' });
+        await nextFrame();
+        const modal = document.querySelector('#modalRecipeForm .modal-dialog');
+        const modalRect = modal.getBoundingClientRect();
+        const rowRect = row.getBoundingClientRect();
+        const qtyRect = qty.getBoundingClientRect();
+        const unitRect = unit.getBoundingClientRect();
+        const qtyStyle = getComputedStyle(qty);
+        const qtyContentWidth =
+          qtyRect.width -
+          (parseFloat(qtyStyle.paddingLeft) || 0) -
+          (parseFloat(qtyStyle.paddingRight) || 0) -
+          (parseFloat(qtyStyle.borderLeftWidth) || 0) -
+          (parseFloat(qtyStyle.borderRightWidth) || 0);
+        const cx = (unitRect.left + unitRect.right) / 2;
+        const cy = (unitRect.top + unitRect.bottom) / 2;
+        const hit = document.elementFromPoint(cx, cy);
+        const centerHit = hit === unit || Boolean(hit && unit.contains(hit));
+        const bottomTier = row.children[1];
+        return {
+          width: window.innerWidth,
+          qtyWidth: qtyRect.width,
+          qtyContentWidth,
+          unitLeft: unitRect.left,
+          unitRight: unitRect.right,
+          modalLeft: modalRect.left,
+          modalRight: modalRect.right,
+          centerInViewport:
+            cx >= 0 && cx <= window.innerWidth && cy >= 0 && cy <= window.innerHeight,
+          centerHit,
+          rowOverflow: row.scrollWidth > row.clientWidth + 1,
+          bottomTierOverflow: bottomTier
+            ? bottomTier.scrollWidth > bottomTier.clientWidth + 1
+            : true,
+          docOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
+          unitValue: String(unit.value || '')
+        };
+      })()`);
+      snapshots.push({ ...snapshot, width });
+      await chrome!.ws.evaluate<void>(`window.BentoModal.closeAll()`);
+    }
+    for (const snapshot of snapshots) {
+      const label = `${snapshot.width}px`;
+      expect(snapshot.qtyWidth, `${label} 数量框外宽必须可点击`).toBeGreaterThan(40);
+      expect(snapshot.qtyContentWidth, `${label} 数量框可见内容宽 > 40px`).toBeGreaterThan(40);
+      expect(
+        snapshot.unitRight,
+        `${label} 单位框右缘 ${snapshot.unitRight} 不得溢出弹窗 ${snapshot.modalRight}`,
+      ).toBeLessThanOrEqual(snapshot.modalRight + 0.5);
+      expect(snapshot.unitLeft).toBeGreaterThanOrEqual(snapshot.modalLeft - 0.5);
+      expect(snapshot.centerInViewport, `${label} 单位框中心须在视口内`).toBe(true);
+      expect(snapshot.centerHit, `${label} 单位框中心必须可被 elementFromPoint 直接命中`).toBe(
+        true,
+      );
+      expect(snapshot.rowOverflow, `${label} 配料行横向溢出`).toBe(false);
+      expect(snapshot.bottomTierOverflow, `${label} 下层横向溢出`).toBe(false);
+      expect(snapshot.docOverflow, `${label} 文档横向溢出`).toBe(false);
+      expect(snapshot.unitValue).toBe('PIECE');
+    }
+    expect(snapshots.map((entry) => entry.width)).toEqual([320, 360]);
+  }, 120000);
+
+  it('T-006 AC3 混合批次/全过期/同维多行：能做判定与详情徽章口径统一', async () => {
+    if (!requireRuntime()) return;
+    interface FrontendPolicyResult {
+      mixReady: boolean;
+      mixBadges: string[];
+      expReady: boolean;
+      expBadges: string[];
+      multiReady: boolean;
+      multiGaps: Array<{ quantity: number | null; unit: string | null }>;
+      multiBadges: string[];
+    }
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+    const result = await chrome!.ws.evaluate<FrontendPolicyResult>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const dateKey = (offset) => {
+        const d = new Date();
+        d.setDate(d.getDate() + offset);
+        return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      };
+      const yesterday = dateKey(-1);
+      const tomorrow = dateKey(1);
+      const inWeek = dateKey(7);
+      window.setAppTheme('light');
+      window.BentoService.tools.data = [];
+      window.BentoService.pantry.data = [
+        {
+          id: 'p-mix', name: '菠菜', category: '蔬菜', stock: 210, unit: 'g', unitKey: 'GRAM',
+          expireDaysLeft: -1, version: 2,
+          batches: [
+            { id: 'b-old', quantity: 10, unit: 'GRAM', expiryDate: yesterday, deletedAt: null },
+            { id: 'b-fresh', quantity: 200, unit: 'GRAM', expiryDate: tomorrow, deletedAt: null }
+          ]
+        },
+        {
+          id: 'p-all-exp', name: '酸奶', category: '蛋奶豆制', stock: 200, unit: 'ml', unitKey: 'MILLILITER',
+          expireDaysLeft: -2, version: 1,
+          batches: [
+            { id: 'b-exp', quantity: 200, unit: 'MILLILITER', expiryDate: yesterday, deletedAt: null }
+          ]
+        },
+        {
+          id: 'p-rice', name: '大米', category: '主食', stock: 150, unit: 'g', unitKey: 'GRAM',
+          expireDaysLeft: 6, version: 1,
+          batches: [
+            { id: 'b-rice', quantity: 150, unit: 'GRAM', expiryDate: inWeek, deletedAt: null }
+          ]
+        }
+      ];
+      const recipes = [
+        {
+          id: 't6-r-mix', name: '菠菜汤', category: '清爽时蔬', icon: '🥬', steps: [], tools: [],
+          ingredients: [{ ingredientId: 'p-mix', name: '菠菜', quantity: 100, unit: 'GRAM', amount: '100g' }]
+        },
+        {
+          id: 't6-r-exp', name: '酸奶杯', category: '蛋奶豆制', icon: '🥛', steps: [], tools: [],
+          ingredients: [{ ingredientId: 'p-all-exp', name: '酸奶', quantity: 50, unit: 'MILLILITER', amount: '50ml' }]
+        },
+        {
+          id: 't6-r-multi', name: '双份米饭', category: '主食', icon: '🍚', steps: [], tools: [],
+          ingredients: [
+            { ingredientId: 'p-rice', name: '大米', quantity: 100, unit: 'GRAM', amount: '100g' },
+            { ingredientId: 'p-rice', name: '大米', quantity: 120, unit: 'GRAM', amount: '120g' }
+          ]
+        }
+      ];
+      window.BentoService.recipes.data = recipes;
+      const mixInsp = window.v3InspectRecipe(recipes[0]);
+      const expInsp = window.v3InspectRecipe(recipes[1]);
+      const multiInsp = window.v3InspectRecipe(recipes[2]);
+      const readBadges = () =>
+        Array.from(document.querySelectorAll('#recipeDetailIngredientsList .m4-chip')).map(
+          (node) => String(node.textContent || '').trim()
+        );
+      window.BentoModal.closeAll();
+      await window.BentoModal.open('recipeDetail', 't6-r-mix');
+      await wait(320);
+      const mixBadges = readBadges();
+      window.BentoModal.closeAll();
+      await wait(80);
+      await window.BentoModal.open('recipeDetail', 't6-r-exp');
+      await wait(320);
+      const expBadges = readBadges();
+      window.BentoModal.closeAll();
+      await wait(80);
+      await window.BentoModal.open('recipeDetail', 't6-r-multi');
+      await wait(320);
+      const multiBadges = readBadges();
+      window.BentoModal.closeAll();
+      return {
+        mixReady: mixInsp.ready === true,
+        mixBadges,
+        expReady: expInsp.ready === true,
+        expBadges,
+        multiReady: multiInsp.ready === true,
+        multiGaps: (multiInsp.gaps || []).map((gap) => ({ quantity: gap.quantity, unit: gap.unit })),
+        multiBadges
+      };
+    })()`);
+
+    expect(result.mixReady, '混合批次按 200g 活库存判足').toBe(true);
+    expect(result.mixBadges.some((text) => text.includes('已过期'))).toBe(false);
+    expect(result.mixBadges.some((text) => text.includes('充足(200g)'))).toBe(true);
+
+    expect(result.expReady, '全过期必须不可做').toBe(false);
+    expect(result.expBadges.some((text) => text.includes('已过期，请检查处理'))).toBe(true);
+
+    expect(result.multiReady, '同食材同维度多行须合并总需求后判不足').toBe(false);
+    expect(result.multiGaps).toEqual([{ quantity: 70, unit: 'GRAM' }]);
+    expect(
+      result.multiBadges,
+      `双行详情不得误标充足(150g)：${JSON.stringify(result.multiBadges)}`,
+    ).not.toContain('充足(150g)');
+    expect(result.multiBadges.some((text) => text.includes('差 70g'))).toBe(true);
+  }, 120000);
+
+  it('T-006 AC5 抽屉与弹窗焦点隔离：背景 inert + Tab 循环 + 关闭归还焦点', async () => {
+    if (!requireRuntime()) return;
+    const pressTab = async (shift = false): Promise<void> => {
+      const modifiers = shift ? 8 : 0;
+      await chrome!.ws.send('Input.dispatchKeyEvent', {
+        type: 'rawKeyDown',
+        key: 'Tab',
+        code: 'Tab',
+        windowsVirtualKeyCode: 9,
+        nativeVirtualKeyCode: 9,
+        modifiers,
+      });
+      await chrome!.ws.send('Input.dispatchKeyEvent', {
+        type: 'keyUp',
+        key: 'Tab',
+        code: 'Tab',
+        windowsVirtualKeyCode: 9,
+        nativeVirtualKeyCode: 9,
+        modifiers,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    };
+
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+
+    const opened = await chrome!.ws.evaluate<{
+      hasToggle: boolean;
+      stageInert: boolean;
+      stageAria: string | null;
+      dockInert: boolean;
+      dockAria: string | null;
+      drawerInert: boolean;
+      drawerAria: string | null;
+      focusInsideDrawer: boolean;
+      activeTag: string;
+    }>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const toggle = Array.from(document.querySelectorAll('.mobile-drawer-toggle-btn')).find(
+        (btn) => btn.getBoundingClientRect().width > 0
+      );
+      window.__t6FocusToggle = toggle || null;
+      if (toggle) {
+        toggle.focus();
+        toggle.click();
+      }
+      await wait(80);
+      const stage = document.getElementById('appStageShell');
+      const dock = document.getElementById('mobileBottomDock');
+      const drawer = document.getElementById('mobileDrawerRoot');
+      const active = document.activeElement;
+      return {
+        hasToggle: Boolean(toggle),
+        stageInert: stage.inert === true,
+        stageAria: stage.getAttribute('aria-hidden'),
+        dockInert: dock.inert === true,
+        dockAria: dock.getAttribute('aria-hidden'),
+        drawerInert: drawer.inert,
+        drawerAria: drawer.getAttribute('aria-hidden'),
+        focusInsideDrawer: Boolean(drawer && drawer.contains(active)),
+        activeTag: active ? active.tagName : ''
+      };
+    })()`);
+    expect(opened.hasToggle, '必须找到可见抽屉触发按钮').toBe(true);
+    expect(opened.stageInert, '抽屉打开时舞台必须 inert').toBe(true);
+    expect(opened.stageAria).toBe('true');
+    expect(opened.dockInert, '抽屉打开时底栏必须 inert').toBe(true);
+    expect(opened.dockAria).toBe('true');
+    expect(opened.drawerInert).toBe(false);
+    expect(opened.drawerAria).toBe('false');
+    expect(opened.focusInsideDrawer, '打开抽屉焦点必须移入抽屉').toBe(true);
+    expect(opened.activeTag).toBe('BUTTON');
+
+    for (let index = 0; index < 8; index += 1) {
+      await pressTab(false);
+      const inside = await chrome!.ws.evaluate<boolean>(`(() => {
+        const drawer = document.getElementById('mobileDrawerRoot');
+        return Boolean(drawer && drawer.contains(document.activeElement));
+      })()`);
+      expect(inside, `第 ${index + 1} 次 Tab 后焦点必须留在抽屉内`).toBe(true);
+    }
+
+    const drawerLast = await chrome!.ws.evaluate<{ lastText: string }>(`(() => {
+      const drawer = document.getElementById('mobileDrawerRoot');
+      const items = Array.from(drawer.querySelectorAll('button:not([disabled])'));
+      items[0].focus();
+      return { lastText: String(items[items.length - 1].textContent || '').trim() };
+    })()`);
+    await pressTab(true);
+    const afterShiftTab = await chrome!.ws.evaluate<{ inside: boolean; text: string }>(`(() => {
+      const drawer = document.getElementById('mobileDrawerRoot');
+      const active = document.activeElement;
+      return {
+        inside: Boolean(drawer && drawer.contains(active)),
+        text: active ? String(active.textContent || '').trim() : ''
+      };
+    })()`);
+    expect(afterShiftTab.inside).toBe(true);
+    expect(afterShiftTab.text).toBe(drawerLast.lastText);
+
+    const closed = await chrome!.ws.evaluate<{
+      stageInert: boolean;
+      stageAria: string | null;
+      dockInert: boolean;
+      dockAria: string | null;
+      drawerInert: boolean;
+      drawerAria: string | null;
+      focusReturned: boolean;
+    }>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      window.toggleDrawer(false);
+      await wait(80);
+      const stage = document.getElementById('appStageShell');
+      const dock = document.getElementById('mobileBottomDock');
+      const drawer = document.getElementById('mobileDrawerRoot');
+      return {
+        stageInert: stage.inert === true,
+        stageAria: stage.getAttribute('aria-hidden'),
+        dockInert: dock.inert === true,
+        dockAria: dock.getAttribute('aria-hidden'),
+        drawerInert: drawer.inert === true,
+        drawerAria: drawer.getAttribute('aria-hidden'),
+        focusReturned: document.activeElement === window.__t6FocusToggle
+      };
+    })()`);
+    expect(closed.stageInert).toBe(false);
+    expect(closed.stageAria).toBe('false');
+    expect(closed.dockInert).toBe(false);
+    expect(closed.dockAria).toBe('false');
+    expect(closed.drawerInert).toBe(true);
+    expect(closed.drawerAria).toBe('true');
+    expect(closed.focusReturned, '关闭抽屉必须把焦点还给触发按钮').toBe(true);
+
+    const modalOpened = await chrome!.ws.evaluate<{
+      open: boolean;
+      initialFocusInside: boolean;
+      firstLabel: string;
+      focusableCount: number;
+    }>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const opener = Array.from(document.querySelectorAll('.mobile-drawer-toggle-btn')).find(
+        (btn) => btn.getBoundingClientRect().width > 0
+      );
+      window.BentoService.recipes.data = [
+        {
+          id: 't6-focus-recipe',
+          name: '焦点菜谱',
+          category: '快手家常',
+          icon: '🍳',
+          cookTimeMinutes: 10,
+          difficulty: '简单',
+          favorite: false,
+          version: 1,
+          ingredients: [
+            { id: 'ri-1', name: '番茄', amount: '2个', quantity: 2, unit: 'PIECE', amountText: null }
+          ],
+          steps: [],
+          tools: []
+        }
+      ];
+      opener.focus();
+      await window.BentoModal.open('recipeForm', 't6-focus-recipe', opener);
+      await wait(180);
+      const modal = document.getElementById('modalRecipeForm');
+      const focusables = window.BentoModal.focusableElementsIn(modal);
+      const initialFocusInside = Boolean(modal && modal.contains(document.activeElement));
+      if (focusables[0]) focusables[0].focus();
+      const first = focusables[0];
+      return {
+        open: Boolean(modal && !modal.classList.contains('hidden')),
+        initialFocusInside,
+        firstLabel: first ? first.id || String(first.textContent || '').trim() : '',
+        focusableCount: focusables.length
+      };
+    })()`);
+    expect(modalOpened.open, '菜谱弹窗必须打开').toBe(true);
+    expect(modalOpened.focusableCount, '菜谱弹窗必须存在可聚焦控件').toBeGreaterThan(0);
+    expect(modalOpened.initialFocusInside, '弹窗打开后焦点必须在弹窗内').toBe(true);
+
+    await pressTab(true);
+    const modalShiftResult = await chrome!.ws.evaluate<{
+      inside: boolean;
+      atLast: boolean;
+    }>(`(() => {
+      const modal = document.getElementById('modalRecipeForm');
+      const focusables = window.BentoModal.focusableElementsIn(modal);
+      const active = document.activeElement;
+      return {
+        inside: Boolean(modal && modal.contains(active)),
+        atLast: focusables.length > 0 && active === focusables[focusables.length - 1]
+      };
+    })()`);
+    expect(modalShiftResult.inside, '首个控件 Shift+Tab 焦点必须留在弹窗内').toBe(true);
+    expect(modalShiftResult.atLast, '首个控件 Shift+Tab 应循环到弹窗末个控件').toBe(true);
+
+    await pressTab(false);
+    const modalWrapResult = await chrome!.ws.evaluate<{
+      inside: boolean;
+      atFirst: boolean;
+    }>(`(() => {
+      const modal = document.getElementById('modalRecipeForm');
+      const focusables = window.BentoModal.focusableElementsIn(modal);
+      const active = document.activeElement;
+      return {
+        inside: Boolean(modal && modal.contains(active)),
+        atFirst: focusables.length > 0 && active === focusables[0]
+      };
+    })()`);
+    expect(modalWrapResult.inside).toBe(true);
+    expect(modalWrapResult.atFirst, '末个控件 Tab 应循环回弹窗首控件').toBe(true);
+
+    const modalClosed = await chrome!.ws.evaluate<{ hidden: boolean; focusReturned: boolean }>(
+      `(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        window.BentoModal.close(true);
+        await wait(120);
+        return {
+          hidden: document.getElementById('modalRecipeForm').classList.contains('hidden'),
+          focusReturned: document.activeElement === window.__t6FocusToggle
+        };
+      })()`,
+    );
+    expect(modalClosed.hidden).toBe(true);
+    expect(modalClosed.focusReturned, '关闭弹窗必须把焦点归还触发按钮').toBe(true);
+  }, 120000);
+
+  it('T-006 AC2a 菜谱保存保留/新建匹配 ingredientId，冰箱食材改名后能做仍为 true', async () => {
+    if (!requireRuntime()) return;
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+    interface Ac2aResult {
+      editTime: number | null;
+      editIngredients: Array<Record<string, unknown>>;
+      newRowIngredientId: string;
+      newIngredients: Array<Record<string, unknown>>;
+      renamedInspectReady: boolean;
+      modalHidden: boolean;
+    }
+    const res = await chrome!.ws.evaluate<Ac2aResult>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const captured = [];
+      const baseRecipe = {
+        id: 'r-t6-id',
+        name: '关联测试菜',
+        category: '快手家常',
+        icon: '🍳',
+        cookTimeMinutes: 20,
+        difficulty: '简单',
+        favorite: false,
+        version: 2,
+        ingredients: [
+          { id: 'ri-egg', ingredientId: 'p-egg', name: '鸡蛋', amount: '2个', quantity: 2, unit: 'PIECE', amountText: null, optional: false, isPrimary: false }
+        ],
+        steps: [],
+        tools: []
+      };
+      window.BentoService.tools.data = [];
+      window.BentoService.pantry.data = [
+        { id: 'p-egg', name: '鸡蛋', category: '蛋奶豆制', stock: 10, unit: '个', unitKey: 'PIECE', expireDaysLeft: 5, version: 1 }
+      ];
+      window.BentoService.recipes.data = [baseRecipe];
+      const originalFetch = window.fetch;
+      const makeDto = (id, body, version) => ({
+        id,
+        name: body.name,
+        category: body.category ?? null,
+        imagePath: null,
+        ingredientsText: null,
+        cookingTimeMinutes: body.cookingTimeMinutes ?? null,
+        difficulty: body.difficulty ?? null,
+        spicyLevel: null,
+        servings: null,
+        calories: body.calories ?? null,
+        sourceNote: null,
+        notes: null,
+        favorite: false,
+        enabledForRecommendation: true,
+        version,
+        deletedAt: null,
+        ingredients: (body.ingredients || []).map((ing, idx) => ({
+          id: id === 'r-t6-id' && ing.name === '鸡蛋' ? 'ri-egg' : 'ri-' + id + '-' + idx,
+          ingredientId: ing.ingredientId ?? null,
+          ingredientNameSnapshot: ing.name,
+          quantity: ing.quantity ?? null,
+          unit: ing.unit ?? null,
+          amountText: ing.amountText ?? null,
+          optional: !!ing.optional,
+          isPrimary: !!ing.isPrimary,
+          sortOrder: idx
+        })),
+        steps: (body.steps || []).map((step, idx) => ({
+          id: 'st-' + id + '-' + idx,
+          stepNo: idx + 1,
+          content: step.content,
+          title: step.title ?? null,
+          timerMinutes: step.timerMinutes ?? null,
+          imagePath: null
+        })),
+        tags: [],
+        mealTypes: [],
+        mealRoles: [],
+        tools: []
+      });
+      window.fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : String((input && input.url) || '');
+        const method = String((init && init.method) || 'GET').toUpperCase();
+        if (method === 'PUT' && url.includes('/recipes/r-t6-id')) {
+          const body = JSON.parse(String((init && init.body) || '{}'));
+          captured.push({ method, body });
+          return new Response(JSON.stringify({ success: true, data: makeDto('r-t6-id', body, 3), error: null }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' }
+          });
+        }
+        if (method === 'POST' && /\\/recipes(\\?|$)/.test(url)) {
+          const body = JSON.parse(String((init && init.body) || '{}'));
+          captured.push({ method, body });
+          return new Response(JSON.stringify({ success: true, data: makeDto('r-t6-new', body, 1), error: null }), {
+            status: 201,
+            headers: { 'content-type': 'application/json' }
+          });
+        }
+        return originalFetch(input, init);
+      };
+      const waitForCapture = async (count) => {
+        for (let i = 0; i < 40 && captured.length < count; i += 1) await wait(50);
+      };
+
+      // 1) 编辑已有菜谱仅改耗时：保留原 ingredientId。
+      await window.BentoModal.open('recipeForm', 'r-t6-id');
+      await wait(220);
+      document.getElementById('formRecipeTime').value = '25';
+      document.querySelector('#modalRecipeForm form').dispatchEvent(
+        new Event('submit', { cancelable: true, bubbles: true })
+      );
+      await waitForCapture(1);
+      const editBody = captured[0] ? captured[0].body : null;
+      const editIngredients = editBody ? editBody.ingredients : [];
+
+      // 2) 新建菜谱键入精确命中冰箱食材的名称：自动绑定 ingredientId。
+      await window.BentoModal.open('recipeForm', null);
+      await wait(220);
+      document.getElementById('formRecipeName').value = '新建炒蛋';
+      document.getElementById('formRecipeTime').value = '15';
+      document.querySelector('#formRecipeCategory').value = '快手家常';
+      window.addRecipeIngRow('', '', null);
+      const newRows = Array.from(document.querySelectorAll('#formRecipeIngList .recipe-ing-row'));
+      const newRow = newRows[newRows.length - 1];
+      const newNameInput = newRow.querySelector('.recipe-ing-name');
+      newNameInput.value = '鸡蛋';
+      newNameInput.dispatchEvent(new Event('input', { bubbles: true }));
+      const newRowIngredientId = newRow.dataset.ingredientId || '';
+      const newQty = newRow.querySelector('.recipe-ing-qty');
+      newQty.value = '2';
+      newQty.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('#modalRecipeForm form').dispatchEvent(
+        new Event('submit', { cancelable: true, bubbles: true })
+      );
+      await waitForCapture(2);
+      const newBody = captured[1] ? captured[1].body : null;
+      const modalHidden = document.getElementById('modalRecipeForm').classList.contains('hidden');
+
+      // 3) 冰箱食材改名后，已保留的 ingredientId 仍让能做判定为 true。
+      window.BentoService.pantry.data = [
+        { id: 'p-egg', name: '土鸡蛋', category: '蛋奶豆制', stock: 10, unit: '个', unitKey: 'PIECE', expireDaysLeft: 5, version: 2 }
+      ];
+      window.BentoService.recipes.data = [
+        {
+          id: 'r-t6-inspect',
+          name: '改名后炒蛋',
+          category: '快手家常',
+          icon: '🍳',
+          ingredients: [{ ingredientId: 'p-egg', name: '鸡蛋', quantity: 2, unit: 'PIECE', amount: '2个' }],
+          steps: [],
+          tools: []
+        }
+      ];
+      const renamedInspectReady =
+        window.v3InspectRecipe(window.BentoService.recipes.getById('r-t6-inspect')).ready === true;
+      window.fetch = originalFetch;
+      return {
+        editTime: editIngredients ? Number(editBody.cookingTimeMinutes) : null,
+        editIngredients,
+        newRowIngredientId,
+        newIngredients: newBody ? newBody.ingredients : [],
+        renamedInspectReady,
+        modalHidden
+      };
+    })()`);
+
+    expect(res.editTime).toBe(25);
+    expect(res.editIngredients[0]).toMatchObject({
+      ingredientId: 'p-egg',
+      name: '鸡蛋',
+      quantity: 2,
+      unit: 'PIECE',
+    });
+    expect(res.newRowIngredientId).toBe('p-egg');
+    expect(res.newIngredients[0]).toMatchObject({
+      ingredientId: 'p-egg',
+      name: '鸡蛋',
+      quantity: 2,
+      unit: 'PIECE',
+    });
+    expect(res.renamedInspectReady, '冰箱食材改名后按 ingredientId 仍判能做').toBe(true);
+    expect(res.modalHidden).toBe(true);
+  }, 120000);
+
+  it('T-006 AC2b 自由规格原文保护：仅改耗时保留「半片（上桌前捞出）」，主动改 10g/少许 正常更新', async () => {
+    if (!requireRuntime()) return;
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+    interface Ac2bResult {
+      initialCustom: {
+        dataset: string;
+        unitValue: string;
+        selectedText: string;
+        qtyDisabled: boolean;
+      };
+      afterTimeOnly: Record<string, unknown>;
+      afterChangeToGram: Record<string, unknown>;
+      customClearedOnChange: boolean;
+      afterChangeToDashao: Record<string, unknown>;
+    }
+    const res = await chrome!.ws.evaluate<Ac2bResult>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const captured = [];
+      const baseRecipe = {
+        id: 'r-t6-custom',
+        name: '自由规格测试菜',
+        category: '快手家常',
+        icon: '🍳',
+        cookTimeMinutes: 20,
+        difficulty: '简单',
+        favorite: false,
+        version: 2,
+        ingredients: [
+          { id: 'ri-1', ingredientId: 'p-egg', name: '鸡蛋', amount: '2个', quantity: 2, unit: 'PIECE', amountText: null, optional: false, isPrimary: false },
+          { id: 'ri-2', ingredientId: null, name: '柠檬', amount: '半片（上桌前捞出）', quantity: null, unit: null, amountText: '半片（上桌前捞出）', optional: false, isPrimary: false }
+        ],
+        steps: [],
+        tools: []
+      };
+      window.BentoService.tools.data = [];
+      window.BentoService.pantry.data = [
+        { id: 'p-egg', name: '鸡蛋', category: '蛋奶豆制', stock: 10, unit: '个', unitKey: 'PIECE', expireDaysLeft: 5, version: 1 }
+      ];
+      window.BentoService.recipes.data = [baseRecipe];
+      const originalFetch = window.fetch;
+      const makeDto = (body, version) => ({
+        id: 'r-t6-custom',
+        name: body.name,
+        category: body.category ?? null,
+        imagePath: null,
+        ingredientsText: null,
+        cookingTimeMinutes: body.cookingTimeMinutes ?? null,
+        difficulty: body.difficulty ?? null,
+        spicyLevel: null,
+        servings: null,
+        calories: body.calories ?? null,
+        sourceNote: null,
+        notes: null,
+        favorite: false,
+        enabledForRecommendation: true,
+        version,
+        deletedAt: null,
+        ingredients: (body.ingredients || []).map((ing, idx) => ({
+          id: ing.name === '鸡蛋' ? 'ri-1' : 'ri-2',
+          ingredientId: ing.ingredientId ?? null,
+          ingredientNameSnapshot: ing.name,
+          quantity: ing.quantity ?? null,
+          unit: ing.unit ?? null,
+          amountText: ing.amountText ?? null,
+          optional: !!ing.optional,
+          isPrimary: !!ing.isPrimary,
+          sortOrder: idx
+        })),
+        steps: [],
+        tags: [],
+        mealTypes: [],
+        mealRoles: [],
+        tools: []
+      });
+      window.fetch = async (input, init) => {
+        const url = typeof input === 'string' ? input : String((input && input.url) || '');
+        const method = String((init && init.method) || 'GET').toUpperCase();
+        if (method === 'PUT' && url.includes('/recipes/r-t6-custom')) {
+          const body = JSON.parse(String((init && init.body) || '{}'));
+          captured.push(body);
+          return new Response(
+            JSON.stringify({ success: true, data: makeDto(body, captured.length + 2), error: null }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        return originalFetch(input, init);
+      };
+      const waitForCapture = async (count) => {
+        for (let i = 0; i < 40 && captured.length < count; i += 1) await wait(50);
+      };
+      const openAndGetLemonRow = async () => {
+        await window.BentoModal.open('recipeForm', 'r-t6-custom');
+        await wait(220);
+        const rows = Array.from(document.querySelectorAll('#formRecipeIngList .recipe-ing-row'));
+        return rows[1];
+      };
+      const submitForm = async () => {
+        document.querySelector('#modalRecipeForm form').dispatchEvent(
+          new Event('submit', { cancelable: true, bubbles: true })
+        );
+      };
+
+      // 1) 初始化：自定义自由规格展示占位选项，数量框禁用。
+      const row1 = await openAndGetLemonRow();
+      const unit1 = row1.querySelector('.recipe-ing-unit');
+      const qty1 = row1.querySelector('.recipe-ing-qty');
+      const initialCustom = {
+        dataset: row1.dataset.customAmountText || '',
+        unitValue: unit1.value,
+        selectedText: unit1.selectedOptions && unit1.selectedOptions[0]
+          ? String(unit1.selectedOptions[0].textContent || '').trim()
+          : '',
+        qtyDisabled: qty1.disabled === true
+      };
+      // 仅改耗时保存：原文必须原样写回。
+      document.getElementById('formRecipeTime').value = '26';
+      await submitForm();
+      await waitForCapture(1);
+      const afterTimeOnly = captured[0].ingredients[1];
+
+      // 2) 主动改成 10g：清除 customAmountText 并结构化保存。
+      const row2 = await openAndGetLemonRow();
+      const unit2 = row2.querySelector('.recipe-ing-unit');
+      const qty2 = row2.querySelector('.recipe-ing-qty');
+      unit2.value = 'GRAM';
+      unit2.dispatchEvent(new Event('change', { bubbles: true }));
+      const customClearedOnChange = !row2.dataset.customAmountText;
+      qty2.value = '10';
+      qty2.dispatchEvent(new Event('input', { bubbles: true }));
+      document.getElementById('formRecipeTime').value = '27';
+      await submitForm();
+      await waitForCapture(2);
+      const afterChangeToGram = captured[1].ingredients[1];
+
+      // 3) 主动改成「少许」：自由单位正常保存。
+      const row3 = await openAndGetLemonRow();
+      const unit3 = row3.querySelector('.recipe-ing-unit');
+      unit3.value = '少许';
+      unit3.dispatchEvent(new Event('change', { bubbles: true }));
+      document.getElementById('formRecipeTime').value = '28';
+      await submitForm();
+      await waitForCapture(3);
+      const afterChangeToDashao = captured[2].ingredients[1];
+
+      window.fetch = originalFetch;
+      return {
+        initialCustom,
+        afterTimeOnly,
+        afterChangeToGram,
+        customClearedOnChange,
+        afterChangeToDashao
+      };
+    })()`);
+
+    expect(res.initialCustom.dataset).toBe('半片（上桌前捞出）');
+    expect(res.initialCustom.unitValue).toBe('__custom__');
+    expect(res.initialCustom.selectedText).toBe('半片（上桌前捞出）');
+    expect(res.initialCustom.qtyDisabled).toBe(true);
+    expect(res.afterTimeOnly).toMatchObject({
+      ingredientId: null,
+      name: '柠檬',
+      quantity: null,
+      unit: null,
+      amountText: '半片（上桌前捞出）',
+    });
+    expect(res.customClearedOnChange).toBe(true);
+    expect(res.afterChangeToGram).toMatchObject({
+      ingredientId: null,
+      name: '柠檬',
+      quantity: 10,
+      unit: 'GRAM',
+      amountText: null,
+    });
+    expect(res.afterChangeToDashao).toMatchObject({
+      ingredientId: null,
+      name: '柠檬',
+      quantity: null,
+      unit: null,
+      amountText: '少许',
+    });
+  }, 120000);
 });
 
 describe.skipIf(!enableChromiumSuite)('Chromium 环境门禁', () => {

@@ -8,6 +8,7 @@ import {
   completePlan,
   createPlan,
   deletePlan,
+  finishCheckin,
   isPlanStatus,
   listPlans,
   parsePlanBody,
@@ -107,6 +108,12 @@ export function registerMealPlans(
     if (unknown.length) throw validationError(`请求包含未支持的字段：${unknown.join(', ')}`);
     const service = await contextFor();
     return uncompletePlan(service, requireId(params), requireVersion(body.version));
+  });
+
+  router.register('POST', '/api/v1/plans/:id/finish-checkin', async ({ request, params }) => {
+    const body = await readObject(request);
+    const service = await contextFor();
+    return finishCheckin(service, requireId(params), body);
   });
 }
 

@@ -23,6 +23,7 @@ function backup(name = 'dafan-epoch-1-to-2-2026-03-04T05-06-07-000Z.zip') {
       tables: [],
       files: {},
     },
+    outboxWatermark: { count: 0, maxRowId: 0 },
   };
 }
 

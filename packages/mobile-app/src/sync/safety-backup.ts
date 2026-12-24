@@ -13,6 +13,7 @@ import { BUSINESS_TABLES, SYNC_OUTBOX_TABLE } from '../db/schema.js';
 import type { DatabaseClient } from '../db/database.js';
 import { uploadReferences } from '../modules/backup/service.js';
 import { sha256Hex } from '../modules/uploads/codec.js';
+import { readOutboxWatermark, type OutboxWatermark } from './ledger.js';
 
 export const SAFETY_BACKUP_VERSION = 1;
 
@@ -36,6 +37,8 @@ export interface SafetyBackup {
   readonly blob: Blob;
   readonly bytes: Uint8Array;
   readonly manifest: SafetyBackupManifest;
+  /** 与本次快照/发件箱同一写事务读取的发件箱水位，供整库替换前校验。 */
+  readonly outboxWatermark: OutboxWatermark;
 }
 
 export interface SafetyBackupOptions {
@@ -51,19 +54,22 @@ function entryName(table: string): string {
 }
 
 export async function createSafetyBackup(options: SafetyBackupOptions): Promise<SafetyBackup> {
-  const { snapshot, pending } = await options.database.withWriteTransaction(async (tx) => {
-    const snapshot: Record<string, Record<string, unknown>[]> = {};
-    for (const table of BUSINESS_TABLES) {
-      snapshot[table] = await tx.query<Record<string, unknown>>(
-        `SELECT * FROM "${table}" ORDER BY rowid`,
-      );
-    }
-    const pending = await tx.query<Record<string, unknown>>(
-      `SELECT "opId","entity","entityId","kind","commandType","baseVersion","payloadJson","epoch","createdAt"
+  const { snapshot, pending, outboxWatermark } = await options.database.withWriteTransaction(
+    async (tx) => {
+      const snapshot: Record<string, Record<string, unknown>[]> = {};
+      for (const table of BUSINESS_TABLES) {
+        snapshot[table] = await tx.query<Record<string, unknown>>(
+          `SELECT * FROM "${table}" ORDER BY rowid`,
+        );
+      }
+      const pending = await tx.query<Record<string, unknown>>(
+        `SELECT "opId","entity","entityId","kind","commandType","baseVersion","payloadJson","epoch","createdAt"
          FROM "${SYNC_OUTBOX_TABLE}" ORDER BY rowid`,
-    );
-    return { snapshot, pending };
-  });
+      );
+      const outboxWatermark = await readOutboxWatermark(tx);
+      return { snapshot, pending, outboxWatermark };
+    },
+  );
   const files: Record<string, ManifestEntry> = {};
   const zipEntries: Zippable = {};
   for (const [table, rows] of Object.entries(snapshot)) {
@@ -108,6 +114,7 @@ export async function createSafetyBackup(options: SafetyBackupOptions): Promise<
     blob: new Blob([bytes as unknown as BlobPart], { type: 'application/zip' }),
     bytes,
     manifest,
+    outboxWatermark,
   };
 }
 

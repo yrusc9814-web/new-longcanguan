@@ -1542,3 +1542,363 @@ describe('T-004 A：排餐 / 记录 / 菜谱打卡与确定性同步命令', () 
     expect(cleared.body.data).toMatchObject({ imagePath: null, photos: null });
   });
 });
+
+describe('T-006 AC4：finish-checkin 单事务收口（防重 / CUSTOM / 扣库对账）', () => {
+  let harness: Harness;
+
+  beforeEach(async () => {
+    harness = await createHarness();
+  });
+
+  async function seedStock(
+    db: DatabaseHandle,
+    input: {
+      ingredientId: string;
+      name: string;
+      unit?: string;
+      summaryQuantity: number;
+      batches: Array<{
+        id: string;
+        quantity: number;
+        unit?: string;
+        expiryDate?: string | null;
+        consumePriority?: boolean;
+      }>;
+    },
+  ): Promise<void> {
+    const timestamp = NOW.toISOString();
+    await db.withWriteTransaction(async (tx) => {
+      await tx.run(
+        `INSERT INTO "Ingredient" ("id","name","quantity","unit","version","createdAt","updatedAt")
+         VALUES (?,?,?,?,1,?,?)`,
+        [
+          input.ingredientId,
+          input.name,
+          input.summaryQuantity,
+          input.unit ?? 'GRAM',
+          timestamp,
+          timestamp,
+        ],
+      );
+      for (const batch of input.batches) {
+        await tx.run(
+          `INSERT INTO "InventoryBatch"
+            ("id","ingredientId","quantity","unit","expiryDate","consumePriority","version","deletedAt","createdAt","updatedAt")
+           VALUES (?,?,?,?,?,?,1,NULL,?,?)`,
+          [
+            batch.id,
+            input.ingredientId,
+            batch.quantity,
+            batch.unit ?? input.unit ?? 'GRAM',
+            batch.expiryDate ?? null,
+            batch.consumePriority ? 1 : 0,
+            timestamp,
+            timestamp,
+          ],
+        );
+      }
+    });
+  }
+
+  async function createPlanViaApi(
+    items: Array<Record<string, unknown>>,
+  ): Promise<{ id: string; version: number }> {
+    const created = await call<Record<string, unknown>>(harness.router, 'POST', '/api/v1/plans', {
+      planDate: TODAY,
+      mealType: 'DINNER',
+      dinerCount: 1,
+      items,
+    });
+    expect(created.status).toBe(201);
+    return { id: created.body.data!.id as string, version: created.body.data!.version as number };
+  }
+
+  it('① 版本冲突 409 连点两次：0 新记录、0 扣库存、排餐原样保留', async () => {
+    const { router, db } = harness;
+    await seedRecipe(db);
+    await seedStock(db, {
+      ingredientId: 'ing-1',
+      name: '鸡胸肉',
+      summaryQuantity: 100,
+      batches: [{ id: 'batch-1', quantity: 100, expiryDate: '2026-11-25' }],
+    });
+    const plan = await createPlanViaApi([
+      { itemType: 'RECIPE', recipeId: 'recipe-1', mealRole: 'MAIN' },
+    ]);
+    const outboxBefore = await outbox(db);
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const conflicted = await call(router, 'POST', `/api/v1/plans/${plan.id}/finish-checkin`, {
+        version: plan.version + 1,
+        idempotencyKey: `conflict-key-${attempt}`,
+        recordDate: TODAY,
+        mealType: 'DINNER',
+        deductStock: true,
+        deductions: [{ ingredientId: 'ing-1', deductInStockUnit: 50, stockUnit: 'GRAM' }],
+      });
+      expect(conflicted.status).toBe(409);
+      expect(conflicted.body.error?.code).toBe('VERSION_CONFLICT');
+    }
+
+    expect(await db.query('SELECT "id" FROM "MealRecord"')).toHaveLength(0);
+    expect(await db.query('SELECT "id" FROM "InventoryLog"')).toHaveLength(0);
+    expect(
+      await db.query<{ quantity: number }>(
+        'SELECT "quantity" FROM "InventoryBatch" WHERE "id" = ?',
+        ['batch-1'],
+      ),
+    ).toEqual([{ quantity: 100 }]);
+    expect(
+      await db.query<{ deletedAt: string | null; version: number }>(
+        'SELECT "deletedAt","version" FROM "MealPlan" WHERE "id" = ?',
+        [plan.id],
+      ),
+    ).toEqual([{ deletedAt: null, version: plan.version }]);
+    expect(await outbox(db)).toEqual(outboxBefore);
+  });
+
+  it('② 相同 idempotencyKey 重复调用：仅 1 笔记录与 1 次 FEFO 扣库', async () => {
+    const { router, db } = harness;
+    await seedRecipe(db, 'recipe-1', '番茄炒蛋');
+    await seedStock(db, {
+      ingredientId: 'ing-tomato',
+      name: '番茄',
+      summaryQuantity: 150,
+      batches: [
+        { id: 'b-early', quantity: 50, expiryDate: '2026-11-22' },
+        { id: 'b-later', quantity: 100, expiryDate: '2026-11-26' },
+      ],
+    });
+    const plan = await createPlanViaApi([
+      { itemType: 'RECIPE', recipeId: 'recipe-1', mealRole: 'MAIN' },
+    ]);
+    const body = {
+      version: plan.version,
+      idempotencyKey: 'finish-idem-1',
+      recordDate: TODAY,
+      mealType: 'DINNER',
+      deductStock: true,
+      deductions: [{ ingredientId: 'ing-tomato', deductInStockUnit: 60, stockUnit: 'GRAM' }],
+    };
+
+    const first = await call<Record<string, unknown>>(
+      router,
+      'POST',
+      `/api/v1/plans/${plan.id}/finish-checkin`,
+      body,
+    );
+    expect(first.status).toBe(200);
+    expect(first.body.data).toMatchObject({
+      recordsCount: 1,
+      deductedCount: 1,
+      idempotent: false,
+    });
+    const firstRecordId = (first.body.data!.records as Array<{ id: string }>)[0]!.id;
+
+    const replay = await call<Record<string, unknown>>(
+      router,
+      'POST',
+      `/api/v1/plans/${plan.id}/finish-checkin`,
+      body,
+    );
+    expect(replay.status).toBe(200);
+    expect(replay.body.data).toMatchObject({
+      recordsCount: 1,
+      deductedCount: 1,
+      idempotent: true,
+    });
+    expect((replay.body.data!.records as Array<{ id: string }>)[0]!.id).toBe(firstRecordId);
+
+    expect(await db.query('SELECT "id" FROM "MealRecord"')).toHaveLength(1);
+    expect(await db.query('SELECT "id" FROM "MealRecordItem"')).toHaveLength(1);
+    expect(await db.query('SELECT "id" FROM "InventoryLog"')).toHaveLength(2);
+    // FEFO：先耗尽早到期批次 50g，再从后到期批次扣 10g。
+    expect(
+      await db.query<{ id: string; quantity: number }>(
+        'SELECT "id","quantity" FROM "InventoryBatch" ORDER BY "id"',
+      ),
+    ).toEqual([
+      { id: 'b-early', quantity: 0 },
+      { id: 'b-later', quantity: 90 },
+    ]);
+    expect(
+      await db.query<{ quantity: number; version: number }>(
+        'SELECT "quantity","version" FROM "Ingredient" WHERE "id" = ?',
+        ['ing-tomato'],
+      ),
+    ).toEqual([{ quantity: 90, version: 2 }]);
+
+    const rows = await outbox(db);
+    expect(rows.filter((row) => row.commandType === 'RECIPE_COOK_CHECKIN')).toHaveLength(1);
+    expect(rows.filter((row) => row.commandType === 'INGREDIENT_CONSUME')).toHaveLength(1);
+    expect(rows.filter((row) => row.entity === 'MealPlan' && row.kind === 'delete')).toHaveLength(
+      1,
+    );
+    expect(
+      await db.query<{ deletedAt: string | null; version: number }>(
+        'SELECT "deletedAt","version" FROM "MealPlan" WHERE "id" = ?',
+        [plan.id],
+      ),
+    ).toEqual([{ deletedAt: NOW.toISOString(), version: 2 }]);
+  });
+
+  it('③ 纯 CUSTOM 餐单打卡：真实生成 1 条 CUSTOM 记录且餐单移除', async () => {
+    const { router, db } = harness;
+    const plan = await createPlanViaApi([
+      { itemType: 'CUSTOM', customName: '夜宵泡面', mealRole: 'MAIN' },
+    ]);
+    const result = await call<{
+      records: Array<{
+        id: string;
+        sourceType: string;
+        title: string;
+        status: string;
+        items: Array<{ itemType: string; customName: string | null }>;
+      }>;
+      recordsCount: number;
+      deductedCount: number;
+    }>(router, 'POST', `/api/v1/plans/${plan.id}/finish-checkin`, {
+      version: plan.version,
+      recordDate: TODAY,
+      mealType: 'DINNER',
+      deductStock: false,
+    });
+    expect(result.status).toBe(200);
+    expect(result.body.data!.recordsCount).toBe(1);
+    expect(result.body.data!.deductedCount).toBe(0);
+    expect(result.body.data!.records[0]).toMatchObject({
+      sourceType: 'HOMEMADE',
+      title: '夜宵泡面',
+      status: 'CONFIRMED',
+      items: [{ itemType: 'CUSTOM', customName: '夜宵泡面' }],
+    });
+    const [stored] = await db.query<{ id: string; sourceType: string }>(
+      'SELECT "id","sourceType" FROM "MealRecord"',
+    );
+    expect(stored).toMatchObject({ id: result.body.data!.records[0]!.id, sourceType: 'HOMEMADE' });
+    const rows = await outbox(db);
+    expect(rows.filter((row) => row.entity === 'MealRecord' && row.kind === 'upsert')).toHaveLength(
+      1,
+    );
+    expect(rows.filter((row) => row.entity === 'MealPlan' && row.kind === 'delete')).toHaveLength(
+      1,
+    );
+    const visible = await call<unknown[]>(router, 'GET', '/api/v1/plans');
+    expect(visible.body.data).toEqual([]);
+  });
+
+  it('④ 混合 RECIPE + STORE + CUSTOM 打卡 + 扣库三方对账（含不足上限与跳过过期）', async () => {
+    const { router, db } = harness;
+    await seedRecipe(db, 'recipe-1', '番茄炒蛋');
+    await seedStore(db, 'store-1', '巷口烧腊', { supportsDineIn: false, supportsTakeout: true });
+    await seedStock(db, {
+      ingredientId: 'ing-tomato',
+      name: '番茄',
+      summaryQuantity: 150,
+      batches: [
+        { id: 'b-tom-1', quantity: 50, expiryDate: '2026-11-22' },
+        { id: 'b-tom-2', quantity: 100, expiryDate: '2026-11-26' },
+      ],
+    });
+    await seedStock(db, {
+      ingredientId: 'ing-expired',
+      name: '过期奶油',
+      summaryQuantity: 80,
+      batches: [{ id: 'b-expired', quantity: 80, expiryDate: '2026-11-20' }],
+    });
+    const storeSelection = JSON.stringify({
+      v: 1,
+      channel: 'TAKEOUT',
+      pickedDishes: ['招牌烧鹅饭'],
+    });
+    const plan = await createPlanViaApi([
+      { itemType: 'RECIPE', recipeId: 'recipe-1', mealRole: 'MAIN' },
+      { itemType: 'STORE', storeId: 'store-1', customName: storeSelection },
+      { itemType: 'CUSTOM', customName: '自煮靓汤', mealRole: 'SOUP' },
+    ]);
+    const result = await call<{
+      records: Array<{
+        id: string;
+        sourceType: string;
+        title: string;
+        items: Array<{
+          itemType: string;
+          recipeId: string | null;
+          storeId: string | null;
+          customName: string | null;
+        }>;
+      }>;
+      recordsCount: number;
+      deductedCount: number;
+    }>(router, 'POST', `/api/v1/plans/${plan.id}/finish-checkin`, {
+      version: plan.version,
+      recordDate: TODAY,
+      mealType: 'DINNER',
+      notes: '一家人的晚餐',
+      deductStock: true,
+      deductions: [
+        // 请求 200g 但可用仅 150g：按上限全部扣完，不报错阻塞。
+        { ingredientId: 'ing-tomato', deductInStockUnit: 200, stockUnit: 'GRAM' },
+        // 全部过期：跳过且不阻塞整餐打卡。
+        { ingredientId: 'ing-expired', deductInStockUnit: 50, stockUnit: 'GRAM' },
+      ],
+    });
+    expect(result.status).toBe(200);
+    expect(result.body.data!.recordsCount).toBe(3);
+    expect(result.body.data!.deductedCount).toBe(1);
+    const records = result.body.data!.records;
+    expect(records.map((record) => [record.sourceType, record.title])).toEqual([
+      ['HOMEMADE', '番茄炒蛋'],
+      ['TAKEOUT', '巷口烧腊'],
+      ['HOMEMADE', '自煮靓汤'],
+    ]);
+    expect(records[0]!.items[0]).toMatchObject({ itemType: 'RECIPE', recipeId: 'recipe-1' });
+    expect(records[1]!.items[0]).toMatchObject({
+      itemType: 'STORE',
+      storeId: 'store-1',
+      customName: storeSelection,
+    });
+    expect(records[2]!.items[0]).toMatchObject({
+      itemType: 'CUSTOM',
+      customName: '自煮靓汤',
+    });
+
+    expect(await db.query('SELECT "id" FROM "MealRecord"')).toHaveLength(3);
+    expect(await db.query('SELECT "id" FROM "MealRecordItem"')).toHaveLength(3);
+    expect(await db.query('SELECT "id" FROM "InventoryLog"')).toHaveLength(2);
+    expect(
+      await db.query<{ id: string; quantity: number }>(
+        'SELECT "id","quantity" FROM "InventoryBatch" ORDER BY "id"',
+      ),
+    ).toEqual([
+      { id: 'b-expired', quantity: 80 },
+      { id: 'b-tom-1', quantity: 0 },
+      { id: 'b-tom-2', quantity: 0 },
+    ]);
+    expect(
+      await db.query<{ id: string; quantity: number; version: number }>(
+        'SELECT "id","quantity","version" FROM "Ingredient" ORDER BY "id"',
+      ),
+    ).toEqual([
+      { id: 'ing-expired', quantity: 80, version: 1 },
+      { id: 'ing-tomato', quantity: 0, version: 2 },
+    ]);
+
+    const rows = await outbox(db);
+    expect(rows.filter((row) => row.commandType === 'RECIPE_COOK_CHECKIN')).toHaveLength(1);
+    expect(rows.filter((row) => row.entity === 'MealRecord' && row.kind === 'upsert')).toHaveLength(
+      2,
+    );
+    expect(rows.filter((row) => row.commandType === 'INGREDIENT_CONSUME')).toHaveLength(1);
+    expect(rows.filter((row) => row.entity === 'MealPlan' && row.kind === 'delete')).toHaveLength(
+      1,
+    );
+    expect(
+      await db.query<{ deletedAt: string | null }>(
+        'SELECT "deletedAt" FROM "MealPlan" WHERE "id" = ?',
+        [plan.id],
+      ),
+    ).toEqual([{ deletedAt: NOW.toISOString() }]);
+    expect(await db.query('PRAGMA foreign_key_check')).toEqual([]);
+  });
+});

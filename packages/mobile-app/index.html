@@ -5597,28 +5597,44 @@
     }
     /* ---- 7 大录入表单动态行：窄屏双层化，删除键 36px 单行不折字 ---- */
     #formRecipeIngList .recipe-ing-row {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) 36px;
-      grid-template-areas:
-        "name del"
-        "amount del";
-      gap: 6px 8px;
-      align-items: center;
+      display: flex;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 6px;
+      width: 100%;
+      min-width: 0;
       margin-bottom: 6px;
+    }
+    #formRecipeIngList .recipe-ing-row > div {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      width: 100%;
       min-width: 0;
     }
     #formRecipeIngList .recipe-ing-row .recipe-ing-name {
-      grid-area: name;
-      width: 100%;
+      flex: 1 1 auto;
+      width: auto;
       min-width: 0;
     }
     #formRecipeIngList .recipe-ing-row .recipe-ing-amount {
-      grid-area: amount;
-      width: 100%;
-      min-width: 0;
+      display: none;
     }
     #formRecipeIngList .recipe-ing-row .m4-row-del {
-      grid-area: del;
+      flex: 0 0 36px;
+      width: 36px;
+      height: 36px;
+    }
+    #formRecipeIngList .recipe-ing-row .recipe-ing-qty {
+      flex: 1 1 auto;
+      width: auto;
+      min-width: 0;
+    }
+    #formRecipeIngList .recipe-ing-row .recipe-ing-unit {
+      flex: 0 0 96px;
+      width: 96px;
+      max-width: 42%;
+      min-width: 0;
     }
     #formRecipeStepList .recipe-step-row {
       display: flex;
@@ -9536,7 +9552,7 @@
     </button>
 
     <!-- 移动端 4-Tab 悬浮立体下唇底栏：吃什么 · 点菜 · 器物 · 备料（弹簧滑块 #3 + 备料滚筒角标 #7） -->
-    <nav class="mobile-floating-dock" role="tablist" aria-label="主导航">
+    <nav id="mobileBottomDock" class="mobile-floating-dock" role="tablist" aria-label="主导航">
       <span class="dock-active-pill" id="dockActivePill" aria-hidden="true"></span>
       <button type="button" class="dock-tab active" data-page="home" role="tab" aria-selected="true" onclick="switchPage('home', this)">
         <span class="dock-tab-icon" aria-hidden="true" data-dafan-icon="fork-spoon" data-dafan-icon-size="19"></span>
@@ -12923,6 +12939,59 @@
         return map[name] || `modal${name.charAt(0).toUpperCase() + name.slice(1)}`;
       },
 
+      /** 当前弹窗内可见且可聚焦的控件（Tab 陷阱与首尾循环共用）。 */
+      focusableElementsIn(modalEl) {
+        if (!modalEl) return [];
+        return Array.from(
+          modalEl.querySelectorAll(
+            'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter((el) => {
+          if (el.closest('.hidden, [inert], [aria-hidden="true"]')) return false;
+          const style = getComputedStyle(el);
+          if (style.display === 'none' || style.visibility === 'hidden') return false;
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        });
+      },
+
+      /** 弹窗内 Tab / Shift+Tab 首尾循环：焦点绝不穿透到背景页面。 */
+      trapFocus(event) {
+        if (!event || event.key !== 'Tab') return;
+        const top = this.getTop();
+        if (!top) return;
+        for (const overlayId of [
+          'mobileDestructiveConfirmOverlay',
+          'modalPinUnlock',
+          'modalImageLightbox'
+        ]) {
+          const overlay = document.getElementById(overlayId);
+          if (overlay && !overlay.classList.contains('hidden')) return;
+        }
+        const modalEl = document.getElementById(this.getModalDomId(top.name));
+        if (!modalEl || modalEl.classList.contains('hidden')) return;
+        const focusables = this.focusableElementsIn(modalEl);
+        if (!focusables.length) {
+          event.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (!modalEl.contains(active)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+          return;
+        }
+        if (event.shiftKey && active === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      },
+
       /** v3.0 取消脏表单拦截弹窗：表单退出自动触发本地草稿暂存钩子，直接顺滑关闭。 */
       saveFormDraft(formName) {
         try {
@@ -13016,7 +13085,20 @@
       },
 
       open(modalName, payload = null, openerElement = null) {
-        const opener = openerElement instanceof Element ? openerElement : document.activeElement;
+        const activeBeforeOpen = document.activeElement;
+        const recentClick =
+          recentMorphClick && performance.now() - recentMorphClick.at <= MORPH_ORIGIN_WINDOW_MS
+            ? recentMorphClick.element
+            : null;
+        const opener =
+          openerElement instanceof Element
+            ? openerElement
+            : activeBeforeOpen instanceof Element && activeBeforeOpen !== document.body
+              ? activeBeforeOpen
+              : recentClick instanceof Element
+                ? recentClick.closest('button, a[href], input, select, textarea, [tabindex]') ||
+                  recentClick
+                : activeBeforeOpen;
 
         // 原地刷新静默（motion #4 防闪烁）：详情内点「-100g / 缺料入清单」会走
         // adapter 的 close(true) + open(同名详情) 链路，此时既不能生成关闭幻影，
@@ -13190,9 +13272,20 @@
             const overlay = document.getElementById(overlayId);
             if (overlay && !overlay.classList.contains('hidden')) return;
           }
-          const firstInteractive = modalEl.querySelector(
-            'input:not([type="hidden"]):not([disabled]), button:not([disabled]):not([title="10分钟后再提醒"]):not([title="关闭"]):not([aria-label="关闭"]), select:not([disabled]), textarea:not([disabled])'
-          );
+          // 必须用 focusableElementsIn 过滤掉 .hidden / inert / aria-hidden 容器内的控件：
+          // 例如 recipeForm 里隐藏的 AI 快填面板 textarea 在 DOM 顺序上早于可见输入框，
+          // 直接 querySelector 会命中隐藏控件导致 focusIfVisible 静默失败、焦点留在弹窗外。
+          const focusables = this.focusableElementsIn(modalEl);
+          const firstInteractive =
+            focusables.find((el) => el.matches('input:not([type="hidden"]), select, textarea')) ||
+            focusables.find(
+              (el) =>
+                el.matches('button:not([disabled])') &&
+                el.getAttribute('title') !== '10分钟后再提醒' &&
+                el.getAttribute('title') !== '关闭' &&
+                el.getAttribute('aria-label') !== '关闭'
+            ) ||
+            focusables[0];
           focusIfVisible(firstInteractive);
         }, 50);
 
@@ -13467,6 +13560,7 @@
       },
 
       closeAll() {
+        const restoreOpener = this.getTop()?.openerElement || null;
         this.modalStack = [];
         this.currentModal = null;
         this.currentPayload = null;
@@ -13497,10 +13591,17 @@
           shoppingCheckinPromptState = null;
         }
         document.body.classList.remove('modal-open');
-        // 全量关闭后焦点不得滞留在任何已隐藏弹窗内：主动释放到 body。
+        // 全量关闭后焦点归还触发元素；不可见时释放到 body，避免滞留在已隐藏弹窗内。
         {
+          const restored = focusIfVisible(restoreOpener);
           const active = document.activeElement;
-          if (active && active instanceof Element && active.closest && active.closest('.hidden')) {
+          if (
+            !restored &&
+            active &&
+            active instanceof Element &&
+            active.closest &&
+            active.closest('.hidden')
+          ) {
             try { active.blur(); } catch (e) {}
           }
         }
@@ -13769,60 +13870,23 @@
           }
         }
 
-        // 食材比对（精确单位换算 + <=3 天临期提示）
+        // 食材比对（与 v3InspectRecipe 同一口径：未过期活批次 + 同食材同维度合并扣减 + <=3 天临期提示）
         const ingContainer = document.getElementById('recipeDetailIngredientsList');
         const ingredients = Array.isArray(recipe.ingredients) ? recipe.ingredients : [];
         const steps = Array.isArray(recipe.steps) ? recipe.steps : [];
         const pantryRows = Array.isArray(BentoService.pantry.data) ? BentoService.pantry.data : [];
+        const ingredientBadges = v3RecipeIngredientBadges(ingredients, pantryRows);
         const ingFragment = document.createDocumentFragment();
-        ingredients.forEach((ing) => {
-          const matched = ing.ingredientId
-            ? pantryRows.find((p) => p.id === ing.ingredientId)
-            : null;
-          let badgeClass = 'm4-chip m4-chip-muted';
-          let badgeText = '';
-          if (!ing.ingredientId) {
-            badgeClass = 'm4-chip m4-chip-muted';
-            badgeText = '未关联库存';
-          } else if (!matched) {
-            badgeClass = 'm4-chip m4-chip-danger';
-            badgeText = '缺少库存';
-          } else if (!(Number(matched.stock) > 0)) {
-            badgeClass = 'm4-chip m4-chip-danger';
-            badgeText = `已用尽(${matched.stock}${matched.unit})`;
-          } else if (matched.expireDaysLeft != null && Number(matched.expireDaysLeft) < 0) {
-            badgeClass = 'm4-chip m4-chip-danger';
-            badgeText = '已过期，请检查处理';
-          } else {
-            const needQty = Number(ing.quantity);
-            const needUnit = v3UnitKey(ing.unit);
-            const conv = needUnit && Number.isFinite(needQty) && needQty > 0
-              ? v3ConvertQuantity(matched.stock, matched.unitKey || matched.unit, needUnit)
-              : undefined;
-            if (conv === null) {
-              badgeClass = 'm4-chip m4-chip-muted';
-              badgeText = `单位不匹配(${matched.stock}${matched.unit})`;
-            } else if (typeof conv === 'number' && conv + 1e-6 < needQty) {
-              const gap = v3RoundQty(needQty - conv);
-              badgeClass = 'm4-chip m4-chip-danger';
-              badgeText = `差 ${gap}${v3UnitLabel(needUnit)}`;
-            } else if (matched.expireDaysLeft != null && Number(matched.expireDaysLeft) <= 3) {
-              badgeClass = 'm4-chip m4-chip-warn';
-              badgeText = Number(matched.expireDaysLeft) === 0 ? '今天到期' : `临期(余${matched.expireDaysLeft}天)`;
-            } else {
-              badgeClass = 'm4-chip m4-chip-ok';
-              badgeText = `充足(${matched.stock}${matched.unit})`;
-            }
-          }
-
+        ingredients.forEach((ing, idx) => {
+          const badge = ingredientBadges[idx] || { badgeClass: 'm4-chip m4-chip-muted', badgeText: '' };
           const row = createDomElement('div', 'm4-card flex items-center justify-between gap-2');
           const left = createDomElement('div', 'm4-row m4-grow');
-          left.append(createDomElement('span', 'm4-truncate text-xs font-semibold text-[var(--color-ink)]', ing.name ?? ''));
-          if (String(ing.amount ?? '').trim()) {
+          left.append(createDomElement('span', 'm4-truncate text-xs font-semibold text-[var(--color-ink)]', ing?.name ?? ''));
+          if (String(ing?.amount ?? '').trim()) {
             left.append(createDomElement('span', 'm4-value text-[11px] flex-shrink-0 max-w-[84px] truncate', ing.amount));
           }
           const badgeBox = createDomElement('div', 'flex-shrink-0', null);
-          if (badgeText) badgeBox.append(createDomElement('span', badgeClass, badgeText));
+          if (badge.badgeText) badgeBox.append(createDomElement('span', badge.badgeClass, badge.badgeText));
           row.append(left, badgeBox);
           ingFragment.append(row);
         });
@@ -17394,6 +17458,236 @@
     function v3RoundQty(n) {
       return Math.round(Number(n) * 100) / 100;
     }
+    const V3_UNIT_DIMENSIONS = {
+      GRAM: 'mass',
+      KILOGRAM: 'mass',
+      MILLILITER: 'volume',
+      LITER: 'volume'
+    };
+    function v3UnitDimensionKey(unitKey) {
+      if (!unitKey) return null;
+      return V3_UNIT_DIMENSIONS[unitKey] || `u:${unitKey}`;
+    }
+    function v3TodayDateKey() {
+      const d = new Date();
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+    // 单个库存项的未过期可用总量：有批次明细时只累加未删除且未过期活批次，
+    // 仅无明细时才按汇总字段 expireDaysLeft / expiryDate 判 0（DF-05 统一口径）。
+    function v3StockUsableInfo(stock) {
+      if (!stock) {
+        return { available: 0, hasDetail: false, hasExpired: false, expired: false, rawStock: 0 };
+      }
+      const rawStock = Number(stock.stock);
+      const stockUnit = v3UnitKey(stock.unitKey || stock.unit);
+      const today = v3TodayDateKey();
+      const detail = Array.isArray(stock.batches) && stock.batches.length
+        ? stock.batches
+        : Array.isArray(stock.inventoryBatches) && stock.inventoryBatches.length
+          ? stock.inventoryBatches
+          : null;
+      const summaryExpired =
+        (stock.expireDaysLeft != null && Number(stock.expireDaysLeft) < 0) ||
+        (stock.expiryDate != null &&
+          /^\d{4}-\d{2}-\d{2}$/.test(String(stock.expiryDate)) &&
+          String(stock.expiryDate) < today);
+      if (detail) {
+        let available = 0;
+        let hasExpired = false;
+        detail.forEach((batch) => {
+          if (!batch || batch.deletedAt) return;
+          const qty = Number(batch.quantity);
+          if (!Number.isFinite(qty) || qty <= 0) return;
+          const expiry = batch.expiryDate != null ? String(batch.expiryDate).trim() : '';
+          if (/^\d{4}-\d{2}-\d{2}$/.test(expiry) && expiry < today) {
+            hasExpired = true;
+            return;
+          }
+          const fromUnit = batch.unit ?? batch.unitKey ?? stockUnit;
+          const converted = stockUnit ? v3ConvertQuantity(qty, fromUnit, stockUnit) : qty;
+          if (converted == null) return;
+          available += converted;
+        });
+        const rounded = Math.max(0, v3RoundQty(available));
+        return {
+          available: rounded,
+          hasDetail: true,
+          hasExpired,
+          expired: rounded <= 0 && (hasExpired || summaryExpired),
+          rawStock: Number.isFinite(rawStock) && rawStock > 0 ? rawStock : 0
+        };
+      }
+      const usable = summaryExpired ? 0 : (Number.isFinite(rawStock) && rawStock > 0 ? rawStock : 0);
+      return {
+        available: usable,
+        hasDetail: false,
+        hasExpired: summaryExpired,
+        expired: summaryExpired && usable <= 0,
+        rawStock: Number.isFinite(rawStock) && rawStock > 0 ? rawStock : 0
+      };
+    }
+    function v3RecipeIngredientKey(stock, ing, needUnit) {
+      const ingredientKey = stock?.id
+        ? `id:${stock.id}`
+        : ing?.ingredientId
+          ? `id:${ing.ingredientId}`
+          : `name:${String(ing?.name || '').trim().toLowerCase()}`;
+      const dimension = v3UnitDimensionKey(needUnit) || `u:${needUnit}`;
+      return `${ingredientKey}|${dimension}`;
+    }
+    // 菜谱食材统一评估：同食材同维度先汇总总需求再扣减活库存，供能做筛选与详情徽章共用。
+    function v3EvaluateRecipeIngredients(ingredients, pantryList) {
+      const list = Array.isArray(ingredients) ? ingredients : [];
+      const pantry = Array.isArray(pantryList) ? pantryList : (BentoService.pantry.getAll() || []);
+      const rows = list.map((ing, index) => {
+        if (!ing) {
+          return {
+            index,
+            ing: null,
+            stock: null,
+            usable: v3StockUsableInfo(null),
+            needQty: NaN,
+            needUnit: null,
+            isFreeUnit: true,
+            group: null,
+            incompatible: false,
+            satisfied: false
+          };
+        }
+        const stock = v3FindStockForIngredient(ing, pantry);
+        const needQty = ing.quantity != null ? Number(ing.quantity) : NaN;
+        const needUnit = v3UnitKey(ing.unit);
+        const isFreeUnit = !needUnit || !Number.isFinite(needQty) || needQty <= 0;
+        return {
+          index,
+          ing,
+          stock,
+          usable: v3StockUsableInfo(stock),
+          needQty,
+          needUnit,
+          isFreeUnit,
+          group: null,
+          incompatible: false,
+          satisfied: false
+        };
+      });
+      const groups = new Map();
+      rows.forEach((row) => {
+        if (!row.ing || row.isFreeUnit) return;
+        const key = v3RecipeIngredientKey(row.stock, row.ing, row.needUnit);
+        let group = groups.get(key);
+        if (!group) {
+          group = {
+            key,
+            unit: row.needUnit,
+            rows: [],
+            stock: row.stock || null,
+            usable: null,
+            totalRequired: 0,
+            availableInGroupUnit: null,
+            gap: null,
+            incompatible: false,
+            satisfied: false
+          };
+          groups.set(key, group);
+        }
+        group.rows.push(row);
+        if (!group.stock && row.stock) group.stock = row.stock;
+        const converted = v3ConvertQuantity(row.needQty, row.needUnit, group.unit);
+        group.totalRequired += converted != null ? converted : row.needQty;
+      });
+      groups.forEach((group) => {
+        const first = group.rows[0];
+        const stock = group.stock || first?.stock || null;
+        const usable = v3StockUsableInfo(stock);
+        group.stock = stock;
+        group.usable = usable;
+        group.totalRequired = Math.max(0, v3RoundQty(group.totalRequired));
+        if (!stock || usable.available <= 0) {
+          group.availableInGroupUnit = 0;
+          group.gap = group.totalRequired;
+          group.satisfied = false;
+          return;
+        }
+        const stockUnit = v3UnitKey(stock.unitKey || stock.unit);
+        const available = stockUnit ? v3ConvertQuantity(usable.available, stockUnit, group.unit) : null;
+        if (available == null) {
+          group.incompatible = true;
+          group.availableInGroupUnit = null;
+          group.gap = null;
+          group.satisfied = false;
+          return;
+        }
+        group.availableInGroupUnit = Math.max(0, v3RoundQty(available));
+        group.gap = Math.max(0, v3RoundQty(group.totalRequired - group.availableInGroupUnit));
+        group.satisfied = group.gap <= 0;
+      });
+      rows.forEach((row) => {
+        if (!row.ing) return;
+        if (row.isFreeUnit) {
+          row.satisfied = row.usable.available > 0;
+          return;
+        }
+        const group = groups.get(v3RecipeIngredientKey(row.stock, row.ing, row.needUnit));
+        row.group = group || null;
+        row.incompatible = group?.incompatible === true;
+        row.satisfied = group?.satisfied === true;
+      });
+      return { rows, groups: Array.from(groups.values()) };
+    }
+    function v3RecipeIngredientBadges(ingredients, pantryList) {
+      const { rows } = v3EvaluateRecipeIngredients(ingredients, pantryList);
+      return rows.map((row) => {
+        const ing = row.ing;
+        if (!ing) return { badgeClass: 'm4-chip m4-chip-muted', badgeText: '' };
+        const stock = row.stock;
+        const usable = row.usable;
+        const unitText = stock
+          ? (v3UnitLabel(stock.unitKey || stock.unit) || String(stock.unit || ''))
+          : '';
+        const daysLeft = stock && stock.expireDaysLeft != null ? Number(stock.expireDaysLeft) : null;
+        const expiryBadge = () => {
+          if (daysLeft == null || !Number.isFinite(daysLeft) || daysLeft < 0) return null;
+          if (daysLeft === 0) return { badgeClass: 'm4-chip m4-chip-warn', badgeText: '今天到期' };
+          if (daysLeft <= 3) {
+            return { badgeClass: 'm4-chip m4-chip-warn', badgeText: `临期(余${stock.expireDaysLeft}天)` };
+          }
+          return null;
+        };
+        if (!stock) {
+          return ing.ingredientId
+            ? { badgeClass: 'm4-chip m4-chip-danger', badgeText: '缺少库存' }
+            : { badgeClass: 'm4-chip m4-chip-muted', badgeText: '未关联库存' };
+        }
+        if (usable.available <= 0) {
+          if (usable.expired) {
+            return { badgeClass: 'm4-chip m4-chip-danger', badgeText: '已过期，请检查处理' };
+          }
+          return { badgeClass: 'm4-chip m4-chip-danger', badgeText: `已用尽(${stock.stock}${unitText})` };
+        }
+        if (row.isFreeUnit) {
+          const exp = expiryBadge();
+          if (exp) return exp;
+          return { badgeClass: 'm4-chip m4-chip-ok', badgeText: `充足(${usable.available}${unitText})` };
+        }
+        const group = row.group;
+        if (row.incompatible || !group) {
+          return {
+            badgeClass: 'm4-chip m4-chip-muted',
+            badgeText: `单位不匹配(${stock.stock}${unitText})`
+          };
+        }
+        if (group.gap > 0) {
+          return {
+            badgeClass: 'm4-chip m4-chip-danger',
+            badgeText: `差 ${group.gap}${v3UnitLabel(group.unit)}`
+          };
+        }
+        const exp = expiryBadge();
+        if (exp) return exp;
+        return { badgeClass: 'm4-chip m4-chip-ok', badgeText: `充足(${usable.available}${unitText})` };
+      });
+    }
     function v3FindStockForIngredient(ing, pantryList) {
       const list = Array.isArray(pantryList) ? pantryList : (BentoService.pantry.getAll() || []);
       if (ing?.ingredientId) {
@@ -17429,26 +17723,33 @@
       const mismatches = [];
       const expiringHits = [];
       let checkableCount = 0;
-
-      ings.forEach((ing) => {
-        if (!ing || ing.optional) return;
-        const stock = v3FindStockForIngredient(ing, pantry);
-        const needQty = ing.quantity != null ? Number(ing.quantity) : NaN;
-        const needUnit = v3UnitKey(ing.unit);
-        const isFreeUnit = !needUnit || !Number.isFinite(needQty) || needQty <= 0;
-        const isExpired = stock && stock.expireDaysLeft != null && Number(stock.expireDaysLeft) < 0;
-
+      const pushedExpiringKeys = new Set();
+      const pushExpiringHit = (stock) => {
+        if (!stock) return;
+        const key = stock.id || stock;
+        if (pushedExpiringKeys.has(key)) return;
+        if (!(v3StockUsableInfo(stock).available > 0)) return;
         if (
-          stock &&
-          Number(stock.stock) > 0 &&
           stock.expireDaysLeft != null &&
           Number(stock.expireDaysLeft) >= 0 &&
           Number(stock.expireDaysLeft) <= 3
         ) {
+          pushedExpiringKeys.add(key);
           expiringHits.push(stock);
         }
-        if (isFreeUnit) {
-          if (!stock || isExpired || !(Number(stock.stock) > 0)) {
+      };
+
+      const { rows } = v3EvaluateRecipeIngredients(ings, pantry);
+      const handledGroups = new Set();
+
+      rows.forEach((row) => {
+        if (!row.ing || row.ing.optional) return;
+        const ing = row.ing;
+        const stock = row.stock;
+        const usable = row.usable;
+        pushExpiringHit(stock);
+        if (row.isFreeUnit) {
+          if (!stock || usable.available <= 0) {
             gaps.push({
               ingredientId: ing.ingredientId || stock?.id || null,
               name: ing.name,
@@ -17461,35 +17762,41 @@
           return;
         }
         checkableCount += 1;
-        if (!stock || isExpired || !(Number(stock.stock) > 0)) {
+        const group = row.group;
+        if (!group || handledGroups.has(group.key)) return;
+        handledGroups.add(group.key);
+        const firstIng = group.rows[0]?.ing || ing;
+        const groupUnit = group.unit;
+        const groupLabel = v3UnitLabel(groupUnit);
+        const groupStock = group.stock || stock;
+        const groupUsable = group.usable || usable;
+        if (!groupStock || groupUsable.available <= 0) {
           gaps.push({
-            ingredientId: ing.ingredientId || stock?.id || null,
-            name: ing.name,
-            quantity: v3RoundQty(needQty),
-            unit: needUnit,
-            amountText: `${v3RoundQty(needQty)}${v3UnitLabel(needUnit)}`,
-            category: stock?.category || '蔬菜'
+            ingredientId: groupStock?.id || firstIng.ingredientId || null,
+            name: firstIng.name,
+            quantity: group.totalRequired,
+            unit: groupUnit,
+            amountText: `${group.totalRequired}${groupLabel}`,
+            category: groupStock?.category || '蔬菜'
           });
           return;
         }
-        const availInNeedUnit = v3ConvertQuantity(stock.stock, stock.unitKey || stock.unit, needUnit);
-        if (availInNeedUnit == null) {
+        if (group.incompatible) {
           mismatches.push({
-            name: ing.name,
-            need: `${v3RoundQty(needQty)}${v3UnitLabel(needUnit)}`,
-            stock: `${stock.stock}${v3UnitLabel(stock.unitKey || stock.unit)}`
+            name: firstIng.name,
+            need: `${group.totalRequired}${groupLabel}`,
+            stock: `${groupUsable.available}${v3UnitLabel(groupStock.unitKey || groupStock.unit)}`
           });
           return;
         }
-        if (availInNeedUnit + 1e-6 < needQty) {
-          const gap = v3RoundQty(needQty - availInNeedUnit);
+        if (group.gap > 0) {
           gaps.push({
-            ingredientId: ing.ingredientId || stock.id,
-            name: ing.name,
-            quantity: gap,
-            unit: needUnit,
-            amountText: `${gap}${v3UnitLabel(needUnit)}`,
-            category: stock.category || '蔬菜'
+            ingredientId: groupStock.id || firstIng.ingredientId || null,
+            name: firstIng.name,
+            quantity: group.gap,
+            unit: groupUnit,
+            amountText: `${group.gap}${groupLabel}`,
+            category: groupStock.category || '蔬菜'
           });
         }
       });
@@ -17507,7 +17814,9 @@
         ings.forEach((ing) => {
           if (!ing) return;
           const stock = v3FindStockForIngredient(ing, pantry);
-          if (!stock || !(Number(stock.stock) > 0)) return;
+          if (!stock) return;
+          const usable = v3StockUsableInfo(stock);
+          if (!(usable.available > 0)) return;
           const needQty = Number(ing.quantity);
           const needUnit = v3UnitKey(ing.unit);
           const stockUnit = v3UnitKey(stock.unitKey || stock.unit);
@@ -17517,7 +17826,7 @@
           const prev = bucket.get(stock.id) || {
             ingredientId: stock.id,
             name: stock.name,
-            stockBefore: Number(stock.stock),
+            stockBefore: usable.available,
             stockUnit,
             stockUnitLabel: v3UnitLabel(stockUnit),
             needTotal: 0,
@@ -18826,10 +19135,20 @@
         const frag = document.createDocumentFragment();
         items.forEach((item) => {
           const isCook = item.itemType === 'RECIPE';
+          const isCustom = item.itemType === 'CUSTOM';
+          const customLabel = String(item.customName || item.title || '自定义').trim() || '自定义';
           const label = isCook
             ? `在家做 · ${BentoService.recipes.getById(item.recipeId)?.name || item.title || '家常菜'}`
-            : `${isPendingStoreDineIn(item) ? '堂食' : '外卖'} · ${BentoService.stores.getById(item.storeId)?.name || item.title || '好店'}`;
-          frag.append(createDomElement('span', `m4-chip ${isCook ? 'm4-chip-ok' : 'm4-chip-warn'}`, label));
+            : isCustom
+              ? `自定义 · ${customLabel}`
+              : `${isPendingStoreDineIn(item) ? '堂食' : '外卖'} · ${BentoService.stores.getById(item.storeId)?.name || item.title || '好店'}`;
+          frag.append(
+            createDomElement(
+              'span',
+              `m4-chip ${isCook ? 'm4-chip-ok' : isCustom ? 'm4-chip-muted' : 'm4-chip-warn'}`,
+              label,
+            ),
+          );
         });
         badgesEl.replaceChildren(frag);
       }
@@ -19946,22 +20265,122 @@
     window.scheduleDockPill = scheduleDockPill;
 
     // v3.0 底层固定 6 项画廊抽屉开合：零 300ms 延迟、零 .hidden 闪烁，纯 GPU 类切换（动效 #2）
+    // 焦点隔离：打开时舞台/底栏 inert + aria-hidden=true，焦点移入抽屉；关闭时恢复并归还触发按钮。
+    let drawerOpenerElement = null;
+    let drawerOpenState = false;
+    document.addEventListener(
+      'click',
+      (event) => {
+        const target = event.target;
+        if (!(target instanceof Element)) return;
+        const trigger = target.closest('[onclick*="toggleDrawer(true)"]');
+        if (trigger) drawerOpenerElement = trigger;
+      },
+      true
+    );
     function toggleDrawer(show) {
       const drawer = document.getElementById('mobileDrawerRoot');
       const stage = document.getElementById('appStageShell');
+      const dock = document.getElementById('mobileBottomDock') || document.querySelector('.mobile-floating-dock');
       const viewport = document.getElementById('appViewport');
       if (!drawer || !viewport) return;
       const isOpen = Boolean(show);
+      const wasOpen = drawerOpenState || viewport.classList.contains('drawer-open');
+      if (isOpen) {
+        const active = document.activeElement;
+        if (
+          !drawerOpenerElement ||
+          !document.body.contains(drawerOpenerElement) ||
+          drawerOpenerElement.closest('.hidden, [inert]')
+        ) {
+          drawerOpenerElement =
+            active instanceof Element && active !== document.body && !drawer.contains(active)
+              ? active
+              : document.querySelector('.mobile-drawer-toggle-btn');
+        }
+      }
+      drawerOpenState = isOpen;
       stage?.classList.toggle('drawer-open', isOpen);
       viewport.classList.toggle('drawer-open', isOpen);
       drawer.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
       try { drawer.inert = !isOpen; } catch (e) {}
+      [stage, dock].forEach((el) => {
+        if (!el) return;
+        try { el.inert = isOpen; } catch (e) {}
+        el.setAttribute('aria-hidden', isOpen ? 'true' : 'false');
+      });
       if (isOpen) {
         window.DafanIcons?.mount?.(drawer);
+        const firstFocusable = drawer.querySelector(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (firstFocusable) focusIfVisible(firstFocusable);
       } else {
+        if (wasOpen) {
+          let target =
+            drawerOpenerElement && document.body.contains(drawerOpenerElement)
+              ? drawerOpenerElement
+              : null;
+          if (!focusIfVisible(target)) {
+            const fallback = Array.from(document.querySelectorAll('.mobile-drawer-toggle-btn')).find(
+              (btn) => !btn.closest('.hidden') && btn.getBoundingClientRect().width > 0
+            );
+            focusIfVisible(fallback);
+          }
+        }
         scheduleDockPill();
       }
     }
+
+    // 抽屉打开期间 Tab / Shift+Tab 在抽屉内首尾循环，绝不穿透到 inert 背景。
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Tab') return;
+      const drawer = document.getElementById('mobileDrawerRoot');
+      const viewport = document.getElementById('appViewport');
+      if (!drawer || !viewport || !viewport.classList.contains('drawer-open')) return;
+      if (drawer.inert || drawer.getAttribute('aria-hidden') === 'true') return;
+      const focusables = Array.from(
+        drawer.querySelectorAll(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => {
+        const style = getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        return (
+          style.display !== 'none' &&
+          style.visibility !== 'hidden' &&
+          rect.width > 0 &&
+          rect.height > 0
+        );
+      });
+      if (!focusables.length) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      const active = document.activeElement;
+      if (active === drawer) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+      if (!drawer.contains(active)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+        return;
+      }
+      if (event.shiftKey && active === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Tab') window.BentoModal?.trapFocus?.(event);
+    });
 
     function toggleThemeFromDrawer() {
       const next = activeThemeMode() === 'dark' ? 'light' : 'dark';
@@ -21787,6 +22206,8 @@
       { value: '适量', label: '适量' },
       { value: '少许', label: '少许' }
     ];
+    // 自由规格原文占位值：保留「半片（上桌前捞出）」等无法拆成标准数值+单位的原文。
+    const V3_CUSTOM_AMOUNT_UNIT = '__custom__';
 
     function refreshRecipeStockDatalist() {
       let dl = document.getElementById('v3StockDatalist');
@@ -21863,8 +22284,18 @@
 
       const syncHiddenAmount = () => {
         const uVal = unitSelect.value;
+        const isCustom = uVal === V3_CUSTOM_AMOUNT_UNIT;
         const isFree = uVal === '适量' || uVal === '少许';
-        qtyInput.disabled = isFree;
+        qtyInput.disabled = isCustom || isFree;
+        if (isCustom) {
+          const customText = row.dataset.customAmountText || '';
+          qtyInput.value = '';
+          hiddenAmount.value = customText;
+          delete row.dataset.quantity;
+          delete row.dataset.unit;
+          row.dataset.amountText = customText;
+          return;
+        }
         if (isFree) {
           qtyInput.value = '';
           hiddenAmount.value = uVal;
@@ -21891,7 +22322,12 @@
         const matched = pantry.find((p) => p && String(p.name || '').trim() === trimmed);
         if (matched) {
           row.dataset.ingredientId = matched.id;
-          if (!qtyInput.value && !unitSelect.dataset.userTouched) {
+          if (
+            !qtyInput.value &&
+            !unitSelect.dataset.userTouched &&
+            unitSelect.value !== V3_CUSTOM_AMOUNT_UNIT &&
+            !row.dataset.customAmountText
+          ) {
             const uk = v3UnitKey(matched.unitKey || matched.unit);
             if (uk) unitSelect.value = uk;
           }
@@ -21903,9 +22339,22 @@
 
       nameInput.addEventListener('input', bindStockByName);
       nameInput.addEventListener('change', bindStockByName);
-      qtyInput.addEventListener('input', syncHiddenAmount);
+      qtyInput.addEventListener('input', () => {
+        delete row.dataset.customAmountText;
+        if (unitSelect.value === V3_CUSTOM_AMOUNT_UNIT) {
+          const customOpt = unitSelect.querySelector(`option[value="${V3_CUSTOM_AMOUNT_UNIT}"]`);
+          if (customOpt) customOpt.remove();
+          unitSelect.value = 'GRAM';
+        }
+        syncHiddenAmount();
+      });
       unitSelect.addEventListener('change', () => {
         unitSelect.dataset.userTouched = 'true';
+        if (unitSelect.value !== V3_CUSTOM_AMOUNT_UNIT) {
+          delete row.dataset.customAmountText;
+          const customOpt = unitSelect.querySelector(`option[value="${V3_CUSTOM_AMOUNT_UNIT}"]`);
+          if (customOpt) customOpt.remove();
+        }
         syncHiddenAmount();
       });
 
@@ -21921,18 +22370,24 @@
         unitSelect.value = uk;
       } else if (rawAmt === '适量' || rawAmt === '少许') {
         unitSelect.value = rawAmt;
-      } else {
+      } else if (rawAmt) {
         const m = rawAmt.match(/^([0-9]+(?:\.[0-9]+)?)\s*(.*)$/);
         const parsedUnit = m ? v3UnitKey(m[2]) : null;
         if (m && parsedUnit) {
           qtyInput.value = m[1];
           unitSelect.value = parsedUnit;
         } else {
-          unitSelect.value = rawAmt ? '适量' : 'GRAM';
+          const customOption = document.createElement('option');
+          customOption.value = V3_CUSTOM_AMOUNT_UNIT;
+          customOption.textContent = rawAmt;
+          unitSelect.append(customOption);
+          unitSelect.value = V3_CUSTOM_AMOUNT_UNIT;
+          row.dataset.customAmountText = rawAmt;
         }
+      } else {
+        unitSelect.value = 'GRAM';
       }
       syncHiddenAmount();
-      if (rawAmt && !hiddenAmount.value) hiddenAmount.value = rawAmt;
 
       container.appendChild(row);
       window.DafanIcons?.mount?.(container);
@@ -22085,7 +22540,8 @@
         name: row.querySelector('.recipe-ing-name')?.value || '',
         qty: row.querySelector('.recipe-ing-qty')?.value || '',
         unit: row.querySelector('.recipe-ing-unit')?.value || 'GRAM',
-        ingredientId: row.dataset.ingredientId || ''
+        ingredientId: row.dataset.ingredientId || '',
+        customAmountText: row.dataset.customAmountText || ''
       }));
       const steps = Array.from(document.querySelectorAll('#formRecipeStepList .recipe-step-row')).map((row) => ({
         title: row.querySelector('.recipe-step-title')?.value || '',
@@ -22131,10 +22587,15 @@
           ingHost.replaceChildren();
           draft.ingredients.forEach((i) => {
             const isFree = i.unit === '适量' || i.unit === '少许';
-            addRecipeIngRow(i.name || '', isFree ? i.unit : (i.qty ? `${i.qty}${v3UnitLabel(i.unit)}` : ''), {
+            const customText = String(i.customAmountText || '').trim();
+            const isCustom = i.unit === V3_CUSTOM_AMOUNT_UNIT || Boolean(customText);
+            const rawAmount = isCustom
+              ? (customText || (i.unit && i.unit !== V3_CUSTOM_AMOUNT_UNIT ? i.unit : ''))
+              : (isFree ? i.unit : (i.qty ? `${i.qty}${v3UnitLabel(i.unit)}` : ''));
+            addRecipeIngRow(i.name || '', rawAmount, {
               ingredientId: i.ingredientId || null,
-              quantity: !isFree && i.qty ? Number(i.qty) : null,
-              unit: !isFree ? i.unit : null
+              quantity: !isCustom && !isFree && i.qty ? Number(i.qty) : null,
+              unit: !isCustom && !isFree ? i.unit : null
             });
           });
         }

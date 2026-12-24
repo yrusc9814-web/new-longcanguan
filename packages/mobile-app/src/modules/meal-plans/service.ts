@@ -2,17 +2,32 @@ import {
   mergeStoreSelectionCustomNames,
   STORE_SELECTION_MAX_LENGTH,
 } from '@dafan/shared/contracts';
+import type { QuantityUnit } from '@dafan/shared/types';
+import type {
+  IngredientConsumeCommandPayload,
+  IngredientDeductionPayload,
+} from '@dafan/shared/sync';
 import type { DatabaseClient, WriteTransaction } from '../../db/database.js';
 import { VersionConflictError } from '../../db/errors.js';
 import type { SqlValue } from '../../db/types.js';
 import { LocalApiError } from '../../local-api/protocol.js';
-import { sqlBoolean, validationError } from '../common.js';
+import { localDate, sqlBoolean, validationError } from '../common.js';
+import {
+  insertLog,
+  loadBatches,
+  summarizeBatchMeta,
+  summarizeQuantity,
+} from '../ingredients/batches.js';
+import { isQuantityUnit, type BatchRow, type IngredientRow } from '../ingredients/dto.js';
+import { roundQuantity } from '../ingredients/numbers.js';
+import { convertQuantity } from '../units.js';
 import {
   insertRecord,
   isBusinessDate,
   isMealRole,
   isMealType,
   loadRecordDto,
+  normalizePhotos,
   type DinerDto,
   type MealRecordDto,
   type MealRecordItemRow,
@@ -1412,6 +1427,598 @@ export async function uncompletePlan(
       idempotent: false,
     };
   });
+}
+
+// ---------------------------------------------------------------------------
+// 开饭打卡单事务收口：记录 + FEFO 扣库 + 软删待吃排餐 + 幂等防重
+// ---------------------------------------------------------------------------
+
+export interface FinishCheckinDeductionInput {
+  readonly ingredientId: string;
+  readonly quantity: number;
+  readonly unit: QuantityUnit;
+}
+
+export interface FinishCheckinInput {
+  readonly version: number;
+  readonly idempotencyKey: string | null;
+  readonly recordDate: string | null;
+  readonly mealType: MealType | null;
+  readonly photos: readonly string[] | null;
+  readonly notes: string | null;
+  readonly dinerIds: readonly string[] | null;
+  readonly deductStock: boolean;
+  readonly deductions: readonly FinishCheckinDeductionInput[];
+}
+
+export interface FinishCheckinResult {
+  readonly planId: string;
+  readonly records: MealRecordDto[];
+  readonly recordsCount: number;
+  readonly deductedCount: number;
+  readonly photos: readonly string[] | null;
+  readonly deletedPlan: {
+    readonly id: string;
+    readonly version: number;
+    readonly deletedAt: string;
+  };
+  readonly idempotent: boolean;
+}
+
+/** 按数据库实例隔离的幂等结果缓存（避免测试/多库实例串扰）。 */
+const finishCheckinCache = new WeakMap<DatabaseClient, Map<string, FinishCheckinResult>>();
+
+function finishCacheFor(database: DatabaseClient): Map<string, FinishCheckinResult> {
+  let map = finishCheckinCache.get(database);
+  if (!map) {
+    map = new Map<string, FinishCheckinResult>();
+    finishCheckinCache.set(database, map);
+  }
+  return map;
+}
+
+function parseFinishDeductions(raw: unknown): FinishCheckinDeductionInput[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw validationError('deductions 必须是数组');
+  return raw.map((entry, index) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw validationError(`第 ${index + 1} 个扣减项必须是对象`);
+    }
+    const item = entry as Record<string, unknown>;
+    const ingredientId = typeof item.ingredientId === 'string' ? item.ingredientId.trim() : '';
+    if (!ingredientId) throw validationError(`第 ${index + 1} 个扣减项缺少 ingredientId`);
+    const rawQuantity = item.deductInStockUnit ?? item.quantity;
+    const quantity = typeof rawQuantity === 'number' ? rawQuantity : Number(rawQuantity);
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      throw validationError(`第 ${index + 1} 个扣减项数量无效`);
+    }
+    const rawUnit = item.stockUnit ?? item.unit;
+    if (!isQuantityUnit(rawUnit)) {
+      throw validationError(`第 ${index + 1} 个扣减项单位不受支持`);
+    }
+    return { ingredientId, quantity: roundQuantity(quantity), unit: rawUnit };
+  });
+}
+
+export function parseFinishCheckinBody(body: Record<string, unknown>): FinishCheckinInput {
+  const allowed = new Set([
+    'version',
+    'idempotencyKey',
+    'recordDate',
+    'mealType',
+    'photos',
+    'notes',
+    'dinerIds',
+    'deductStock',
+    'deductions',
+  ]);
+  const unknown = Object.keys(body).filter((key) => !allowed.has(key));
+  if (unknown.length) throw validationError(`请求包含未支持的字段：${unknown.join(', ')}`);
+  if (typeof body.version !== 'number' || !Number.isSafeInteger(body.version) || body.version < 1) {
+    throw validationError('version 必须为正整数');
+  }
+  let idempotencyKey: string | null = null;
+  if (body.idempotencyKey !== undefined && body.idempotencyKey !== null) {
+    if (typeof body.idempotencyKey !== 'string') {
+      throw validationError('idempotencyKey 必须是字符串');
+    }
+    const trimmed = body.idempotencyKey.trim();
+    if (!trimmed) throw validationError('idempotencyKey 不能为空');
+    if (trimmed.length > 200) throw validationError('idempotencyKey 不能超过 200 个字符');
+    idempotencyKey = trimmed;
+  }
+  let recordDate: string | null = null;
+  if (body.recordDate !== undefined && body.recordDate !== null) {
+    if (!isBusinessDate(body.recordDate)) {
+      throw validationError('recordDate 必须是 YYYY-MM-DD 格式的真实日期');
+    }
+    recordDate = body.recordDate;
+  }
+  let mealType: MealType | null = null;
+  if (body.mealType !== undefined && body.mealType !== null) {
+    if (!isMealType(body.mealType)) throw validationError('mealType 不受支持');
+    mealType = body.mealType;
+  }
+  const photos = normalizePhotos(body.photos) ?? null;
+  const notes = cleanedText(body.notes ?? null, '备注', 2_000);
+  let dinerIds: string[] | null = null;
+  if (body.dinerIds !== undefined && body.dinerIds !== null) {
+    if (!Array.isArray(body.dinerIds) || body.dinerIds.some((id) => typeof id !== 'string')) {
+      throw validationError('dinerIds 必须是字符串数组');
+    }
+    dinerIds = [
+      ...new Set((body.dinerIds as string[]).map((id) => id.trim()).filter((id) => id.length > 0)),
+    ];
+  }
+  let deductStock = false;
+  if (body.deductStock !== undefined) {
+    if (typeof body.deductStock !== 'boolean') {
+      throw validationError('deductStock 必须是布尔值');
+    }
+    deductStock = body.deductStock;
+  }
+  return {
+    version: body.version,
+    idempotencyKey,
+    recordDate,
+    mealType,
+    photos,
+    notes,
+    dinerIds,
+    deductStock,
+    deductions: parseFinishDeductions(body.deductions),
+  };
+}
+
+function decodePlanStoreChannel(customName: string | null): 'DINE_IN' | 'TAKEOUT' | null {
+  if (!customName) return null;
+  const trimmed = customName.trim();
+  if (!trimmed.startsWith('{')) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as { channel?: unknown } | null;
+    if (parsed?.channel === 'DINE_IN' || parsed?.channel === 'TAKEOUT') return parsed.channel;
+  } catch {
+    // 非 JSON 的 customName 视为门店自填名，回落到店铺能力推断
+  }
+  return null;
+}
+
+/** RECIPE 条目：落库结构与 `cook-checkin` 完全一致，并写入 RECIPE_COOK_CHECKIN 命令。 */
+async function enqueueRecipeCookCheckin(
+  transaction: WriteTransaction,
+  record: MealRecordDto,
+  input: {
+    readonly recipeId: string;
+    readonly recordDate: string;
+    readonly mealType: MealType;
+    readonly photos: readonly string[] | null;
+    readonly notes: string | null;
+    readonly dinerIds: readonly string[];
+    readonly calories: number | null;
+  },
+  timestamp: string,
+): Promise<void> {
+  const [items, dinerRows] = await Promise.all([
+    transaction.query<MealRecordItemRow>(
+      `SELECT * FROM "MealRecordItem" WHERE "mealRecordId" = ? ORDER BY "sortOrder" ASC, rowid ASC`,
+      [record.id],
+    ),
+    transaction.query<{ id: string; dinerId: string | null }>(
+      `SELECT "id","dinerId" FROM "MealRecordDiner" WHERE "mealRecordId" = ? ORDER BY rowid ASC`,
+      [record.id],
+    ),
+  ]);
+  await enqueueMealCommand(transaction, {
+    opId: newLocalId(),
+    entity: 'MealRecord',
+    entityId: record.id,
+    commandType: 'RECIPE_COOK_CHECKIN',
+    baseVersion: null,
+    payload: {
+      id: record.id,
+      baseVersion: null,
+      executedAt: timestamp,
+      recipeId: input.recipeId,
+      recordDate: input.recordDate,
+      mealType: input.mealType,
+      record: {
+        id: record.id,
+        recordDate: record.recordDate,
+        recordTime: record.recordTime,
+        mealType: record.mealType,
+        sourceType: record.sourceType,
+        status: record.status,
+        title: record.title,
+        relatedPlanId: record.relatedPlanId,
+        sourceMealPlanId: record.sourceMealPlanId,
+        confirmedAt: record.confirmedAt,
+        version: record.version,
+        deletedAt: record.deletedAt,
+        createdAt: record.createdAt,
+        updatedAt: record.updatedAt,
+        itemIds: items.map((row) => row.id),
+        dinerRowIds: dinerRows.map((row) => row.id),
+      },
+      request: {
+        recordTime: record.recordTime,
+        title: record.title,
+        notes: input.notes,
+        photos: input.photos,
+        calories: input.calories,
+        rating: null,
+        satiety: null,
+        cost: null,
+        sourceType: record.sourceType,
+        dinerIds: [...input.dinerIds],
+      },
+    },
+  });
+}
+
+/**
+ * 同事务按 FEFO 扣减未过期有效批次（上限为当前可用量；耗尽/不足不抛错阻塞打卡）。
+ * 与 `consumeIngredient` 使用同一命令载荷与批次扣减事实，云端重放结果一致。
+ */
+async function deductIngredientFefo(
+  transaction: WriteTransaction,
+  context: MealPlanServiceContext,
+  deduction: FinishCheckinDeductionInput,
+  now: Date,
+  timestamp: string,
+): Promise<boolean> {
+  if (deduction.unit === 'OTHER') return false;
+  const [ingredient] = await transaction.query<IngredientRow>(
+    `SELECT * FROM "Ingredient" WHERE "id" = ? AND "deletedAt" IS NULL`,
+    [deduction.ingredientId],
+  );
+  if (!ingredient) return false;
+  const batches = await loadBatches(transaction, deduction.ingredientId, { positiveOnly: true });
+  const today = localDate(now);
+  const liveBatches = batches.filter((batch) => !batch.expiryDate || batch.expiryDate >= today);
+  let remaining = roundQuantity(deduction.quantity);
+  const planned: Array<{ batch: BatchRow; take: number }> = [];
+  for (const batch of liveBatches) {
+    if (remaining <= 0) break;
+    const availableInUnit = convertQuantity(batch.quantity, batch.unit, deduction.unit);
+    if (availableInUnit == null || availableInUnit <= 0) continue;
+    const takeInUnit = Math.min(remaining, availableInUnit);
+    const takeInBatchUnit = Math.min(
+      roundQuantity(convertQuantity(takeInUnit, deduction.unit, batch.unit) ?? 0),
+      batch.quantity,
+    );
+    if (!(takeInBatchUnit > 0)) continue;
+    planned.push({ batch, take: takeInBatchUnit });
+    remaining = roundQuantity(Math.max(0, remaining - takeInUnit));
+  }
+  if (planned.length === 0) return false;
+  const notes = '开饭打卡自动扣减';
+  const deductions: IngredientDeductionPayload[] = [];
+  const inventoryLogIds: string[] = [];
+  let consumedInUnit = 0;
+  for (const { batch, take } of planned) {
+    const after = roundQuantity(batch.quantity - take);
+    if (after < 0) throw conflict('库存数量不足，无法完成本次消耗');
+    const updated = await transaction.run(
+      `UPDATE "InventoryBatch" SET "quantity" = ?, "version" = "version" + 1, "updatedAt" = ?
+       WHERE "id" = ? AND "version" = ? AND "deletedAt" IS NULL AND "quantity" >= ?`,
+      [after, timestamp, batch.id, batch.version, take],
+    );
+    if (updated.changes !== 1) {
+      throw new VersionConflictError('InventoryBatch', batch.id, batch.version, batch.version + 1);
+    }
+    const logId = await insertLog(
+      transaction,
+      {
+        ingredientId: deduction.ingredientId,
+        ingredientNameSnapshot: ingredient.name,
+        inventoryBatchId: batch.id,
+        beforeQuantity: batch.quantity,
+        changeQuantity: -take,
+        afterQuantity: after,
+        unit: batch.unit,
+        changeType: 'MANUAL_DEDUCT',
+        relatedPlanId: null,
+        relatedRecordId: null,
+        notes,
+        now,
+      },
+      context.newId,
+    );
+    inventoryLogIds.push(logId);
+    deductions.push({
+      batchId: batch.id,
+      logId,
+      beforeQuantity: batch.quantity,
+      changeQuantity: -take,
+      afterQuantity: after,
+      unit: batch.unit,
+    });
+    consumedInUnit += convertQuantity(take, batch.unit, deduction.unit) ?? 0;
+  }
+  const consumedQuantity = roundQuantity(consumedInUnit);
+  const remainingBatches = await transaction.query<BatchRow>(
+    `SELECT * FROM "InventoryBatch" WHERE "ingredientId" = ? AND "deletedAt" IS NULL
+     ORDER BY "createdAt" ASC, "id" ASC`,
+    [deduction.ingredientId],
+  );
+  const summary = summarizeBatchMeta(remainingBatches);
+  const quantity = summarizeQuantity(remainingBatches, ingredient.unit);
+  const opened = remainingBatches.some(
+    (batch) => batch.quantity > 0 && (batch.opened === 1 || batch.opened === true),
+  )
+    ? 1
+    : 0;
+  const updatedIngredient = await transaction.run(
+    `UPDATE "Ingredient" SET
+       "quantity" = ?, "purchaseDate" = ?, "expiryDate" = ?, "location" = ?, "opened" = ?,
+       "version" = "version" + 1, "updatedAt" = ?
+     WHERE "id" = ? AND "version" = ? AND "deletedAt" IS NULL`,
+    [
+      quantity,
+      summary.purchaseDate,
+      summary.expiryDate,
+      summary.location,
+      opened,
+      timestamp,
+      deduction.ingredientId,
+      ingredient.version,
+    ],
+  );
+  if (updatedIngredient.changes !== 1) {
+    throw new VersionConflictError(
+      'Ingredient',
+      deduction.ingredientId,
+      ingredient.version,
+      ingredient.version + 1,
+    );
+  }
+  const consumePayload: IngredientConsumeCommandPayload = {
+    id: deduction.ingredientId,
+    baseVersion: ingredient.version,
+    executedAt: timestamp,
+    request: {
+      mode: 'QUANTITY',
+      quantity: consumedQuantity,
+      unit: deduction.unit,
+      ingredientVersion: ingredient.version,
+      notes,
+    },
+    deductions,
+    inventoryLogIds,
+  };
+  await transaction.enqueue({
+    opId: newLocalId(),
+    entity: 'Ingredient',
+    entityId: deduction.ingredientId,
+    kind: 'command',
+    commandType: 'INGREDIENT_CONSUME',
+    baseVersion: ingredient.version,
+    payload: consumePayload,
+  });
+  return true;
+}
+
+/**
+ * `POST /api/v1/plans/:id/finish-checkin`：待吃排餐开饭打卡单事务收口。
+ *
+ * 原子完成：版本校验 → 幂等重放检查 → 全条目正式餐食记录/outbox → FEFO 扣库 →
+ * 软删排餐 + 删除 outbox。任一步失败整体回滚，绝不静默删排餐或丢记账。
+ */
+export async function finishCheckin(
+  context: MealPlanServiceContext,
+  id: string,
+  rawBody: Record<string, unknown>,
+): Promise<FinishCheckinResult> {
+  const input = parseFinishCheckinBody(rawBody);
+  const now = context.now();
+  const timestamp = now.toISOString();
+  const cache = finishCacheFor(context.database);
+  const cacheKey = input.idempotencyKey ? `${id}:${input.idempotencyKey}` : null;
+  let storedInCache = false;
+  try {
+    return await context.database.withWriteTransaction(async (transaction) => {
+      // 幂等重放优先：同一 key 已成功提交过则直接返回同一次结果，零重复记账/扣库。
+      if (cacheKey) {
+        const cached = cache.get(cacheKey);
+        if (cached) return { ...cached, idempotent: true };
+      }
+      const plan = await loadPlanDto(transaction, id);
+      if (!plan || plan.deletedAt !== null) throw notFound();
+      if (plan.status === 'CANCELLED') throw conflict('已取消计划不能打卡');
+      if (plan.items.length === 0) throw validationError('空计划不能打卡');
+      if (plan.version !== input.version) {
+        throw new VersionConflictError('MealPlan', id, input.version, plan.version);
+      }
+      const recordDate = input.recordDate ?? plan.planDate;
+      const mealType = (input.mealType ?? plan.mealType) as MealType;
+      const dinerIds = input.dinerIds ?? plan.diners.map((diner) => diner.id);
+      const photos = input.photos;
+      const notes = input.notes;
+      const createdRecords: MealRecordDto[] = [];
+      for (const item of plan.items) {
+        if (item.itemType === 'RECIPE' && item.recipeId) {
+          const recipe = item.recipe;
+          const record = await insertRecord(
+            transaction,
+            {
+              recordDate,
+              recordTime: null,
+              title: recipe?.name || '在家下厨',
+              mealType,
+              sourceType: 'HOMEMADE',
+              status: 'CONFIRMED',
+              imagePath: null,
+              photos,
+              rating: null,
+              satiety: null,
+              calories: recipe?.calories ?? null,
+              cost: null,
+              isNewTry: false,
+              favorite: false,
+              notes,
+              relatedPlanId: null,
+              items: [
+                {
+                  itemType: 'RECIPE',
+                  mealRole: 'MAIN',
+                  recipeId: item.recipeId,
+                  storeId: null,
+                  customName: null,
+                  sortOrder: 0,
+                },
+              ],
+              dinerIds,
+            },
+            now,
+            context.newId,
+            { enqueueUpsert: false },
+          );
+          await enqueueRecipeCookCheckin(
+            transaction,
+            record,
+            {
+              recipeId: item.recipeId,
+              recordDate,
+              mealType,
+              photos,
+              notes,
+              dinerIds,
+              calories: record.calories,
+            },
+            timestamp,
+          );
+          createdRecords.push(record);
+        } else if (item.itemType === 'STORE' && item.storeId) {
+          const store = item.store;
+          const channel = decodePlanStoreChannel(item.customName);
+          const sourceType: RecordSourceType =
+            channel ??
+            (store && store.supportsTakeout && !store.supportsDineIn ? 'TAKEOUT' : 'DINE_IN');
+          const record = await insertRecord(
+            transaction,
+            {
+              recordDate,
+              recordTime: null,
+              title: store?.name || (sourceType === 'TAKEOUT' ? '外卖好店' : '堂食餐厅'),
+              mealType,
+              sourceType,
+              status: 'CONFIRMED',
+              imagePath: null,
+              photos,
+              rating: null,
+              satiety: null,
+              calories: null,
+              cost: null,
+              isNewTry: false,
+              favorite: false,
+              notes,
+              relatedPlanId: null,
+              items: [
+                {
+                  itemType: 'STORE',
+                  mealRole: item.mealRole ?? null,
+                  recipeId: null,
+                  storeId: item.storeId,
+                  customName: item.customName ?? null,
+                  sortOrder: 0,
+                },
+              ],
+              dinerIds,
+            },
+            now,
+            context.newId,
+          );
+          createdRecords.push(record);
+        } else if (item.itemType === 'CUSTOM') {
+          const customName = String(item.customName ?? '').trim() || '自定义';
+          const record = await insertRecord(
+            transaction,
+            {
+              recordDate,
+              recordTime: null,
+              title: customName,
+              mealType,
+              sourceType: 'HOMEMADE',
+              status: 'CONFIRMED',
+              imagePath: null,
+              photos,
+              rating: null,
+              satiety: null,
+              calories: null,
+              cost: null,
+              isNewTry: false,
+              favorite: false,
+              notes,
+              relatedPlanId: null,
+              items: [
+                {
+                  itemType: 'CUSTOM',
+                  mealRole: item.mealRole ?? null,
+                  recipeId: null,
+                  storeId: null,
+                  customName,
+                  sortOrder: 0,
+                },
+              ],
+              dinerIds,
+            },
+            now,
+            context.newId,
+          );
+          createdRecords.push(record);
+        }
+      }
+      if (createdRecords.length === 0) {
+        throw new LocalApiError(422, 'CHECKIN_EMPTY', '本次打卡未生成任何餐食记录');
+      }
+      let deductedCount = 0;
+      if (input.deductStock && input.deductions.length > 0) {
+        for (const deduction of input.deductions) {
+          const deducted = await deductIngredientFefo(
+            transaction,
+            context,
+            deduction,
+            now,
+            timestamp,
+          );
+          if (deducted) deductedCount += 1;
+        }
+      }
+      const deleted = await transaction.run(
+        `UPDATE "MealPlan" SET "deletedAt" = ?, "version" = "version" + 1, "updatedAt" = ?
+         WHERE "id" = ? AND "version" = ? AND "deletedAt" IS NULL`,
+        [timestamp, timestamp, id, input.version],
+      );
+      if (deleted.changes !== 1) {
+        throw new VersionConflictError('MealPlan', id, input.version, plan.version + 1);
+      }
+      await transaction.enqueue({
+        opId: newLocalId(),
+        entity: 'MealPlan',
+        entityId: id,
+        kind: 'delete',
+        baseVersion: input.version,
+        payload: { deletedAt: timestamp },
+      });
+      const result: FinishCheckinResult = {
+        planId: id,
+        records: createdRecords,
+        recordsCount: createdRecords.length,
+        deductedCount,
+        photos: photos ? [...photos] : null,
+        deletedPlan: { id, version: plan.version + 1, deletedAt: timestamp },
+        idempotent: false,
+      };
+      if (cacheKey) {
+        cache.set(cacheKey, result);
+        storedInCache = true;
+      }
+      return result;
+    });
+  } catch (error) {
+    if (storedInCache && cacheKey) cache.delete(cacheKey);
+    throw error;
+  }
 }
 
 export { newLocalId };

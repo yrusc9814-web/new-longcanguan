@@ -192,6 +192,9 @@ export function availableQuantity(
   requiredUnit: QuantityUnit | null,
 ): { quantity: number; convertible: boolean } {
   if (!requiredUnit || requiredUnit === 'OTHER') return { quantity: 0, convertible: false };
+  // 过滤过期后没有任何未过期活批次：标准单位下属于「库存不足」，
+  // 不能归因为单位不可换算（真实存在但异维/OTHER 批次才会走 convertQuantity 判定）。
+  if (batches.length === 0) return { quantity: 0, convertible: true };
   let convertible = false;
   const quantity = batches.reduce((total, batch) => {
     if (batch.unit === 'OTHER') return total;
