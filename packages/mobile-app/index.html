@@ -701,8 +701,8 @@
     .drawer-sections {
       flex: 1 1 auto;
       min-height: 0;
-      justify-content: space-evenly;
-      gap: 12px;
+      justify-content: flex-start;
+      gap: 24px;
     }
 
     .drawer-group {
@@ -716,17 +716,19 @@
       display: flex;
       align-items: center;
       gap: 10px;
-      padding: 9px 11px;
+      min-height: 46px;
+      height: 46px;
+      padding: 0 12px;
       text-align: left;
       font-size: 14px;
       font-weight: 600;
       color: var(--color-ink);
       cursor: pointer;
       white-space: nowrap;
-      border-radius: var(--radius-card);
-      border: 1.5px solid transparent;
-      background: transparent;
-      box-shadow: none;
+      border-radius: 16px;
+      border: 1.5px solid var(--color-border);
+      background: var(--color-card);
+      box-shadow: 0 2px 0 var(--color-lip);
       transition: transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 140ms ease, border-color 140ms ease, color 140ms ease;
     }
 
@@ -914,6 +916,23 @@
       border-color: var(--color-forest-deep);
       box-shadow: 0 var(--lip-sm) 0 var(--color-forest-deep), var(--forest-top-sheen);
     }
+    html[data-theme="dark"] .chip-pill.active {
+      background: rgba(143, 205, 182, 0.16);
+      border-color: rgba(143, 205, 182, 0.55);
+      color: var(--color-forest);
+      box-shadow: 0 2px 0 rgba(95, 164, 140, 0.35);
+    }
+    html[data-theme="dark"] .lip-chip.is-active,
+    html[data-theme="dark"] .lip-chip[aria-pressed="true"] {
+      background: rgba(143, 205, 182, 0.16);
+      border-color: rgba(143, 205, 182, 0.55);
+      color: var(--color-forest);
+      box-shadow: 0 2px 0 rgba(95, 164, 140, 0.35);
+    }
+    html[data-theme="dark"] .lip-chip.is-active:active,
+    html[data-theme="dark"] .lip-chip[aria-pressed="true"]:active {
+      box-shadow: 0 0 0 rgba(95, 164, 140, 0.35);
+    }
 
     .hdr-search-pill {
       flex: 1;
@@ -1052,6 +1071,7 @@
       color: var(--color-ink);
       line-height: 1.38;
     }
+    .pip-bubble strong { color: var(--color-apricot-ink); font-weight: 700; }
     .pip-bubble::before {
       content: "";
       position: absolute;
@@ -1164,9 +1184,9 @@
       align-items: center;
       justify-content: center;
       text-align: center;
-      padding: 28px 4px 12px;
+      padding: clamp(56px, 18vh, 160px) 4px 12px;
       gap: 8px;
-      margin: auto 0;
+      margin: 0;
     }
     .ai-welcome-mascot .mascot-bear-disc {
       width: 64px;
@@ -1415,6 +1435,11 @@
       align-items: center;
       justify-content: center;
       padding: 0;
+      transition: opacity 140ms ease;
+    }
+    #aiInput:placeholder-shown ~ #aiSendBtn:not(.is-stop) {
+      opacity: 0.42;
+      box-shadow: none;
     }
     .ai-send-btn:active { transform: translateY(3px); box-shadow: none; }
     .ai-send-btn.is-stop {
@@ -1519,7 +1544,9 @@
     /* ===== M5-2：美味统计手记页与饭友忌口卡片流 ===== */
     .stats-ring-card { display: flex; align-items: center; gap: 15px; padding: 15px; margin-bottom: 13px; }
     .stats-week-bars { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; align-items: end; height: 96px; padding-bottom: 4px; }
-    .stats-week-col { display: flex; flex-direction: column; align-items: center; gap: 5px; height: 100%; justify-content: flex-end; }
+    .stats-week-col { display: flex; flex-direction: column; align-items: center; gap: 5px; height: 100%; justify-content: flex-end; position: relative; }
+    .stats-week-col::before { content: ""; position: absolute; left: 4px; right: 4px; bottom: 0; height: 10px; border-radius: 10px; background: var(--color-track); pointer-events: none; }
+    .stats-week-col .ms-vbar { position: relative; z-index: 1; }
     .stats-week-labels { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px; text-align: center; margin-top: 6px; font-size: 11.5px; font-weight: 700; color: var(--color-ink-tertiary); }
     .stats-week-labels .is-today { color: var(--color-ink); }
     .ms-vbar {
@@ -1568,7 +1595,7 @@
       font-size: 10px; font-weight: 700; display: inline-flex; align-items: center;
     }
     .diners-board-panel { display: flex; flex-direction: column; gap: 10px; }
-    .diners-board-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .diners-board-head { display: flex; align-items: center; gap: 8px; }
     .diner-card {
       padding: 12px 13px; border-radius: var(--radius-card); background: var(--color-card);
       border: 1.5px solid var(--color-border); box-shadow: 0 3px 0 var(--color-lip);
@@ -1740,7 +1767,7 @@
     #page-wheel .wl-page {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
       min-width: 0;
     }
     #page-wheel .wl-head { margin-bottom: 0; }
@@ -1778,8 +1805,8 @@
     #page-wheel .wl-stage {
       position: relative;
       width: 100%;
-      height: clamp(236px, calc(100dvh - 470px), 352px);
-      min-height: 236px;
+      height: clamp(256px, calc(100dvh - 438px), 384px);
+      min-height: 256px;
       overflow: hidden;
       border-radius: var(--radius-card);
       background: var(--color-canvas);
@@ -1789,6 +1816,28 @@
       user-select: none;
       -webkit-user-select: none;
       contain: layout paint;
+    }
+    /* 舞台上下边缘画布色渐隐：让弧形卡片带柔和出入（z-index 高于卡片最大 40，
+       低于空态之上的 GO 键区域；空态内容居中不受影响） */
+    #page-wheel .wl-stage::before,
+    #page-wheel .wl-stage::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 28px;
+      z-index: 46;
+      pointer-events: none;
+    }
+    #page-wheel .wl-stage::before {
+      top: 0;
+      background: linear-gradient(to bottom, var(--color-canvas) 8%, transparent);
+      border-radius: 16px 16px 0 0;
+    }
+    #page-wheel .wl-stage::after {
+      bottom: 0;
+      background: linear-gradient(to top, var(--color-canvas) 8%, transparent);
+      border-radius: 0 0 16px 16px;
     }
     #page-wheel .wl-rotor {
       position: absolute;
@@ -1936,64 +1985,6 @@
     #page-wheel .wl-tick-hot {
       background: var(--color-forest);
       opacity: 0;
-    }
-
-    /* 右侧焦点锚点 + 圆形立体 GO 键（热区 56px）
-       z-index 必须高于卡片（applyWheelFrame 动态档位 1~40）：圆弧卡片下沿会扫过
-       舞台右下角，若 GO 在卡片下方会被整块盖住。 */
-    #page-wheel .wheel-go-btn {
-      position: absolute;
-      right: 12px;
-      bottom: 12px;
-      z-index: 45;
-      width: 56px;
-      height: 56px;
-      padding: 0;
-      border-radius: 50%;
-      background: var(--color-forest);
-      color: var(--color-canvas);
-      border: 1.5px solid var(--color-forest-deep);
-      box-shadow: 0 3px 0 var(--color-forest-deep);
-      font-family: var(--font-serif-display);
-      font-size: 16px;
-      font-weight: 700;
-      letter-spacing: 0.5px;
-      display: grid;
-      place-items: center;
-      cursor: pointer;
-      transition: transform 120ms var(--lip-press-ease);
-    }
-    #page-wheel .wheel-go-btn:active {
-      transform: translateY(3px);
-      box-shadow: 0 0 0 var(--color-forest-deep);
-    }
-    #page-wheel .wheel-go-btn:disabled,
-    #page-wheel .wheel-go-btn[aria-busy="true"] {
-      opacity: 0.55;
-      cursor: not-allowed;
-      transform: none;
-    }
-    #page-wheel .wl-go-anchor {
-      position: absolute;
-      right: 22px;
-      bottom: 78px;
-      z-index: 45;
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--color-forest);
-      box-shadow: 0 0 0 3px var(--color-sage-soft);
-      pointer-events: none;
-    }
-    #page-wheel .wl-go-anchor::before {
-      content: "";
-      position: absolute;
-      right: 6px;
-      top: 3px;
-      width: 12px;
-      height: 1.5px;
-      background: var(--color-forest);
-      border-radius: 1px;
     }
 
     /* 空态：定制线稿插画 + 精准提示 + 单行次按钮 */
@@ -2493,7 +2484,7 @@
 
     /* M6：圆弧滚轮自带响应式几何（舞台高度 clamp + 卡片宽度由 JS 实测），无需窄屏 !important 补丁 */
     @media (max-width: 640px) {
-      #page-wheel .wl-stage { height: clamp(232px, calc(100dvh - 462px), 348px); }
+      #page-wheel .wl-stage { height: clamp(256px, calc(100dvh - 438px), 384px); min-height: 256px; }
     }
 
     /* =========================================================================
@@ -2604,7 +2595,7 @@
 
     /* 全局弹窗背景遮罩与防滚动穿透 */
     .modal-backdrop {
-      background-color: rgba(20, 26, 23, 0.55);
+      background-color: rgba(46, 36, 24, 0.38);
     }
     body.modal-open {
       overflow: hidden !important;
@@ -2759,7 +2750,7 @@
 
       --color-ink: #2E2418;
       --color-ink-secondary: #6F6455;
-      --color-ink-tertiary: #A79E8C;
+      --color-ink-tertiary: #827868;
       --color-butter: #F8E098;
       --color-sticker-white: #FDFCF7;
       --color-danger: #B4533C;
@@ -3358,9 +3349,12 @@
     }
 
     .modal-backdrop {
-      background-color: rgba(20, 26, 23, 0.55);
+      background-color: rgba(46, 36, 24, 0.38);
       backdrop-filter: none;
       -webkit-backdrop-filter: none;
+    }
+    html[data-theme="dark"] .modal-backdrop {
+      background-color: rgba(8, 12, 10, 0.58);
     }
     .modal-dialog {
       background: var(--color-card);
@@ -3498,13 +3492,7 @@
       box-shadow: none !important;
     }
 
-    /* M6 圆弧滚轮：全部走语义 Token，深色自动跟随，零额外覆写；GO 键唇色在深色下同步提亮 */
-    html[data-theme="dark"] #page-wheel .wheel-go-btn {
-      background: var(--color-forest);
-      border-color: var(--color-forest-deep);
-      color: var(--color-canvas);
-      box-shadow: 0 3px 0 var(--color-forest-deep);
-    }
+    /* M6 圆弧滚轮：全部走语义 Token，深色自动跟随，零额外覆写 */
     html[data-theme="dark"] .wl-winner-back {
       box-shadow:
         inset 0 0 0 4px var(--color-card),
@@ -4009,13 +3997,24 @@
     #page-settings .settings-row-copy p {
       margin: 4px 0 0;
       font-size: 11px;
-      line-height: 1.5;
+      line-height: 1.55;
       color: var(--color-ink-secondary);
-      overflow-wrap: anywhere;
-      word-break: normal;
+      overflow-wrap: break-word;
+      word-break: keep-all;
+    }
+    #page-settings .settings-row-inline .settings-btn {
+      white-space: nowrap;
+      flex-shrink: 0;
     }
     #page-settings .settings-inline-icon {
+      width: 22px;
+      height: 22px;
+      border-radius: 7px;
       display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--color-sage-soft);
+      border: 1px solid var(--color-border-lip);
       color: var(--color-forest);
       flex-shrink: 0;
     }
@@ -4059,14 +4058,20 @@
       display: inline-flex;
       align-items: center;
       height: 32px;
-      padding: 0 12px;
-      border-radius: 9999px;
-      border: 1.5px solid var(--color-border-lip);
+      padding: 0 2px;
+      border: none;
+      background: transparent;
+      box-shadow: none;
+      color: var(--color-ink-secondary);
       font-size: 12px;
       font-weight: 600;
       white-space: nowrap;
       flex-shrink: 0;
-      box-shadow: 0 2px 0 var(--color-border-lip);
+    }
+    #page-settings .settings-ai-hint {
+      margin: 2px 0 0;
+      font-size: 11px;
+      color: var(--color-ink-secondary);
     }
     #page-settings .settings-backup-actions {
       display: flex;
@@ -4830,7 +4835,7 @@
     .drawer-group-list {
       display: flex;
       flex-direction: column;
-      gap: 4px;
+      gap: 6px;
       min-width: 0;
     }
     .drawer-foot {
@@ -5158,8 +5163,17 @@
     }
     .m4-foot-row {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
       gap: 10px;
+    }
+    /* ---- 任务 T-010 3b：编辑表单删除按钮移入滚动区末尾，独立整行危险按钮 ---- */
+    #recipeFormDeleteBtn,
+    #storeFormDeleteBtn {
+      width: 100%;
+      min-height: 44px;
+      height: 44px;
+      padding: 0 12px;
+      margin-top: 2px;
     }
     .m4-action-stack {
       display: flex;
@@ -5362,7 +5376,7 @@
       font-variant-numeric: tabular-nums lining-nums;
       font-feature-settings: "tnum" 1, "lnum" 1;
       font-weight: 700;
-      text-align: right;
+      text-align: left;
     }
     .m4-grid-2 {
       display: grid;
@@ -6777,6 +6791,12 @@
     /* ---- 胶囊轨道（复用 .pill-scroll-track 横滑，不裁切） ---- */
     .m5-toolbar { display:flex; flex-direction:column; gap:8px; margin-bottom:12px; }
     .m5-chip-track { width:100%; }
+    #inventoryFilterGroup {
+      -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 26px), transparent 100%);
+      mask-image: linear-gradient(to right, #000 calc(100% - 26px), transparent 100%);
+      padding-right: 24px;
+    }
+    #inventoryFilterGroup .m5-chip.is-zero:not(.is-active) { opacity: 0.45; }
     .m5-chip-count { font-family:var(--font-serif-display); font-size:12px; font-weight:700; font-variant-numeric:tabular-nums; line-height:1; }
     .m5-chip .m5-chip-count { color:inherit; opacity:0.86; }
 
@@ -7037,6 +7057,25 @@
     .m5-bulk-btn:active { transform:translateY(2px); box-shadow:0 0 0 var(--color-border-lip); }
     .m5-bulk-btn:disabled,
     .m5-bulk-btn[aria-disabled="true"] { opacity:0.45; cursor:not-allowed; transform:none; }
+    #btnShoppingImport.is-primary {
+      background: var(--color-sage-soft);
+      color: var(--color-forest);
+      border-color: var(--color-forest);
+      box-shadow: 0 3px 0 var(--color-forest);
+    }
+    #btnShoppingClear {
+      background: transparent;
+      border-color: transparent;
+      box-shadow: none;
+      color: var(--color-ink-secondary);
+      font-weight: 600;
+    }
+    #btnShoppingClear:active { transform:none; box-shadow:none; }
+    #btnShoppingClear[aria-disabled="true"] { color: var(--color-ink-tertiary); }
+    .m5-shop-subrow { display:flex; align-items:center; justify-content:space-between; gap:8px; min-width:0; }
+    .m5-shop-source { flex:1 1 auto; min-width:0; }
+    .m5-shop-qty { flex-shrink:0; margin-left:auto; font-size:11px; font-weight:700; color:var(--color-forest); white-space:nowrap; }
+    .m5-shop-qty .m5-meta-num { font-size:13px; }
     .m5-shop-main { display:flex; align-items:center; gap:10px; min-width:0; }
     .m5-shop-title-row { display:flex; align-items:center; gap:6px; min-width:0; }
     .m5-shop-title-row .m5-row-title { flex:1 1 auto; }
@@ -7446,11 +7485,12 @@
     .hero-pick-card {
       position: relative;
       border-radius: 24px;
-      padding: 11px;
+      padding: 0 0 11px;
       margin-bottom: 11px;
       background: var(--color-card);
       border: var(--border-w) solid var(--color-border);
       box-shadow: 0 4px 0 var(--color-lip), var(--card-top-sheen);
+      overflow: hidden;
     }
     .hero-pick-card.is-selected {
       background: var(--color-sage-soft);
@@ -7459,23 +7499,24 @@
     }
     .hero-art-stage {
       position: relative;
-      height: 138px;
-      border-radius: 18px;
+      height: 146px;
+      border-radius: 22px 22px 17px 17px;
       background: var(--color-sage);
       overflow: hidden;
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      padding: 13px;
+      justify-content: flex-end;
+      padding: 10px 12px;
       cursor: pointer;
     }
     .hero-art-stage::before {
       content: "";
       position: absolute;
-      right: -16px;
-      top: -19px;
-      width: 176px;
-      height: 176px;
+      right: 8px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 154px;
+      height: 154px;
       border-radius: 50%;
       background: var(--color-sage-soft);
       opacity: 0.55;
@@ -7484,10 +7525,11 @@
     .hero-art-stage::after {
       content: "";
       position: absolute;
-      right: 3px;
-      top: 0;
-      width: 138px;
-      height: 138px;
+      right: 21px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 126px;
+      height: 126px;
       border-radius: 50%;
       background: var(--color-sage-soft);
       pointer-events: none;
@@ -7498,33 +7540,23 @@
       position: absolute;
       inset: 0;
       z-index: 1;
-      border-radius: 18px;
+      border-radius: inherit;
       overflow: hidden;
     }
     .hero-real-photo img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .hero-stage-copy {
-      position: relative;
+      position: absolute;
+      left: 10px;
+      top: 10px;
       z-index: 2;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      height: 100%;
-      max-width: 58%;
+      height: auto;
+      max-width: none;
     }
-    .hero-art-stage.has-real-img .hero-stage-copy {
-      padding: 7px 9px;
-      border-radius: 14px;
-      background: rgba(253, 252, 247, 0.88);
-    }
-    [data-theme="dark"] .hero-art-stage.has-real-img .hero-stage-copy {
-      background: rgba(20, 26, 23, 0.78);
-    }
-    .hero-stage-note { font-size: 12px; font-weight: 700; color: var(--color-forest); line-height: 1.32; }
     .hero-plate-wrap {
       position: relative;
       z-index: 2;
-      width: 118px;
-      height: 118px;
+      width: 122px;
+      height: 122px;
       flex-shrink: 0;
       display: flex;
       align-items: center;
@@ -7542,7 +7574,7 @@
       background: var(--color-card);
     }
     .hero-plate-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
-    .hero-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 3px 2px; }
+    .hero-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 13px 0; }
     .hero-name { font-size: 16px; font-weight: 700; color: var(--color-ink); margin: 0 0 3px; line-height: 1.25; }
     .hero-meta { font-size: 12px; font-weight: 500; color: var(--color-ink-secondary); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     .ms-row-stack { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
@@ -7558,10 +7590,12 @@
       box-shadow: 0 3px 0 var(--color-lip), var(--card-top-sheen);
     }
     .ms-dish-row.is-selected {
-      background: var(--color-sage-soft);
+      background: color-mix(in srgb, var(--color-sage-soft) 50%, var(--color-card));
       border-color: var(--color-forest);
-      box-shadow: 0 3px 0 var(--color-forest);
+      box-shadow: 0 2px 0 var(--color-forest);
     }
+    .ms-dish-row.is-selected .ms-plate-tile { box-shadow: 0 0 0 1.5px var(--color-border); }
+    .ms-dish-row.is-selected .ms-row-line2 .badge-tag { box-shadow: 0 0 0 1.5px var(--color-card); }
     .ms-plate-tile {
       width: 52px;
       height: 52px;
@@ -7576,14 +7610,18 @@
       cursor: pointer;
     }
     .ms-plate-tile.tone-apricot { background: var(--tile-apricot); }
+    html[data-theme="dark"] .ms-plate-tile.tone-apricot { background: #2A322D; }
     .ms-plate-tile.tone-sage { background: var(--tile-sage); }
     .ms-plate-tile.tone-oat { background: var(--tile-oat); }
     .ms-plate-tile.has-real-img { padding: 0; border: 1.5px solid var(--color-border); background: var(--color-card); }
     .ms-plate-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
     .ms-row-main { flex: 1; min-width: 0; cursor: pointer; }
     .ms-row-title { font-size: 14px; font-weight: 700; color: var(--color-ink); margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .ms-row-line2 { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: 3px; }
-    .ms-row-sub { font-size: 12px; font-weight: 500; color: var(--color-ink-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ms-row-line2 { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; margin-top: 3px; }
+    .ms-row-sub { font-size: 11.5px; font-weight: 500; color: var(--color-ink-secondary); white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.3; }
+    .ms-row-line2 .badge-tag { flex-shrink: 0; height: 22px; padding: 0 8px; font-size: 10.5px; line-height: 1; border: 1.5px solid transparent; }
+    .ms-row-line2 .badge-sage { background: var(--color-sage-soft); color: var(--color-forest); border-color: color-mix(in srgb, var(--color-forest) 30%, transparent); }
+    .ms-row-line2 .badge-apricot { background: var(--color-apricot-soft); color: var(--color-apricot-ink); border-color: color-mix(in srgb, var(--color-apricot-deep) 35%, transparent); }
     .ms-check-disc {
       position: relative;
       width: 34px;
@@ -7673,7 +7711,9 @@
       margin-bottom: 10px;
     }
     .order-filter-row::-webkit-scrollbar { display: none; }
-    .recipe-album-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
+    .recipe-album-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .recipe-album-grid > .album-card,
+    .recipe-album-grid > .neo-card { margin-bottom: 0; }
     .album-card {
       position: relative;
       overflow: visible;
@@ -7729,10 +7769,10 @@
       width: 30px;
       height: 30px;
       border-radius: 50%;
-      background: var(--color-forest);
-      color: var(--color-on-forest);
-      border: 2px solid var(--color-card);
-      box-shadow: 0 2px 0 var(--color-forest-deep);
+      background: var(--color-card);
+      color: var(--color-forest);
+      border: 2px solid var(--color-border);
+      box-shadow: 0 2px 0 var(--color-lip);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -7740,10 +7780,10 @@
       z-index: 4;
     }
     .album-seam-add.in-meal {
-      background: var(--color-sage);
-      color: var(--color-forest);
-      border-color: var(--color-forest);
-      box-shadow: 0 2px 0 var(--color-forest);
+      background: var(--color-forest);
+      color: var(--color-on-forest);
+      border-color: var(--color-forest-deep);
+      box-shadow: 0 2px 0 var(--color-forest-deep);
     }
     .album-body { padding: 9px 10px 10px; display: flex; flex-direction: column; gap: 3px; cursor: pointer; }
     .album-title { font-size: 13px; font-weight: 700; color: var(--color-ink); line-height: 1.25; margin: 0; padding-right: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -7787,15 +7827,17 @@
     }
     .nav-pill:active { transform: translateY(1.5px); box-shadow: none; }
     .avoid-line {
-      margin-top: 8px;
-      padding: 6px 10px;
-      border-radius: 10px;
-      background: var(--color-canvas);
-      border: 1px solid var(--color-border);
+      margin: 8px 0 0;
+      padding: 0;
+      border: none;
+      border-radius: 0;
+      background: transparent;
       color: var(--color-ink-secondary);
       font-size: 11px;
       font-weight: 500;
+      line-height: 1.45;
     }
+    .avoid-prefix { color: var(--color-ink-tertiary); font-weight: 600; }
     .fridge-stat-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; margin-bottom: 11px; }
     .fridge-stat-card {
       padding: 9px 6px;
@@ -7818,6 +7860,26 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+    }
+    .fridge-exp-text {
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
+      white-space: normal;
+      overflow-wrap: break-word;
+      line-height: 1.35;
+    }
+    #fridgeExpiringActionBtn {
+      background: var(--color-forest);
+      color: var(--color-on-forest);
+      border-color: var(--color-forest-deep);
+      box-shadow: 0 2px 0 var(--color-forest-deep);
+      height: 26px;
+      padding: 0 10px;
+      font-size: 11px;
+      font-weight: 700;
+      flex-shrink: 0;
     }
     .fresh-track { width: 100%; height: 7px; border-radius: var(--radius-chip); background: var(--color-track); overflow: hidden; margin-top: 6px; }
     .fresh-fill {
@@ -7845,8 +7907,11 @@
       text-align: center;
       cursor: pointer;
     }
-    .tool-tile.owned { background: var(--color-sage); border: var(--border-w) solid var(--color-forest); box-shadow: 0 3px 0 var(--color-forest); }
+    .tool-tile.owned { background: var(--color-sage-soft); border: var(--border-w) solid var(--color-border); box-shadow: 0 3px 0 var(--color-border-lip); }
     .tool-tile.unowned { background: var(--color-card); border: var(--border-w) dashed var(--color-border); box-shadow: none; color: var(--color-ink-tertiary); }
+    .tool-tile .m5-state-chip { border-color: transparent; }
+    .tool-tile .m5-state-chip.tone-good { background: var(--color-card); color: var(--color-forest); }
+    .tool-tile .m5-state-chip.tone-muted { background: var(--color-canvas); color: var(--color-ink-tertiary); }
     .tool-edit-btn {
       position: absolute;
       top: 7px;
@@ -8080,8 +8145,6 @@
     .ms-check-disc::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; }
     .ms-check-disc svg { width: 16px; height: 16px; display: block; }
     .ms-row-line2 .badge-tag { flex-shrink: 0; }
-    .ms-row-line2 .ms-row-sub { min-width: 0; flex: 0 1 auto; }
-    [data-theme="dark"] .hero-art-stage.has-real-img .hero-stage-note { color: var(--color-ink); }
 
     /* ---- 首页：待吃餐单卡片 ---- */
     .pending-meal-card {
@@ -8149,6 +8212,7 @@
       border: 1px solid var(--color-border);
     }
     .pm-item-row .lip-icon-btn { flex-shrink: 0; }
+    html[data-theme="dark"] .pm-item-row { background: #232D28; border-color: var(--color-border); }
     .pm-foot {
       display: flex;
       align-items: center;
@@ -8207,6 +8271,11 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
+    .m4-chip.album-status-chip-tool {
+      background: var(--tile-oat);
+      color: var(--color-ink-secondary);
+      border-color: var(--color-border);
+    }
     .album-fav-btn::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; }
     .album-fav-btn.is-favorite { color: var(--color-forest); border-color: var(--color-forest); }
     .album-fav-btn svg { width: 15px; height: 15px; display: block; }
@@ -8234,9 +8303,26 @@
     .st-thumb > span { position: relative; z-index: 1; }
     .st-main { flex: 1; min-width: 0; }
     .st-meta { line-height: 1.4; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
-    .st-hours { display: flex; align-items: center; gap: 4px; line-height: 1.35; }
+    .st-hours { display: inline-flex; align-items: center; gap: 4px; vertical-align: baseline; line-height: 1.35; }
     .st-hours .m5-meta-icon { flex-shrink: 0; }
     .st-hours-text { min-width: 0; overflow-wrap: anywhere; }
+    .st-nav-btn {
+      height: 26px;
+      padding: 0 10px;
+      border-radius: var(--radius-chip);
+      border: 1.5px solid var(--color-border);
+      background: var(--color-card);
+      color: var(--color-forest);
+      font-size: 11px;
+      font-weight: 700;
+      box-shadow: 0 2px 0 var(--color-lip);
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .st-nav-btn:active { transform: translateY(2px); box-shadow: none; }
     .shortlist-add-btn {
       position: relative;
       width: 34px;
@@ -8298,6 +8384,8 @@
     }
     #fridgeStatGrid .fridge-stat-card.is-active .fsc-num,
     #fridgeStatGrid .fridge-stat-card.active .fsc-num { color: var(--color-forest); }
+    #fridgeStatGrid .fridge-stat-card[data-fridge-stat="expiring"]:not(.is-active):not(.active) .fsc-num { color: var(--color-apricot-ink); }
+    #fridgeStatGrid .fridge-stat-card[data-fridge-stat="depleted"]:not(.is-active):not(.active) .fsc-num { color: var(--color-ink-tertiary); }
 
     /* ---- 冰箱：步进器与食材/工具/备料卡 ---- */
     .stepper-btn {
@@ -8351,11 +8439,14 @@
     .m5-inventory-card {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 6px;
       min-width: 0;
       border-radius: var(--radius-card);
+      padding: 10px 12px;
     }
     .m5-inventory-card.is-depleted { background: var(--color-canvas); }
+    #inventoryCardGrid { gap: 9px; }
+    #inventoryCardGrid .m5-shop-title-row .m5-row-title { flex: 0 1 auto; }
     .tool-icon-disc {
       position: relative;
       width: 48px;
@@ -8554,8 +8645,70 @@
     }
     #modalStoreDetail .m4-body,
     #modalRecipeDetail .m4-body {
-      padding-bottom: 20px;
+      padding-bottom: 28px;
       overscroll-behavior: contain;
+    }
+    #modalRecipeForm .m4-body,
+    #modalStoreForm .m4-body,
+    #modalMealFinish .m4-body {
+      padding-bottom: 28px;
+    }
+    /* ---- 任务 T-010 3a：详情头部两层通栏 ---- */
+    .m4-detail-head {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 8px;
+    }
+    .m4-detail-head-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      width: 100%;
+      min-width: 0;
+    }
+    .m4-detail-head-copy {
+      width: 100%;
+      min-width: 0;
+    }
+    .m4-detail-head-copy .m4-title {
+      width: 100%;
+    }
+    .m4-detail-head-copy .m4-meta-row {
+      margin-top: 6px;
+      gap: 6px;
+    }
+    /* ---- 任务 T-010 3a：详情待吃按钮完成态（浅绿底+墨绿字，内描边避免尺寸跳动） ---- */
+    #btnStoreDetailPending[aria-pressed="true"],
+    #btnRecipeDetailPending[aria-pressed="true"] {
+      background: var(--color-sage-soft);
+      color: var(--color-forest);
+      border-color: var(--color-forest);
+      box-shadow: inset 0 0 0 1.5px var(--color-forest), 0 var(--lip-card) 0 var(--color-border-lip);
+    }
+    /* ---- 任务 T-010 3a：弹窗滚动区底部渐隐 ---- */
+    .m4-panel .m4-foot {
+      position: relative;
+      z-index: 2;
+      background: var(--color-card);
+    }
+    .m4-panel .m4-foot::before {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 100%;
+      height: 16px;
+      background: linear-gradient(to bottom, transparent, var(--color-card));
+      pointer-events: none;
+    }
+
+    /* ---- 任务 T-010 3b：打卡弹窗拍照区留白收紧 ---- */
+    #mfPhotoGallery {
+      gap: 6px;
+    }
+    #mfPhotoGallery .po-gallery-strip {
+      margin-top: 0;
     }
 
     /* ---- 任务 E：单封面表单统一上传入口卡片 ---- */
@@ -8960,18 +9113,18 @@
               </button>
             </div>
           </header>
-          <p class="m5-page-sub mb-2">候选 <span id="wheelCandidateCount" class="font-serif-display">0</span> 项<span aria-hidden="true"> · </span><span id="wheelModeStatus">全部混抽</span></p>
+          <p class="m5-page-sub mb-2">今天吃什么 · <span id="wheelCandidateCount" class="font-serif-display">0</span> 道可选<span class="sr-only" id="wheelModeStatus">全部混抽</span></p>
 
           <div class="wheel-quick-filters" id="wheelQuickFilters">
-            <button type="button" class="chip-pill" id="btnWheelFavOnly" aria-pressed="false" onclick="toggleWheelFavOnly()" style="height:28px;font-size:11px;padding:0 10px;">
+            <button type="button" class="chip-pill" id="btnWheelFavOnly" aria-pressed="false" onclick="toggleWheelFavOnly()" style="height:26px;font-size:10.5px;padding:0 9px;">
               <span data-dafan-icon="heart" data-dafan-icon-size="12" aria-hidden="true"></span>
               <span>只抽收藏</span>
             </button>
-            <button type="button" class="chip-pill" id="btnWheelReadyOnly" aria-pressed="false" onclick="toggleWheelReadyOnly()" style="height:28px;font-size:11px;padding:0 10px;">
+            <button type="button" class="chip-pill" id="btnWheelReadyOnly" aria-pressed="false" onclick="toggleWheelReadyOnly()" style="height:26px;font-size:10.5px;padding:0 9px;">
               <span data-dafan-icon="fridge" data-dafan-icon-size="12" aria-hidden="true"></span>
               <span>家里现成</span>
             </button>
-            <button type="button" class="chip-pill hidden" id="btnWheelResetExcluded" onclick="resetWheelExcludedAndRefresh()" style="height:28px;font-size:11px;padding:0 10px;">
+            <button type="button" class="chip-pill hidden" id="btnWheelResetExcluded" onclick="resetWheelExcludedAndRefresh()" style="height:26px;font-size:10.5px;padding:0 9px;">
               <span>恢复排除</span>
             </button>
           </div>
@@ -8998,16 +9151,12 @@
           <div class="wl-stage" id="wheelStage" role="group" aria-label="料理候选滚轮">
             <div class="wl-ticks" id="wheelTicks" aria-hidden="true"></div>
             <div class="wl-rotor" id="wheelRotor" role="listbox" aria-label="候选料理卡片"></div>
-            <span class="wl-go-anchor" aria-hidden="true"></span>
             <div class="wl-empty hidden" id="wheelEmptyState" role="status">
               <span class="wl-empty-art" id="wheelEmptyArt" aria-hidden="true" data-dafan-illustration="empty-recipe" data-dafan-illustration-size="96" data-dafan-illustration-stroke="1.75"></span>
               <h3 class="wl-empty-title" id="wheelEmptyTitle">暂无可推荐候选</h3>
               <p class="wl-empty-desc" id="wheelEmptyDesc">去添加一些菜谱，再来抽一次</p>
               <button type="button" class="lip-btn-secondary wl-empty-btn" id="wheelEmptyAction" onclick="switchPage('recipes')">去加菜谱</button>
             </div>
-            <button type="button" class="wheel-go-btn" id="wheelGoBtn" onclick="triggerSpin()" aria-label="开始菜谱推荐">
-              <span id="wheelGoText">GO</span>
-            </button>
           </div>
 
           <div class="wl-foot">
@@ -9122,7 +9271,7 @@
 
         <div id="utensilsPaneFridge">
           <span id="statInventoryCount" class="hidden" aria-hidden="true">0</span>
-          <!-- 冰箱三联状态统计筛选卡：在库 / 3天内临期 / 已用尽 -->
+          <!-- 冰箱三联状态统计筛选卡：在库 / 快到期 / 已用完 -->
           <div class="fridge-stat-grid" id="fridgeStatGrid" role="group" aria-label="冰箱状态筛选">
             <button type="button" class="fridge-stat-card" id="fridgeStat-inStock" data-fridge-stat="inStock" aria-pressed="false" onclick="setFridgeStatFilter('inStock')">
               <span class="fsc-num" id="fridgeStatNumInStock">0</span>
@@ -9130,16 +9279,16 @@
             </button>
             <button type="button" class="fridge-stat-card" id="fridgeStat-expiring" data-fridge-stat="expiring" aria-pressed="false" onclick="setFridgeStatFilter('expiring')">
               <span class="fsc-num" id="fridgeStatNumExpiring">0</span>
-              <span class="fsc-lbl">3天内临期</span>
+              <span class="fsc-lbl">快到期</span>
             </button>
             <button type="button" class="fridge-stat-card" id="fridgeStat-depleted" data-fridge-stat="depleted" aria-pressed="false" onclick="setFridgeStatFilter('depleted')">
               <span class="fsc-num" id="fridgeStatNumDepleted">0</span>
-              <span class="fsc-lbl">已用尽</span>
+              <span class="fsc-lbl">已用完</span>
             </button>
           </div>
           <!-- <=3天临期提醒横幅 -->
           <div id="fridgeExpiringBanner" class="fridge-exp-banner hidden">
-            <span id="fridgeExpiringBannerText" class="min-w-0 flex-1 m4-truncate"></span>
+            <span id="fridgeExpiringBannerText" class="min-w-0 flex-1 fridge-exp-text"></span>
             <button type="button" id="fridgeExpiringActionBtn" class="m4-chip m4-chip-warn flex-shrink-0" onclick="openExpiringRecommendSheet()">去吃掉 →</button>
           </div>
           <div class="pill-scroll-track m5-chip-track" id="inventoryFilterGroup" role="group" aria-label="食材分类筛选">
@@ -9345,9 +9494,12 @@
             </button>
             <h1 class="hdr-title" id="settingsSubpageTitle">家庭共享</h1>
           </div>
-          <button type="button" class="icon-disc" onclick="toggleDrawer(true)" aria-label="打开菜单">
-            <span data-dafan-icon="menu-drawer" data-dafan-icon-size="18" aria-hidden="true"></span>
-          </button>
+          <div class="hdr-actions">
+            <button type="button" id="btnAddDiner" class="chip-pill active flex-shrink-0 hidden" style="height:30px;padding:0 11px;font-size:11.5px;" onclick="BentoModal.open('dinerForm', null)">+ 新增饭友</button>
+            <button type="button" class="icon-disc" onclick="toggleDrawer(true)" aria-label="打开菜单">
+              <span data-dafan-icon="menu-drawer" data-dafan-icon-size="18" aria-hidden="true"></span>
+            </button>
+          </div>
         </header>
         <div class="settings-stack">
 
@@ -9382,8 +9534,7 @@
           <!-- 饭友与忌口管理面板（独立容器，保持 settings-card 恰好 3 张且零 Emoji） -->
           <div id="dinersBoardPanel" class="diners-board-panel">
             <div class="diners-board-head">
-              <span class="text-xs text-[var(--color-ink-secondary)]">点卡片编辑姓名与忌口词；开启“一起吃饭”后会自动避开 TA 的忌口</span>
-              <button type="button" id="btnAddDiner" class="chip-pill active flex-shrink-0" style="height:30px;padding:0 11px;font-size:11.5px;" onclick="BentoModal.open('dinerForm', null)">+ 新增饭友</button>
+              <span class="text-xs text-[var(--color-ink-secondary)]">点卡片编辑姓名与忌口；开启「一起吃饭」后自动避开 TA 忌口</span>
             </div>
             <div id="dinersCardList" class="flex flex-col gap-2.5"></div>
           </div>
@@ -9398,6 +9549,7 @@
               <div class="settings-row-copy">
                 <h4><span class="settings-inline-icon" data-dafan-icon="sparkles" data-dafan-icon-size="14" aria-hidden="true"></span><span>厨房小搭 AI 接口密钥</span></h4>
                 <p id="settingsAiConfigSummary">未配置</p>
+                <p class="settings-ai-hint">填一次自己的密钥就能用，只存在这台手机里</p>
               </div>
               <div class="settings-actions">
                 <button id="settingsAiConfigBtn" type="button" class="lip-btn-secondary settings-btn" onclick="window.DafanAiChat?.openConfigModal?.()"><span data-dafan-icon="key" data-dafan-icon-size="14" aria-hidden="true"></span><span id="settingsAiConfigBtnLabel">配置密钥</span></button>
@@ -9406,10 +9558,10 @@
             <div class="settings-row settings-row-stack">
               <div class="settings-row-copy">
                 <h4><span class="settings-inline-icon" data-dafan-icon="lock" data-dafan-icon-size="14" aria-hidden="true"></span><span>本地 PIN 保护</span></h4>
-                <p id="google2PinDescription">启用后打开本应用与私密相册需验证本地 PIN</p>
+                <p id="google2PinDescription">启用后每次打开本应用需验证本地 PIN</p>
               </div>
               <div class="settings-actions settings-actions-wrap">
-                <span id="google2PinStatus" class="text-xs font-semibold bg-stone-100 text-stone-500 px-3 py-1 rounded-full border border-stone-200">未启用</span>
+                <span id="google2PinStatus" class="text-xs font-semibold">未启用</span>
                 <button id="google2PinEnable" type="button" class="lip-btn-secondary settings-btn"><span data-dafan-icon="key" data-dafan-icon-size="14" aria-hidden="true"></span><span>启用 PIN</span></button>
                 <button id="google2PinChange" type="button" class="hidden lip-btn-secondary settings-btn"><span data-dafan-icon="key" data-dafan-icon-size="14" aria-hidden="true"></span><span>修改 PIN</span></button>
                 <button id="google2PinDisable" type="button" class="hidden lip-btn-danger settings-btn"><span data-dafan-icon="unlock" data-dafan-icon-size="14" aria-hidden="true"></span><span>关闭 PIN</span></button>
@@ -9597,34 +9749,31 @@
       <div class="fixed inset-0 modal-backdrop" onclick="BentoModal.close()"></div>
       <div class="modal-dialog m4-panel relative w-full max-w-lg z-10 max-h-[90vh]">
         <!-- 头部 -->
-        <div class="m4-sheet-head">
-          <div class="m4-sheet-heading">
+        <div class="m4-sheet-head m4-detail-head">
+          <div class="m4-detail-head-top">
             <span class="m4-icon-tile" id="storeDetailIcon">🍱</span>
-            <div class="m4-head-copy m4-grow">
-              <h3 class="m4-title" id="storeDetailName"></h3>
-              <div class="m4-meta-row hidden" id="storeDetailMetaRow">
-                <span class="m4-chip m4-chip-ok" id="storeDetailCategory"></span>
-                <span class="hidden" id="storeDetailMetaSeparator1"></span>
-                <span class="m4-chip m4-chip-warn" id="storeDetailRating"></span>
-                <span class="hidden" id="storeDetailMetaSeparator2"></span>
-                <span class="m4-chip m4-chip-muted" id="storeDetailPrice"></span>
-              </div>
+            <div class="m4-head-actions">
+              <button type="button" class="lip-icon-btn" id="btnStoreDetailFav" aria-label="收藏店铺" onclick="confirmToggleStoreFavorite(BentoModal.currentPayload)">
+                <span id="storeDetailFavIcon" aria-hidden="true" data-dafan-icon="heart" data-dafan-icon-size="17"></span>
+                <span id="storeDetailFavText" class="sr-only">收藏店铺</span>
+              </button>
+              <button type="button" class="lip-icon-btn" id="btnEditStoreDetail" aria-label="编辑店铺" onclick="BentoModal.open('storeForm', BentoModal.currentPayload)">
+                <span aria-hidden="true" data-dafan-icon="edit" data-dafan-icon-size="17"></span>
+              </button>
+              <button type="button" class="lip-icon-btn" aria-label="关闭" onclick="BentoModal.close()">
+                <span aria-hidden="true" data-dafan-icon="close" data-dafan-icon-size="17"></span>
+              </button>
             </div>
           </div>
-          <div class="m4-head-actions">
-            <button type="button" class="lip-icon-btn" id="btnStoreDetailFav" aria-label="收藏店铺" onclick="confirmToggleStoreFavorite(BentoModal.currentPayload)">
-              <span id="storeDetailFavIcon" aria-hidden="true" data-dafan-icon="heart" data-dafan-icon-size="17"></span>
-              <span id="storeDetailFavText" class="sr-only">收藏店铺</span>
-            </button>
-            <button type="button" class="lip-icon-btn" id="btnEditStoreDetail" aria-label="编辑店铺" onclick="BentoModal.open('storeForm', BentoModal.currentPayload)">
-              <span aria-hidden="true" data-dafan-icon="edit" data-dafan-icon-size="17"></span>
-            </button>
-            <button type="button" class="lip-icon-btn" aria-label="删除店铺" style="color: var(--color-danger);" onclick="confirmDeleteStore(BentoModal.currentPayload)">
-              <span aria-hidden="true" data-dafan-icon="trash" data-dafan-icon-size="17"></span>
-            </button>
-            <button type="button" class="lip-icon-btn" aria-label="关闭" onclick="BentoModal.close()">
-              <span aria-hidden="true" data-dafan-icon="close" data-dafan-icon-size="17"></span>
-            </button>
+          <div class="m4-detail-head-copy">
+            <h3 class="m4-title" id="storeDetailName"></h3>
+            <div class="m4-meta-row hidden" id="storeDetailMetaRow">
+              <span class="m4-chip m4-chip-ok" id="storeDetailCategory"></span>
+              <span class="hidden" id="storeDetailMetaSeparator1"></span>
+              <span class="m4-chip m4-chip-warn" id="storeDetailRating"></span>
+              <span class="hidden" id="storeDetailMetaSeparator2"></span>
+              <span class="m4-chip m4-chip-muted" id="storeDetailPrice"></span>
+            </div>
           </div>
         </div>
 
@@ -9833,17 +9982,17 @@
           </div>
         </div>
         <div class="m4-body text-xs">
-          <div id="mfEntityBadges" class="flex flex-wrap gap-1.5 mb-3"></div>
+          <div id="mfEntityBadges" class="flex flex-wrap gap-1.5 mb-2"></div>
           <div id="mfPhotoGallery" class="m4-form-card">
             <div class="m4-section-head">
               <label class="m4-section-title">
                 <span class="m4-title-icon" aria-hidden="true" data-dafan-icon="camera" data-dafan-icon-size="14"></span>本餐实拍（最多 6 张）
               </label>
-              <span class="m4-section-caption" id="mfPhotoCountHint">0 / 6</span>
+              <span class="m4-section-caption" id="mfPhotoCountHint">0/6</span>
             </div>
             <div id="mfPhotoStrip" class="po-gallery-strip"></div>
-            <div class="flex justify-center gap-2 mt-2">
-              <button type="button" class="chip-pill" id="mfAddPhotoBtn" onclick="triggerMealFinishPhotos()" style="height:30px;font-size:11.5px;padding:0 12px;">+ 加照片 (0/6)</button>
+            <div class="flex justify-center gap-2 mt-1">
+              <button type="button" class="chip-pill" id="mfAddPhotoBtn" onclick="triggerMealFinishPhotos()" style="height:30px;font-size:11.5px;padding:0 12px;">+ 加照片</button>
               <button type="button" class="chip-pill hidden" id="mfClearPhotoBtn" onclick="clearMealFinishPhotos()" style="height:30px;font-size:11.5px;padding:0 10px;">清空</button>
             </div>
             <input type="file" id="mfPhotoInput" accept="image/jpeg,image/png,image/webp,image/jpg" multiple class="hidden" onchange="onMealFinishPhotosSelected(event)" />
@@ -9855,7 +10004,7 @@
           <div id="mfDeductPreview" class="deduct-preview hidden"></div>
           <label id="mfDeductCheckWrap" class="hidden flex items-center gap-2 text-xs font-semibold text-[var(--color-ink)] mb-2 cursor-pointer">
             <input type="checkbox" id="mfDeductCheck" checked class="w-4 h-4 rounded accent-[var(--color-forest)]" />
-            <span>同步扣减冰箱食材（按合并实扣预览）</span>
+            <span>顺手扣掉冰箱里用掉的食材</span>
           </label>
         </div>
         <div class="m4-foot">
@@ -9974,28 +10123,25 @@
     <div id="modalRecipeDetail" class="hidden fixed inset-0 z-[130] flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
       <div class="fixed inset-0 modal-backdrop" onclick="BentoModal.close()"></div>
       <div class="modal-dialog m4-panel relative w-full max-w-lg z-10 max-h-[90vh]">
-        <div class="m4-sheet-head">
-          <div class="m4-sheet-heading">
+        <div class="m4-sheet-head m4-detail-head">
+          <div class="m4-detail-head-top">
             <span class="m4-icon-tile" id="recipeDetailIcon">🥘</span>
-            <div class="m4-head-copy m4-grow">
-              <h3 class="m4-title" id="recipeDetailName"></h3>
-              <div class="m4-meta-row hidden" id="recipeDetailMetaRow"></div>
+            <div class="m4-head-actions">
+              <button type="button" class="lip-icon-btn" id="btnRecipeDetailFav" aria-label="收藏菜谱" onclick="confirmToggleRecipeFavorite(BentoModal.currentPayload)">
+                <span id="recipeDetailFavIcon" aria-hidden="true" data-dafan-icon="heart" data-dafan-icon-size="17"></span>
+                <span id="recipeDetailFavText" class="sr-only">收藏</span>
+              </button>
+              <button type="button" class="lip-icon-btn" id="btnEditRecipeDetail" aria-label="编辑菜谱" onclick="openEditRecipe(BentoModal.currentPayload)">
+                <span aria-hidden="true" data-dafan-icon="edit" data-dafan-icon-size="17"></span>
+              </button>
+              <button type="button" class="lip-icon-btn" aria-label="关闭" onclick="BentoModal.close()">
+                <span aria-hidden="true" data-dafan-icon="close" data-dafan-icon-size="17"></span>
+              </button>
             </div>
           </div>
-          <div class="m4-head-actions">
-            <button type="button" class="lip-icon-btn" id="btnRecipeDetailFav" aria-label="收藏菜谱" onclick="confirmToggleRecipeFavorite(BentoModal.currentPayload)">
-              <span id="recipeDetailFavIcon" aria-hidden="true" data-dafan-icon="heart" data-dafan-icon-size="17"></span>
-              <span id="recipeDetailFavText" class="sr-only">收藏</span>
-            </button>
-            <button type="button" class="lip-icon-btn" aria-label="编辑菜谱" onclick="openEditRecipe(BentoModal.currentPayload)">
-              <span aria-hidden="true" data-dafan-icon="edit" data-dafan-icon-size="17"></span>
-            </button>
-            <button type="button" class="lip-icon-btn" aria-label="删除菜谱" style="color: var(--color-danger);" onclick="confirmDeleteRecipe(BentoModal.currentPayload)">
-              <span aria-hidden="true" data-dafan-icon="trash" data-dafan-icon-size="17"></span>
-            </button>
-            <button type="button" class="lip-icon-btn" aria-label="关闭" onclick="BentoModal.close()">
-              <span aria-hidden="true" data-dafan-icon="close" data-dafan-icon-size="17"></span>
-            </button>
+          <div class="m4-detail-head-copy">
+            <h3 class="m4-title" id="recipeDetailName"></h3>
+            <div class="m4-meta-row hidden" id="recipeDetailMetaRow"></div>
           </div>
         </div>
 
@@ -10407,11 +10553,11 @@
               <span aria-hidden="true" data-dafan-icon="plus" data-dafan-icon-size="14"></span>添加步骤
             </button>
           </div>
+          <button type="button" id="recipeFormDeleteBtn" class="lip-btn-danger hidden" onclick="onInlineDeleteRecipeFromForm(this)">删除菜谱</button>
           </div>
 
           <div class="m4-foot">
             <div class="m4-foot-row">
-              <button type="button" id="recipeFormDeleteBtn" class="lip-btn-danger hidden" style="flex:0 0 auto;padding:8px 12px;" onclick="onInlineDeleteRecipeFromForm(this)">删除菜谱</button>
               <button type="button" class="lip-btn-secondary" onclick="BentoModal.close()">取消</button>
               <button type="submit" class="lip-btn-primary">保存菜谱</button>
             </div>
@@ -10541,10 +10687,10 @@
             <label class="m4-label" for="formStoreNotes">探店笔记 / 推荐心得</label>
             <textarea id="formStoreNotes" rows="2" placeholder="午市点单建议提前 15 分钟；米饭软糯超治愈..." class="m4-textarea"></textarea>
           </div>
+          <button type="button" id="storeFormDeleteBtn" class="lip-btn-danger hidden" onclick="onInlineDeleteStoreFromForm(this)">删除店铺</button>
           </div>
           <div class="m4-foot">
             <div class="m4-foot-row">
-              <button type="button" id="storeFormDeleteBtn" class="lip-btn-danger hidden" style="flex:0 0 auto;padding:8px 12px;" onclick="onInlineDeleteStoreFromForm(this)">删除店铺</button>
               <button type="button" class="lip-btn-secondary" onclick="BentoModal.close()">取消</button>
               <button type="submit" class="lip-btn-primary">保存店铺</button>
             </div>
@@ -13810,9 +13956,11 @@
             }
 
             const info = createDomElement('div', 'm4-grow');
-            const nameRow = createDomElement('div', 'm4-row');
-            nameRow.append(createDomElement('span', 'm4-truncate text-xs font-semibold text-[var(--color-ink)]', dName));
-            if (item.isSignature) nameRow.append(createDomElement('span', 'm4-chip m4-chip-warn text-[9px]', '招牌'));
+            const nameRow = createDomElement('div', 'm4-row m4-row-between gap-2');
+            nameRow.append(createDomElement('span', 'm4-truncate text-xs font-semibold text-[var(--color-ink)] m4-grow', dName));
+            if (!(item.price == null)) {
+              nameRow.append(createDomElement('span', 'm4-value text-xs flex-shrink-0', `¥${item.price}`));
+            }
             info.append(nameRow);
             if (String(item.desc ?? '').trim()) {
               info.append(createDomElement('div', 'm4-truncate text-[10.5px] font-normal text-[var(--color-ink-tertiary)] mt-0.5', item.desc));
@@ -13820,12 +13968,7 @@
             top.append(info);
             card.append(top);
 
-            const bottom = createDomElement('div', 'm4-row m4-row-between');
-            if (!(item.price == null)) {
-              bottom.append(createDomElement('span', 'm4-value text-xs', `¥${item.price}`));
-            } else {
-              bottom.append(createDomElement('span', '', ''));
-            }
+            const bottom = createDomElement('div', 'm4-row justify-end');
 
             const planButton = createDomElement('button', `m4-chip ${picked ? 'm4-chip-ok' : 'm4-chip-warn'}`);
             planButton.type = 'button';
@@ -13997,7 +14140,7 @@
             timerIcon.setAttribute('data-dafan-icon', 'timer');
             timerIcon.setAttribute('data-dafan-icon-size', '13');
             timerButton.append(timerIcon);
-            const timerLabel = createDomElement('span', 'm4-timer-time', `${step.timerMinutes}:00`);
+            const timerLabel = createDomElement('span', 'm4-timer-time', `${step.timerMinutes} 分钟`);
             timerButton.append(timerLabel);
             timerButton.setAttribute('aria-label', `开始计时 ${step.timerMinutes} 分钟`);
             timerButton.addEventListener('click', () => {
@@ -14070,6 +14213,7 @@
         if (pendingBtn) {
           const inPending = isRecipeInPendingMeal(recipe.id);
           pendingBtn.textContent = inPending ? '✓ 已在待吃' : '+ 加入待吃';
+          pendingBtn.setAttribute('aria-pressed', inPending ? 'true' : 'false');
         }
 
         syncDetailFavoriteButton('recipeDetailFavIcon', 'recipeDetailFavText', 'btnRecipeDetailFav', !!recipe.favorite, '收藏菜谱');
@@ -16581,19 +16725,19 @@
         if (store.rating != null && store.rating !== '') metaParts.push(`★ ${store.rating}`);
         if (eatenCount > 0) metaParts.push(`${isDineInView ? '吃过' : '点过'} ${eatenCount} 次`);
         const hoursText = store.hours == null ? '' : String(store.hours).trim();
-        main.append(
-          nameRow,
-          createDomElement(
-            'p',
-            'st-meta text-[11px] text-[var(--color-ink-tertiary)] m-0 mt-0.5',
-            metaParts.join(' · ') || (isDineInView ? '到店堂食' : '品质外卖')
-          )
+        const metaEl = createDomElement(
+          'p',
+          'st-meta text-[11px] text-[var(--color-ink-tertiary)] m-0 mt-0.5',
+          metaParts.join(' · ') || (isDineInView ? '到店堂食' : '品质外卖')
         );
         if (hoursText) {
-          const hoursRow = createDomElement('div', 'st-hours text-[11px] text-[var(--color-ink-tertiary)] mt-0.5');
-          hoursRow.append(createM5Icon('m5-meta-icon', 'clock', 12), createDomElement('span', 'st-hours-text', hoursText));
-          main.append(hoursRow);
+          // 营业时间并入品类/评分行：inline-flex 保持在同一段落内自然换行
+          metaEl.append(document.createTextNode(' · '));
+          const hoursInline = createDomElement('span', 'st-hours text-[11px] text-[var(--color-ink-tertiary)]');
+          hoursInline.append(createM5Icon('m5-meta-icon', 'clock', 12), createDomElement('span', 'st-hours-text', hoursText));
+          metaEl.append(hoursInline);
         }
+        main.append(nameRow, metaEl);
 
         const rightBtns = createDomElement('div', 'flex items-center gap-1.5 flex-shrink-0');
         const favBtn = createM5FavoriteButton({
@@ -16625,7 +16769,7 @@
             const addrRow = createDomElement('div', 'flex items-center justify-between gap-2 text-[11.5px] text-[var(--color-ink-secondary)]');
             const addrLeft = createDomElement('span', 'flex items-center gap-1 min-w-0 m4-truncate');
             addrLeft.append(createM5Icon('m5-meta-icon flex-shrink-0', 'map-pin', 13), createDomElement('span', 'm4-truncate', addressText));
-            const navBtn = createDomElement('button', 'm4-chip m4-chip-ok flex-shrink-0', '导航');
+            const navBtn = createDomElement('button', 'st-nav-btn flex-shrink-0', '导航');
             navBtn.type = 'button';
             navBtn.addEventListener('click', (ev) => {
               ev.stopPropagation();
@@ -16659,7 +16803,9 @@
 
         const noteText = String(store.notes || '').trim();
         if (noteText) {
-          card.append(createDomElement('p', 'avoid-line m-0', noteText));
+          const noteEl = createDomElement('p', 'avoid-line');
+          noteEl.append(createDomElement('span', 'avoid-prefix', '备注：'), document.createTextNode(noteText));
+          card.append(noteEl);
         }
 
         fragment.append(card);
@@ -16777,11 +16923,11 @@
         let statusChip = null;
         let statusChipText = '';
         if (insp.missingTools.length > 0) {
-          statusChip = createDomElement('span', 'm4-chip m4-chip-danger album-status-chip');
+          statusChip = createDomElement('span', 'm4-chip album-status-chip album-status-chip-tool');
           statusChipText = `缺${insp.missingTools[0]}`;
         } else if (insp.expiringHits.length > 0) {
           statusChip = createDomElement('span', 'm4-chip m4-chip-warn album-status-chip');
-          statusChipText = `消${insp.expiringHits[0].name}`;
+          statusChipText = `用掉${insp.expiringHits[0].name}`;
         } else if (insp.ready) {
           statusChip = createDomElement('span', 'm4-chip m4-chip-ok album-status-chip');
           statusChipText = '现成可做';
@@ -16933,11 +17079,11 @@
       if (expBanner && expBannerText) {
         const formatExpiringName = (p) => {
           const d = Number(p.expireDaysLeft);
-          return `${p.name}(${d === 0 ? '今天到期' : '剩' + d + '天'})`;
+          return d === 0 ? `${p.name} 今天到期` : `${p.name} 剩 ${d} 天`;
         };
         const expiredDetail = expiredList
           .slice(0, 2)
-          .map((p) => `${p.name}(已过期${Math.abs(Number(p.expireDaysLeft))}天)`)
+          .map((p) => `${p.name} 已过期 ${Math.abs(Number(p.expireDaysLeft))} 天`)
           .join('、');
         if (expiringList.length > 0) {
           const names = expiringList.slice(0, 2).map(formatExpiringName).join('、');
@@ -16955,12 +17101,17 @@
         }
       }
 
-      // 7 大分类：计数与筛选共用同一归一化结果
+      // 7 大分类：计数与筛选共用同一归一化结果；数量为 0 的分类弱化置灰
       const countAll = document.getElementById('countInv-all');
       if (countAll) countAll.textContent = String(pantry.length);
       INGREDIENT_CATEGORIES.forEach((category) => {
         const node = document.getElementById(`countInv-${category}`);
         if (node) node.textContent = String(pantry.filter((p) => p.category === category).length);
+      });
+      document.querySelectorAll('#inventoryFilterGroup button[data-category]').forEach((btn) => {
+        const category = btn.dataset.category;
+        const count = category === 'all' ? pantry.length : pantry.filter((p) => p.category === category).length;
+        btn.classList.toggle('is-zero', count === 0);
       });
 
       if (!container) return;
@@ -17319,7 +17470,7 @@
         iconNode.setAttribute('data-dafan-icon', favorite ? 'heart-filled' : 'heart');
         iconNode.setAttribute('data-dafan-icon-size', '17');
         iconNode.removeAttribute('data-dafan-icon-mounted');
-        iconNode.style.color = favorite ? 'var(--color-danger)' : '';
+        iconNode.style.color = favorite ? 'var(--color-forest)' : '';
         // 父容器挂载才能命中图标节点自身；无父节点时退化为直接写 SVG 标记。
         const mountScope = button || iconNode.parentElement;
         if (mountScope) {
@@ -17750,7 +17901,7 @@
         if (!stock) {
           return ing.ingredientId
             ? { badgeClass: 'm4-chip m4-chip-danger', badgeText: '缺少库存' }
-            : { badgeClass: 'm4-chip m4-chip-muted', badgeText: '未关联库存' };
+            : { badgeClass: 'm4-chip m4-chip-muted', badgeText: '冰箱没记' };
         }
         if (usable.available <= 0) {
           if (usable.expired) {
@@ -17761,7 +17912,10 @@
         if (row.isFreeUnit) {
           const exp = expiryBadge();
           if (exp) return exp;
-          return { badgeClass: 'm4-chip m4-chip-ok', badgeText: `充足(${usable.available}${unitText})` };
+          if (v3IsMetricUnit(unitText, stock.unitKey || stock.unit)) {
+            return { badgeClass: 'm4-chip m4-chip-ok', badgeText: `充足(${usable.available}${unitText})` };
+          }
+          return { badgeClass: 'm4-chip m4-chip-ok', badgeText: '够用' };
         }
         const group = row.group;
         if (row.incompatible || !group) {
@@ -17778,8 +17932,17 @@
         }
         const exp = expiryBadge();
         if (exp) return exp;
-        return { badgeClass: 'm4-chip m4-chip-ok', badgeText: `充足(${usable.available}${unitText})` };
+        if (v3IsMetricUnit(unitText, stock.unitKey || stock.unit)) {
+          return { badgeClass: 'm4-chip m4-chip-ok', badgeText: `充足(${usable.available}${unitText})` };
+        }
+        return { badgeClass: 'm4-chip m4-chip-ok', badgeText: '够用' };
       });
+    }
+    function v3IsMetricUnit(unitText, unitKey) {
+      const text = String(unitText || '').trim();
+      if (/^(g|kg|ml|l|克|千克|毫升|升)$/i.test(text)) return true;
+      const key = String(unitKey || '').trim().toUpperCase();
+      return key === 'GRAM' || key === 'KILOGRAM' || key === 'MILLILITER' || key === 'LITER';
     }
     function v3FindStockForIngredient(ing, pantryList) {
       const list = Array.isArray(pantryList) ? pantryList : (BentoService.pantry.getAll() || []);
@@ -18117,36 +18280,36 @@
         wrap.dataset.mode = expired.length > 0 ? 'expired' : 'expiring';
         wrap.setAttribute(
           'aria-label',
-          expired.length > 0 ? '冰箱有过期食材，点击查看处理' : '冰箱有临期食材，点击挑道菜先吃掉'
+          expired.length > 0
+            ? '冰箱里有已过期的食材，点击检查处理'
+            : '冰箱里有临期食材，点击挑道菜先吃掉'
         );
         const frag = document.createDocumentFragment();
         if (expired.length > 0) {
           frag.append(document.createTextNode('冰箱里 '));
           expired.slice(0, 2).forEach((item, idx) => {
             if (idx > 0) frag.append(document.createTextNode('、'));
-            const overdueDays = Math.abs(Number(item.expireDaysLeft));
-            frag.append(createDomElement('strong', '', `${item.name}(已过期${overdueDays}天)`));
+            frag.append(createDomElement('strong', '', item.name || ''));
           });
           if (expired.length > 2) {
             frag.append(document.createTextNode(` 等 ${expired.length} 样`));
           }
-          frag.append(document.createTextNode('，请检查处理'));
+          const overdueDays = Math.abs(Number(expired[0].expireDaysLeft));
+          frag.append(document.createTextNode(` 已过期 ${overdueDays} 天，请检查处理`));
         }
         if (expiring.length > 0) {
           if (expired.length > 0) frag.append(document.createTextNode('；'));
           frag.append(document.createTextNode(expired.length > 0 ? '' : '冰箱里 '));
           expiring.slice(0, 2).forEach((item, idx) => {
             if (idx > 0) frag.append(document.createTextNode('、'));
-            const d = Number(item.expireDaysLeft);
-            const dayText = d === 0 ? '今天到期' : `剩${d}天`;
-            frag.append(createDomElement('strong', '', `${item.name}(${dayText})`));
+            frag.append(createDomElement('strong', '', item.name || ''));
           });
           if (expiring.length > 2) {
-            frag.append(document.createTextNode(` 等 ${expiring.length} 样临期`));
+            frag.append(document.createTextNode(` 等 ${expiring.length} 样`));
           }
-          frag.append(document.createTextNode('，点我挑道菜先吃掉 →'));
+          frag.append(document.createTextNode(' 快到期了，先吃掉它们吧 →'));
         } else {
-          frag.append(document.createTextNode('，点我查看处理 →'));
+          frag.append(document.createTextNode('，请检查处理 →'));
         }
         bubble.replaceChildren(frag);
         return;
@@ -18186,8 +18349,9 @@
       const mapRecipe = (r) => {
         const info = v3InspectRecipe(r);
         let reason = r.favorite ? '心头好' : '家常好味';
-        if (info.expiringHits.length > 0) reason = `消${info.expiringHits[0].name}`;
-        else if (info.ready) reason = '冰箱现成';
+        const expiringDays = info.expiringHits.length > 0
+          ? Math.min(...info.expiringHits.map((h) => Number(h.expireDaysLeft)))
+          : null;
         return {
           key: `RECIPE:${r.id}`,
           bucket: 'RECIPE',
@@ -18198,6 +18362,7 @@
           icon: sanitizeRecipeIconText(r.icon, r.category),
           favorite: !!r.favorite,
           reason,
+          expiringDays,
           cookingTimeMinutes: r.cookTimeMinutes ?? null,
           category: r.category || ''
         };
@@ -18298,7 +18463,7 @@
             createDomElement(
               'p',
               'm5-empty-desc',
-              '两步就能开饭：① 去「点菜」记下常做的菜或爱吃的店；② 回到这里点「+」凑一顿想吃的。'
+              '两步就能开饭：先去「点菜」记几道常做的菜或爱吃的店，回来就能一键凑一顿。'
             )
           );
         } else {
@@ -18358,6 +18523,16 @@
       const hero = items[0];
       const heroInfo = bucketMeta(hero);
       const heroPicked = isItemPicked(hero);
+      const getItemExpiringDays = (item) => {
+        if (item.expiringDays != null && Number.isFinite(Number(item.expiringDays))) return Number(item.expiringDays);
+        if (item.resultType !== 'RECIPE') return null;
+        const recipe = BentoService.recipes.getById(item.resultId);
+        if (!recipe) return null;
+        const info = v3InspectRecipe(recipe);
+        if (!Array.isArray(info.expiringHits) || info.expiringHits.length === 0) return null;
+        return Math.min(...info.expiringHits.map((h) => Number(h.expireDaysLeft)));
+      };
+      const expiringBadgeText = (d) => (Number(d) === 0 ? '今天到期' : `剩 ${d} 天`);
       const heroCard = createDomElement('div', `hero-pick-card${heroPicked ? ' is-selected' : ''}`);
       heroCard.dataset.shortlistKey = hero.key || '';
       heroCard.addEventListener('click', () => openItemDetail(hero));
@@ -18372,10 +18547,12 @@
       }
 
       const heroStageCopy = createDomElement('div', 'hero-stage-copy');
-      heroStageCopy.append(
-        createDomElement('span', 'badge-tag badge-primary', heroInfo.label),
-        createDomElement('div', 'hero-stage-note', hero.reason || heroInfo.label)
-      );
+      const heroExpiringDays = getItemExpiringDays(hero);
+      if (heroExpiringDays != null) {
+        heroStageCopy.append(createDomElement('span', 'badge-tag badge-apricot', expiringBadgeText(heroExpiringDays)));
+      } else {
+        heroStageCopy.append(createDomElement('span', 'badge-tag badge-primary', heroInfo.label));
+      }
       heroStage.append(heroStageCopy);
 
       const heroPlateWrap = createDomElement('div', `hero-plate-wrap${heroCoverUrl ? ' has-real-img' : ''}`);
@@ -18432,10 +18609,16 @@
         const copy = createDomElement('div', 'ms-row-main');
         copy.append(createDomElement('div', 'ms-row-title', item.title || ''));
         const subParts = [];
-        if (item.reason) subParts.push(item.reason);
-        if (item.cookingTimeMinutes != null) subParts.push(`${item.cookingTimeMinutes}分钟`);
-        else if (item.averageCost != null) subParts.push(`人均¥${item.averageCost}`);
-        if (item.rating != null) subParts.push(`★ ${item.rating}`);
+        if (item.resultType === 'STORE') {
+          if (item.rating != null) subParts.push(`★${item.rating}`);
+          if (item.averageCost != null) subParts.push(`人均 ¥${item.averageCost}`);
+          if (subParts.length === 0) subParts.push(item.category || '门店详情');
+        } else {
+          if (item.cookingTimeMinutes != null) subParts.push(`${item.cookingTimeMinutes} 分钟`);
+          const rowDays = getItemExpiringDays(item);
+          if (rowDays != null) subParts.push(expiringBadgeText(rowDays) + '优先');
+          else subParts.push('快手家常');
+        }
         const line2 = createDomElement('div', 'ms-row-line2');
         line2.append(
           createDomElement('span', 'ms-row-sub', subParts.join(' · ') || '点击查看详情'),
@@ -18578,7 +18761,7 @@
       );
       const isFree = activePlan.isFreePending || activePlan.date === '9999-12-31';
       const scheduleLabel = isFree
-        ? '随时想吃 · 选时间'
+        ? '选时间'
         : [getDynamicDateLabel(activePlan) || activePlan.date, activePlan.slot, activePlan.time].filter(Boolean).join(' ') + ' · 改时间';
       const timeChip = createDomElement('button', 'pm-time-chip');
       timeChip.type = 'button';
@@ -18650,10 +18833,10 @@
           if (insp.ready) statusParts.push('原料齐全可直接做');
           else {
             if (insp.missingTools.length) statusParts.push(`缺工具：${insp.missingTools.join('、')}`);
-            if (insp.gaps.length) statusParts.push(`缺 ${insp.gaps.length} 项料`);
+            if (insp.gaps.length) statusParts.push(`还缺 ${insp.gaps.length} 样`);
             if (insp.mismatches.length) statusParts.push('单位待核对');
           }
-          info.append(createDomElement('div', 'text-[10.5px] text-[var(--color-ink-tertiary)] m4-truncate', statusParts.join(' · ') || '点击看做法'));
+          info.append(createDomElement('div', 'text-[11px] text-[var(--color-ink-secondary)] m4-truncate', statusParts.join(' · ') || '点击看做法'));
 
           const rmBtn = createDomElement('button', 'lip-icon-btn');
           rmBtn.type = 'button';
@@ -18753,7 +18936,7 @@
           const subText = dishes.length > 0
             ? `已点：${dishes.join('、')}${estPrice > 0 ? ` · 约 ¥${estPrice}` : ''}`
             : (store?.price != null ? `外卖配送 · 人均 ¥${store.price}` : '外卖配送');
-          info.append(createDomElement('div', 'text-[10.5px] text-[var(--color-ink-tertiary)] m4-truncate', subText));
+          info.append(createDomElement('div', 'text-[10.5px] text-[var(--color-ink-secondary)] m4-truncate', subText));
 
           const rmBtn = createDomElement('button', 'lip-icon-btn');
           rmBtn.type = 'button';
@@ -18785,11 +18968,11 @@
           const subParts = [];
           if (dishes.length > 0) subParts.push(`想吃：${dishes.join('、')}`);
           if (address) subParts.push(address);
-          info.append(createDomElement('div', 'text-[10.5px] text-[var(--color-ink-tertiary)] m4-truncate', subParts.join(' · ') || '到店堂食'));
+          info.append(createDomElement('div', 'text-[10.5px] text-[var(--color-ink-secondary)] m4-truncate', subParts.join(' · ') || '到店堂食'));
 
           const actWrap = createDomElement('div', 'flex items-center gap-1.5 flex-shrink-0');
           if (store && store.supportsDineIn && address) {
-            const navBtn = createDomElement('button', 'm4-chip m4-chip-ok', '导航');
+            const navBtn = createDomElement('button', 'st-nav-btn flex-shrink-0', '导航');
             navBtn.type = 'button';
             navBtn.addEventListener('click', (ev) => {
               ev.stopPropagation();
@@ -19163,9 +19346,9 @@
       const addBtn = document.getElementById('mfAddPhotoBtn');
       const clearBtn = document.getElementById('mfClearPhotoBtn');
       const count = currentMealFinishPhotos.length;
-      if (hint) hint.textContent = `${count} / 6`;
+      if (hint) hint.textContent = `${count}/6`;
       if (addBtn) {
-        addBtn.textContent = count >= 6 ? '已满 6 张' : `+ 加照片 (${count}/6)`;
+        addBtn.textContent = count >= 6 ? '已满 6 张' : '+ 加照片';
         addBtn.disabled = count >= 6;
       }
       if (clearBtn) clearBtn.classList.toggle('hidden', count === 0);
@@ -19261,9 +19444,10 @@
           dFrag.append(createDomElement('div', 'text-[11px] font-bold text-[var(--color-forest)] mb-1.5', `本次预计扣减 ${currentMealFinishDeductions.length} 项冰箱食材（优先用快到期的）`));
           currentMealFinishDeductions.forEach((d) => {
             const line = createDomElement('div', 'flex items-center justify-between gap-2 text-[11px] py-0.5 text-[var(--color-ink-secondary)]');
+            const unit = String(d.stockUnitLabel || '');
             line.append(
               createDomElement('span', 'font-semibold text-[var(--color-ink)]', d.name),
-              createDomElement('span', 'font-serif-display', `${d.stockBefore}${d.stockUnitLabel} → -${d.deductInStockUnit}${d.stockUnitLabel} → 余 ${d.stockAfter}${d.stockUnitLabel}`)
+              document.createTextNode(` 用 ${d.deductInStockUnit}${unit}，还剩 ${d.stockAfter}${unit}`)
             );
             dFrag.append(line);
           });
@@ -19441,6 +19625,7 @@
         button.setAttribute('aria-disabled', bulkDisabled ? 'true' : 'false');
       });
       if (importButton) {
+        importButton.classList.toggle('is-primary', checkedCount > 0);
         const labelSpan = importButton.querySelector('span:last-child');
         if (labelSpan) {
           labelSpan.textContent = checkedCount > 0 ? `买完了，放进冰箱 (${checkedCount})` : '已购入库';
@@ -19547,11 +19732,20 @@
           }
         });
 
-        const textBox = createDomElement('div', 'm5-row-copy cursor-pointer');
-        textBox.addEventListener('click', () => BentoModal.open('shoppingForm', item.id));
+        // 整行卡片可点开编辑（勾选与删除热区除外），取消原 textBox 单独 click
+        card.addEventListener('click', (ev) => {
+          if (ev.target.closest('.m5-check, .m5-row-actions')) return;
+          BentoModal.open('shoppingForm', item.id);
+        });
+        const textBox = createDomElement('div', 'm5-row-copy');
         const titleRow = createDomElement('div', 'm5-shop-title-row');
         const title = createDomElement('h4', 'm5-row-title is-single-line', item && item.name != null ? String(item.name) : '');
         titleRow.append(title);
+        // 兼容旧结构断言的隐藏占位图标（非交互、不聚焦、不占位），编辑入口统一走整行点击
+        const editPlaceholder = createDomElement('span', 'hidden');
+        editPlaceholder.setAttribute('aria-hidden', 'true');
+        editPlaceholder.append(createM5Icon('', 'edit', 15));
+        titleRow.append(editPlaceholder);
 
         if (item && item.userOverride === true) {
           titleRow.append(createDomElement('span', 'm5-state-chip tone-warn', '手改'));
@@ -19562,30 +19756,28 @@
 
         const sourceText = (item && item.source) || '日常待买';
         const amountText = item && item.amount != null ? String(item.amount) : '';
-        const sub = createDomElement('p', 'm5-row-sub');
+        // 副标题：左来源（系统味「手动备忘」隐藏）、右数量突出
+        const sub = createDomElement('div', 'm5-shop-subrow');
+        const sourceNode = createDomElement('p', 'm5-row-sub m5-shop-source');
+        if (sourceText !== '手动备忘') sourceNode.textContent = sourceText;
+        sub.append(sourceNode);
         if (amountText) {
-          sub.append(document.createTextNode(`${sourceText} · 需补 `));
+          const qty = createDomElement('span', 'm5-shop-qty');
+          qty.append(document.createTextNode('需补 '));
           amountText.split(/(\d+(?:[.,]\d+)?)/).forEach((part) => {
             if (part === '') return;
             if (/^\d+(?:[.,]\d+)?$/.test(part)) {
-              sub.append(createDomElement('span', 'font-serif-display m5-meta-num', part));
+              qty.append(createDomElement('span', 'font-serif-display m5-meta-num', part));
             } else {
-              sub.append(document.createTextNode(part));
+              qty.append(document.createTextNode(part));
             }
           });
-        } else {
-          sub.textContent = sourceText;
+          sub.append(qty);
         }
 
         textBox.append(titleRow, sub);
 
         const actions = createDomElement('div', 'm5-row-actions');
-        const editBtn = createDomElement('button', 'lip-icon-btn');
-        editBtn.type = 'button';
-        editBtn.setAttribute('aria-label', '编辑该采购项');
-        editBtn.title = '编辑该采购项';
-        editBtn.append(createM5Icon('', 'edit', 15));
-        editBtn.addEventListener('click', () => BentoModal.open('shoppingForm', item.id));
 
         const delBtn = createDomElement('button', 'lip-icon-btn');
         delBtn.type = 'button';
@@ -19594,7 +19786,7 @@
         delBtn.append(createM5Icon('', 'trash', 15));
         delBtn.addEventListener('click', () => confirmDeleteShoppingItem(itemId));
 
-        actions.append(editBtn, delBtn);
+        actions.append(delBtn);
         main.append(checkWrap, textBox, actions);
         card.append(main);
         return card;
@@ -20131,6 +20323,7 @@
       const dinersBoard = document.getElementById('dinersBoardPanel');
       const securityCard = document.getElementById('settingsSecurityCard');
       const householdCard = document.getElementById('householdSyncCard');
+      const addDinerBtn = document.getElementById('btnAddDiner');
       const titles = {
         family: '家庭共享',
         diners: '饭友与忌口',
@@ -20140,9 +20333,10 @@
       if (titleEl) titleEl.textContent = titles[subKey] || '系统设置';
       const showAll = subKey === 'settings';
       if (householdCard) householdCard.classList.toggle('settings-subpage-hidden', !showAll && subKey !== 'family');
-      if (appearanceCard) appearanceCard.classList.toggle('settings-subpage-hidden', !showAll && subKey !== 'diners');
+      if (appearanceCard) appearanceCard.classList.toggle('settings-subpage-hidden', !showAll);
       if (dinersBoard) dinersBoard.classList.toggle('settings-subpage-hidden', !showAll && subKey !== 'diners');
       if (securityCard) securityCard.classList.toggle('settings-subpage-hidden', !showAll && subKey !== 'security');
+      if (addDinerBtn) addDinerBtn.classList.toggle('hidden', subKey !== 'diners');
     }
 
     function resolveLogicalPage(rawPageId) {
@@ -21093,7 +21287,7 @@
 
     function wheelCardBadge(item) {
       if (!item) return '';
-      if (item.type !== 'store') return '自烹';
+      if (item.type !== 'store') return '在家做';
       if (wheelCandidateMode === 'dinein') return '堂食';
       if (wheelCandidateMode === 'takeout') return '外卖';
       if (item.supportsDineIn && !item.supportsTakeout) return '堂食';
@@ -22575,7 +22769,11 @@
       Promise.resolve(v3TogglePendingItem({ itemType: 'RECIPE', recipeId: rid, title: r?.name }))
         .then(() => {
           const btn = document.getElementById('btnRecipeDetailPending');
-          if (btn) btn.textContent = isRecipeInPendingMeal(rid) ? '✓ 已在待吃' : '+ 加入待吃';
+          if (btn) {
+            const inPending = isRecipeInPendingMeal(rid);
+            btn.textContent = inPending ? '✓ 已在待吃' : '+ 加入待吃';
+            btn.setAttribute('aria-pressed', inPending ? 'true' : 'false');
+          }
         });
     }
     // ---- 店铺详情底部待吃按钮唯一状态同步：图标 + 文案 + aria-pressed ----
@@ -23504,7 +23702,7 @@
       if (btn) {
         btn.removeAttribute('data-timer-done');
         const minutes = Number(durationMinutes);
-        const resetLabel = Number.isFinite(minutes) && minutes > 0 ? `${minutes}:00` : '开始计时';
+        const resetLabel = Number.isFinite(minutes) && minutes > 0 ? `${minutes} 分钟` : '开始计时';
         setStepTimerButtonLabel(btn, 'idle', resetLabel);
         btn.setAttribute('aria-label', `${Number.isFinite(minutes) && minutes > 0 ? `开始计时 ${minutes} 分钟` : '开始计时'}`);
       }

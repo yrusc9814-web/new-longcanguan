@@ -5517,8 +5517,19 @@
       nameEl.className = 'text-sm font-bold text-[var(--color-ink)] truncate';
       nameEl.textContent = String(diner.name || '未命名饭友');
       const editHint = document.createElement('span');
-      editHint.className = 'text-[10.5px] text-[var(--color-ink-tertiary)] flex-shrink-0';
-      editHint.textContent = '编辑';
+      editHint.className = 'text-[10.5px] text-[var(--color-ink-tertiary)] flex-shrink-0 inline-flex items-center gap-1';
+      const editIcon = document.createElement('span');
+      editIcon.setAttribute('aria-hidden', 'true');
+      editIcon.setAttribute('data-dafan-icon', 'edit');
+      editIcon.setAttribute('data-dafan-icon-size', '11');
+      editHint.appendChild(editIcon);
+      if (typeof document.createTextNode === 'function') {
+        editHint.appendChild(document.createTextNode('编辑'));
+      } else {
+        const editLabel = document.createElement('span');
+        editLabel.textContent = '编辑';
+        editHint.appendChild(editLabel);
+      }
       head.appendChild(nameEl);
       head.appendChild(editHint);
 
@@ -5552,6 +5563,7 @@
       card.appendChild(toggleBtn);
       listEl.appendChild(card);
     });
+    window.DafanIcons?.mount?.(listEl);
   }
   function renderDinerFormChips() {
     const host = document.getElementById('dinerFormChips');
@@ -7205,7 +7217,7 @@
           rankHost.appendChild(empty);
         } else {
           const topMax = Math.max(1, combined[0].count);
-          combined.forEach((item, idx) => {
+          combined.forEach((item) => {
             const row = document.createElement('div');
             row.className = 'stats-rank-row';
             const nameEl = document.createElement('span');
@@ -7216,8 +7228,9 @@
             const fill = document.createElement('div');
             fill.className = 'stats-rank-fill';
             fill.style.width = `${Math.max(14, Math.round((item.count / topMax) * 100))}%`;
-            fill.style.background = idx === 0 ? 'var(--color-forest)' : 'var(--color-leaf)';
-            fill.style.opacity = idx === 0 ? '1' : '0.8';
+            const isTop = item.count === topMax;
+            fill.style.background = isTop ? 'var(--color-forest)' : 'var(--color-leaf)';
+            fill.style.opacity = isTop ? '1' : '0.8';
             track.appendChild(fill);
             const cnt = document.createElement('span');
             cnt.className = 'font-serif-display font-bold text-xs text-right text-[var(--color-ink-secondary)]';
@@ -8658,7 +8671,7 @@
    * 直接调用 `resolveTargetIndex`（无 inline 锁）时仍由 adapter 自己提供等待期保护。
    */
   function setWheelWaiting(waiting, ownerId) {
-    const button = document.getElementById('wheelGoBtn');
+    const button = document.getElementById('btnSpinBottom') || document.getElementById('wheelGoBtn');
     if (!button) return;
     if (waiting) {
       button.dataset.wheelWaiting = 'true';
