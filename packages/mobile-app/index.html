@@ -227,17 +227,27 @@
       will-change: transform;
     }
 
+    /* 关闭抽屉的右侧退让遮罩：提升到 #appStageShell 同级（#appViewport 内），
+       与舞台退让几何保持同步，但不在舞台 inert 作用域内，点击/触摸可正常命中并收起抽屉。 */
     .stage-retreat-scrim {
       position: absolute;
       inset: 0;
-      z-index: 45;
+      z-index: 6;
       display: none;
       cursor: pointer;
       background: rgba(18, 36, 28, 0.06);
+      transform: none;
+      transform-origin: left center;
+      backface-visibility: hidden;
+      transition:
+        transform 280ms cubic-bezier(0.32, 0.72, 0.24, 1),
+        border-radius 280ms cubic-bezier(0.32, 0.72, 0.24, 1);
     }
 
-    .app-stage-shell.drawer-open .stage-retreat-scrim {
+    #appViewport.drawer-open .stage-retreat-scrim {
       display: block;
+      transform: translate3d(236px, 0, 0) scale(0.925);
+      border-radius: 26px;
     }
 
     /* 底栏下层柔和画布渐隐带：只在移动外壳可见，pointer-events 全关，不参与命中测试 */
@@ -5002,6 +5012,7 @@
     /* 降级动效：位移立刻到位，但 .app-stage-shell.drawer-open 的退让仍保留 */
     @media (prefers-reduced-motion: reduce) {
       .app-stage-shell,
+      .stage-retreat-scrim,
       #mobileDrawerRoot,
       .dock-active-pill,
       #toastNotification,
@@ -8889,7 +8900,6 @@
 
     <!-- App Shell 主舞台（位于底层画廊抽屉之上）：只承载滚动内容与底部渐隐带，所有 fixed 浮层留在舞台之外 -->
     <div class="app-stage-shell" id="appStageShell">
-      <div class="stage-retreat-scrim" id="stageRetreatScrim" onclick="toggleDrawer(false)" aria-hidden="true"></div>
 
     <!-- 主滚动内容视区 -->
     <main class="app-scroller">
@@ -9541,6 +9551,9 @@
       <div class="stage-bottom-fade" aria-hidden="true"></div>
 
     </div>
+
+    <!-- 右侧退让舞台遮罩（位于舞台之外、非 inert 作用域）：点击/触摸原地收起抽屉并归还焦点 -->
+    <div class="stage-retreat-scrim" id="stageRetreatScrim" role="button" aria-label="关闭菜单" aria-hidden="true" onclick="toggleDrawer(false)"></div>
 
     <!-- 上滑浏览吃什么时浮出待吃餐单汇总胶囊条（位于舞台外，零舞台内 fixed） -->
     <button type="button" id="floatingMealBar" class="floating-meal-bar hidden" onclick="scrollToPendingMeal()">
@@ -20282,6 +20295,7 @@
       const drawer = document.getElementById('mobileDrawerRoot');
       const stage = document.getElementById('appStageShell');
       const dock = document.getElementById('mobileBottomDock') || document.querySelector('.mobile-floating-dock');
+      const scrim = document.getElementById('stageRetreatScrim');
       const viewport = document.getElementById('appViewport');
       if (!drawer || !viewport) return;
       const isOpen = Boolean(show);
@@ -20309,6 +20323,7 @@
         try { el.inert = isOpen; } catch (e) {}
         el.setAttribute('aria-hidden', isOpen ? 'true' : 'false');
       });
+      if (scrim) scrim.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
       if (isOpen) {
         window.DafanIcons?.mount?.(drawer);
         const firstFocusable = drawer.querySelector(
@@ -20332,11 +20347,27 @@
       }
     }
 
-    // 抽屉打开期间 Tab / Shift+Tab 在抽屉内首尾循环，绝不穿透到 inert 背景。
+    // 抽屉打开期间 Tab / Shift+Tab 在抽屉内首尾循环，绝不穿透到 inert 背景；
+    // Escape 原地关闭抽屉并归还焦点，但模态弹窗/下拉/确认浮层拥有更高优先级。
     document.addEventListener('keydown', (event) => {
-      if (event.key !== 'Tab') return;
       const drawer = document.getElementById('mobileDrawerRoot');
       const viewport = document.getElementById('appViewport');
+      const drawerVisible = Boolean(drawer && viewport && viewport.classList.contains('drawer-open'));
+      if (event.key === 'Escape') {
+        if (!drawerVisible) return;
+        const topModal = window.BentoModal?.getTop?.();
+        if (topModal) return;
+        const overlayOpen = ['sheetChannelConfirm', 'mobileDestructiveConfirmOverlay', 'modalImageLightbox'].some((id) => {
+          const el = document.getElementById(id);
+          return el && !el.classList.contains('hidden');
+        });
+        if (overlayOpen) return;
+        event.preventDefault();
+        event.stopPropagation();
+        toggleDrawer(false);
+        return;
+      }
+      if (event.key !== 'Tab') return;
       if (!drawer || !viewport || !viewport.classList.contains('drawer-open')) return;
       if (drawer.inert || drawer.getAttribute('aria-hidden') === 'true') return;
       const focusables = Array.from(
@@ -22282,6 +22313,12 @@
       hiddenAmount.type = 'hidden';
       hiddenAmount.className = 'recipe-ing-amount';
 
+      const syncIngredientAriaLabels = () => {
+        const trimmed = nameInput.value.trim();
+        qtyInput.setAttribute('aria-label', trimmed ? `${trimmed}的用量数值` : '食材用量数值');
+        unitSelect.setAttribute('aria-label', trimmed ? `${trimmed}的用量单位` : '食材用量单位');
+      };
+
       const syncHiddenAmount = () => {
         const uVal = unitSelect.value;
         const isCustom = uVal === V3_CUSTOM_AMOUNT_UNIT;
@@ -22317,6 +22354,7 @@
       };
 
       const bindStockByName = () => {
+        syncIngredientAriaLabels();
         const trimmed = nameInput.value.trim();
         const pantry = BentoService.pantry.getAll() || [];
         const matched = pantry.find((p) => p && String(p.name || '').trim() === trimmed);
@@ -22363,6 +22401,7 @@
 
       // 初始化值：优先结构化 quantity/unit，其次解析 amount 文本
       nameInput.value = String(name ?? '');
+      syncIngredientAriaLabels();
       const rawAmt = String(amount ?? meta?.amountText ?? '').trim();
       if (meta?.quantity != null && meta?.unit) {
         qtyInput.value = String(meta.quantity);
@@ -22500,10 +22539,19 @@
       const s = BentoService.stores.getById(sid);
       if (!s) return;
       const isTakeout = s.supportsTakeout && (!s.supportsDineIn || currentOrderSegment === 'takeout');
+      const channel = isTakeout ? 'TAKEOUT' : 'DINE_IN';
       BentoModal.open('recordForm', {
         title: s.name,
         type: isTakeout ? '外卖' : '堂食',
-        __storeCheckin: { storeId: s.id, channel: isTakeout ? 'TAKEOUT' : 'DINE_IN', storeName: s.name }
+        // 统一店铺打卡契约：保留 storeId/channel/storeName 精简字段并附带能力快照；
+        // adapter 优先按 storeId 读取店铺能力与显式 channel，兼容完整 store 对象。
+        __storeCheckin: {
+          storeId: s.id,
+          channel,
+          storeName: s.name,
+          supportsTakeout: !!s.supportsTakeout,
+          supportsDineIn: !!s.supportsDineIn
+        }
       });
     }
     window.toggleRecipeDetailPending = toggleRecipeDetailPending;
@@ -22537,11 +22585,14 @@
         .map((b) => b.dataset.toolId)
         .filter(Boolean);
       const ingredients = Array.from(document.querySelectorAll('#formRecipeIngList .recipe-ing-row')).map((row) => ({
+        id: row.dataset.ingredientRowId || '',
         name: row.querySelector('.recipe-ing-name')?.value || '',
         qty: row.querySelector('.recipe-ing-qty')?.value || '',
         unit: row.querySelector('.recipe-ing-unit')?.value || 'GRAM',
         ingredientId: row.dataset.ingredientId || '',
-        customAmountText: row.dataset.customAmountText || ''
+        customAmountText: row.dataset.customAmountText || '',
+        optional: row.dataset.optional === 'true',
+        isPrimary: row.dataset.isPrimary === 'true'
       }));
       const steps = Array.from(document.querySelectorAll('#formRecipeStepList .recipe-step-row')).map((row) => ({
         title: row.querySelector('.recipe-step-title')?.value || '',
@@ -22593,9 +22644,12 @@
               ? (customText || (i.unit && i.unit !== V3_CUSTOM_AMOUNT_UNIT ? i.unit : ''))
               : (isFree ? i.unit : (i.qty ? `${i.qty}${v3UnitLabel(i.unit)}` : ''));
             addRecipeIngRow(i.name || '', rawAmount, {
+              id: i.id || undefined,
               ingredientId: i.ingredientId || null,
               quantity: !isCustom && !isFree && i.qty ? Number(i.qty) : null,
-              unit: !isCustom && !isFree ? i.unit : null
+              unit: !isCustom && !isFree ? i.unit : null,
+              optional: Boolean(i.optional),
+              isPrimary: Boolean(i.isPrimary)
             });
           });
         }

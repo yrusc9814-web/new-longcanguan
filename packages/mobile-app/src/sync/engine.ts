@@ -71,6 +71,7 @@ import {
   readInitialUpload,
   stageInitialUpload,
   uploadInitialSnapshot,
+  type SnapshotDownloadResult,
   type StagedInitialUpload,
 } from './snapshot.js';
 import { createSyncSocket, type SocketFactory, type SyncSocket, type Timers } from './ws.js';
@@ -326,15 +327,10 @@ export class SyncEngine {
         anonymous: true,
       })) as HouseholdBinding;
       const local = await this.persistBinding(this.pendingOrigin, binding);
-      const count = await outboxCount(database);
-      if (count > 0) await this.backupBeforeEpochSwitch(0, binding.epoch);
-      const snapshot = await downloadSnapshot({
+      const { snapshot } = await this.downloadSnapshotWithOutboxGuard({
         database,
-        http: this.http,
-        epoch: binding.epoch,
-        headerEpoch: binding.epoch,
-        pageSize: this.options.snapshotPageSize,
-        onApplied: (changes) => this.queueImageDownloads(changes),
+        fromEpoch: 0,
+        toEpoch: binding.epoch,
       });
       await this.enqueueLedgerImages(database);
       this.startImageDownloads();
@@ -368,13 +364,10 @@ export class SyncEngine {
         anonymous: true,
       })) as HouseholdBinding;
       const local = await this.persistBinding(this.pendingOrigin, binding);
-      const downloaded = await downloadSnapshot({
+      const { snapshot: downloaded } = await this.downloadSnapshotWithOutboxGuard({
         database,
-        http: this.http,
-        epoch: binding.epoch,
-        headerEpoch: binding.epoch,
-        pageSize: this.options.snapshotPageSize,
-        onApplied: (changes) => this.queueImageDownloads(changes),
+        fromEpoch: 0,
+        toEpoch: binding.epoch,
       });
       await this.enqueueLedgerImages(database);
       this.startImageDownloads();
@@ -674,24 +667,10 @@ export class SyncEngine {
       // 先丢弃旧代际的待下载/待重试任务，再登记新快照里的图片。
       this.clearImageQueue();
       this.deferredAuthoritative.clear();
-      const initial = await this.backupBeforeEpochSwitch(epoch, serverEpoch);
-      let latestSafetyBackup = initial.latestSafetyBackup;
-      const result = await downloadSnapshot({
+      const { snapshot: result, latestSafetyBackup } = await this.downloadSnapshotWithOutboxGuard({
         database,
-        http: this.http,
-        epoch: serverEpoch,
-        headerEpoch: serverEpoch,
-        pageSize: this.options.snapshotPageSize,
-        expectedOutboxWatermark: initial.watermark,
-        maxApplyAttempts: 5,
-        onOutboxConflict: async () => {
-          // 下载期间本地有新写入：重新打包（含新业务行 + 发件箱）并更新 latestSafetyBackup，
-          // 再复用已下载到内存的快照数据重试整库替换。
-          const refreshed = await this.backupBeforeEpochSwitch(epoch, serverEpoch);
-          latestSafetyBackup = refreshed.latestSafetyBackup;
-          return refreshed.watermark;
-        },
-        onApplied: (changes) => this.queueImageDownloads(changes),
+        fromEpoch: epoch,
+        toEpoch: serverEpoch,
       });
       await this.enqueueLedgerImages(database);
       this.lastError = null;
@@ -708,6 +687,38 @@ export class SyncEngine {
     } catch (error) {
       await this.handleSyncError(error);
     }
+  }
+
+  /**
+   * 快照下载统一入口：下载前抓取发件箱水位，整库替换前校验；下载期间若有并发写入，
+   * 重新落盘安全留底 ZIP（含新增业务行 + 发件箱）并沿用同一份已下载快照有限重试。
+   * 重试耗尽时由 downloadSnapshot 抛错中止整库替换，本地数据与发件箱原样保留。
+   */
+  private async downloadSnapshotWithOutboxGuard(options: {
+    database: DatabaseClient;
+    fromEpoch: number;
+    toEpoch: number;
+  }): Promise<{ snapshot: SnapshotDownloadResult; latestSafetyBackup: string | null }> {
+    const initial = await this.backupBeforeEpochSwitch(options.fromEpoch, options.toEpoch);
+    let latestSafetyBackup = initial.latestSafetyBackup;
+    const snapshot = await downloadSnapshot({
+      database: options.database,
+      http: this.http,
+      epoch: options.toEpoch,
+      headerEpoch: options.toEpoch,
+      pageSize: this.options.snapshotPageSize,
+      expectedOutboxWatermark: initial.watermark,
+      maxApplyAttempts: 5,
+      onOutboxConflict: async () => {
+        // 下载期间本地有新写入：重新打包（含新业务行 + 发件箱）并更新 latestSafetyBackup，
+        // 再复用已下载到内存的快照数据重试整库替换。
+        const refreshed = await this.backupBeforeEpochSwitch(options.fromEpoch, options.toEpoch);
+        if (refreshed.latestSafetyBackup) latestSafetyBackup = refreshed.latestSafetyBackup;
+        return refreshed.watermark;
+      },
+      onApplied: (changes) => this.queueImageDownloads(changes),
+    });
+    return { snapshot, latestSafetyBackup };
   }
 
   /**

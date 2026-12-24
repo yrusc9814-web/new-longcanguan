@@ -601,6 +601,7 @@ describe('mobile SQLite and HouseholdHub on Miniflare', () => {
       confirmation: 'RESTORE_LOCAL_DATA',
     });
     await owner.files.deleteFiles({ paths: [asset.storagePath, asset.thumbnailPath] });
+    const backupsBeforeRestore = member.backups.length;
     const restored = await owner.restore(blob, grant);
     expect(restored.status, await restored.clone().text()).toBe(200);
     expect((await owner.engine.status()).epoch).toBe(2);
@@ -611,8 +612,8 @@ describe('mobile SQLite and HouseholdHub on Miniflare', () => {
       .poll(() => member.socketFrames.some((frame) => frame.includes('EPOCH_RESET')), pollOptions)
       .toBe(true);
     await expect.poll(async () => (await member.engine.status()).epoch, pollOptions).toBe(2);
-    expect(member.backups).toHaveLength(1);
-    const backup = unzipSync(member.backups[0]!);
+    expect(member.backups).toHaveLength(backupsBeforeRestore + 1);
+    const backup = unzipSync(member.backups[member.backups.length - 1]!);
     expect(new TextDecoder().decode(backup['sync/pending.json'])).toContain('旧代际离线土豆');
     expect(backup[`uploads/${asset.storagePath}`]).toEqual(main);
     expect(backup[`uploads/${asset.thumbnailPath}`]).toEqual(thumb);

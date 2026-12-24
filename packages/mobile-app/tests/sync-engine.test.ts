@@ -1039,6 +1039,320 @@ describe('engine：绑定与代际切换', () => {
     expect((await engine.status()).phase).toBe('error');
   });
 
+  it('换机找回并发写入屏障：无发件箱但库非空，下载中途写入触发安全留底 ZIP 并写入 latestSafetyBackup', async () => {
+    const database = await db();
+    await database.withWriteTransaction(async (tx) => {
+      await tx.run(
+        `INSERT INTO "Recipe" ("id","name","version","updatedAt") VALUES ('r-local-before','换机前本地菜',1,?)`,
+        [NOW.toISOString()],
+      );
+    });
+    const backups: Array<{ name: string; bytes: Uint8Array }> = [];
+    let snapshotPages = 0;
+    const { engine } = await boundEngine(
+      database,
+      async (url) => {
+        const path = new URL(url).pathname;
+        if (path === '/api/household/owner/recover') {
+          return json(200, {
+            householdId: 'hh',
+            memberId: 'owner',
+            role: 'OWNER',
+            epoch: 4,
+            token: 'fixture',
+          });
+        }
+        if (path === '/api/sync/snapshot') {
+          snapshotPages += 1;
+          if (snapshotPages === 1) {
+            return json(200, {
+              epoch: 4,
+              seq: 50,
+              rows: [
+                {
+                  table: 'Recipe',
+                  id: 'r-cloud',
+                  row: {
+                    id: 'r-cloud',
+                    name: '云端新代际',
+                    version: 1,
+                    updatedAt: NOW.toISOString(),
+                  },
+                },
+              ],
+              nextCursor: 'page-2',
+              isEmpty: false,
+            });
+          }
+          if (snapshotPages === 2) {
+            // 下载分页期间本地正常写入：业务行 + 发件箱，必须进入安全留底 ZIP。
+            await database.withWriteTransaction(async (tx) => {
+              await tx.run(
+                `INSERT INTO "Diner" ("id","name","version","updatedAt") VALUES ('d-recover-concurrent','换机并发饭友',1,?)`,
+                [NOW.toISOString()],
+              );
+              await tx.enqueue({
+                opId: 'op-recover-concurrent',
+                entity: 'Diner',
+                entityId: 'd-recover-concurrent',
+                kind: 'upsert',
+                baseVersion: null,
+                payload: { id: 'd-recover-concurrent', name: '换机并发饭友', version: 1 },
+              });
+            });
+            return json(200, { epoch: 4, seq: 50, rows: [], nextCursor: null, isEmpty: false });
+          }
+        }
+        if (path === '/api/sync/pull') {
+          return json(200, { epoch: 4, entries: [], nextSeq: 50, hasMore: false });
+        }
+        throw new Error(`unexpected request: ${path}`);
+      },
+      {
+        safetyBackupStore: {
+          async write(backup) {
+            backups.push({ name: backup.name, bytes: backup.bytes });
+            return `safety-backups/${backup.name}`;
+          },
+        },
+      },
+      { bind: false },
+    );
+
+    await engine.recoverOwner(
+      { bootstrapSecret: 'fixture' },
+      { origin: 'https://cloud.example', confirmOverwriteLocal: true },
+    );
+
+    const [state] = await database.query<{ latestSafetyBackup: string | null }>(
+      'SELECT "latestSafetyBackup" FROM "sync_state" WHERE "id" = 1',
+    );
+    expect(state?.latestSafetyBackup).not.toBeNull();
+    expect(backups).toHaveLength(1);
+    expect(state?.latestSafetyBackup).toBe(backups[0]!.name);
+    expect(await readSyncState(database)).toMatchObject({ epoch: 4, lastSeq: 50 });
+    expect(await pendingOutbox(database, 4, 10)).toHaveLength(0);
+    const cloudRecipes = await database.query<{ id: string }>(
+      'SELECT "id" FROM "Recipe" ORDER BY "id"',
+    );
+    expect(cloudRecipes.map((row) => row.id)).toEqual(['r-cloud']);
+
+    const { unzipSync } = await import('fflate');
+    const entries = unzipSync(backups[0]!.bytes);
+    const localRecipes = JSON.parse(new TextDecoder().decode(entries['db/Recipe.json'])) as Array<{
+      id: string;
+      name: string;
+    }>;
+    expect(
+      localRecipes.some((row) => row.id === 'r-local-before' && row.name === '换机前本地菜'),
+    ).toBe(true);
+    const diners = JSON.parse(new TextDecoder().decode(entries['db/Diner.json'])) as Array<{
+      id: string;
+      name: string;
+    }>;
+    expect(
+      diners.some((row) => row.id === 'd-recover-concurrent' && row.name === '换机并发饭友'),
+    ).toBe(true);
+    const pending = JSON.parse(new TextDecoder().decode(entries['sync/pending.json'])) as Array<{
+      opId: string;
+      entity: string;
+      entityId: string;
+    }>;
+    expect(
+      pending.some(
+        (row) =>
+          row.opId === 'op-recover-concurrent' &&
+          row.entity === 'Diner' &&
+          row.entityId === 'd-recover-concurrent',
+      ),
+    ).toBe(true);
+    await database.close();
+  });
+
+  it('加入家庭并发写入屏障：快照分页中途写入触发安全留底 ZIP，保留并发记录与 pending', async () => {
+    const database = await db();
+    const backups: Array<{ name: string; bytes: Uint8Array }> = [];
+    let snapshotPages = 0;
+    const { engine } = await boundEngine(
+      database,
+      async (url) => {
+        const path = new URL(url).pathname;
+        if (path === '/api/household/join') {
+          return json(200, {
+            householdId: 'hh',
+            memberId: 'm-join',
+            role: 'MEMBER',
+            epoch: 4,
+            token: 'fixture',
+          });
+        }
+        if (path === '/api/sync/snapshot') {
+          snapshotPages += 1;
+          if (snapshotPages === 1) {
+            return json(200, {
+              epoch: 4,
+              seq: 50,
+              rows: [
+                {
+                  table: 'Recipe',
+                  id: 'r-cloud-join',
+                  row: {
+                    id: 'r-cloud-join',
+                    name: '家庭云端菜',
+                    version: 1,
+                    updatedAt: NOW.toISOString(),
+                  },
+                },
+              ],
+              nextCursor: 'page-2',
+              isEmpty: false,
+            });
+          }
+          if (snapshotPages === 2) {
+            await database.withWriteTransaction(async (tx) => {
+              await tx.run(
+                `INSERT INTO "Diner" ("id","name","version","updatedAt") VALUES ('d-join-concurrent','加入并发饭友',1,?)`,
+                [NOW.toISOString()],
+              );
+              await tx.enqueue({
+                opId: 'op-join-concurrent',
+                entity: 'Diner',
+                entityId: 'd-join-concurrent',
+                kind: 'upsert',
+                baseVersion: null,
+                payload: { id: 'd-join-concurrent', name: '加入并发饭友', version: 1 },
+              });
+            });
+            return json(200, { epoch: 4, seq: 50, rows: [], nextCursor: null, isEmpty: false });
+          }
+        }
+        if (path === '/api/sync/pull') {
+          return json(200, { epoch: 4, entries: [], nextSeq: 50, hasMore: false });
+        }
+        throw new Error(`unexpected request: ${path}`);
+      },
+      {
+        safetyBackupStore: {
+          async write(backup) {
+            backups.push({ name: backup.name, bytes: backup.bytes });
+            return `safety-backups/${backup.name}`;
+          },
+        },
+      },
+      { bind: false },
+    );
+
+    await engine.join(
+      { inviteCode: 'invite', nickname: '小王' },
+      { origin: 'https://cloud.example' },
+    );
+
+    const [state] = await database.query<{ latestSafetyBackup: string | null }>(
+      'SELECT "latestSafetyBackup" FROM "sync_state" WHERE "id" = 1',
+    );
+    expect(state?.latestSafetyBackup).not.toBeNull();
+    expect(backups).toHaveLength(1);
+    expect(state?.latestSafetyBackup).toBe(backups[0]!.name);
+    expect(await readSyncState(database)).toMatchObject({ epoch: 4, lastSeq: 50 });
+    expect(await pendingOutbox(database, 4, 10)).toHaveLength(0);
+
+    const { unzipSync } = await import('fflate');
+    const entries = unzipSync(backups[0]!.bytes);
+    const diners = JSON.parse(new TextDecoder().decode(entries['db/Diner.json'])) as Array<{
+      id: string;
+      name: string;
+    }>;
+    expect(
+      diners.some((row) => row.id === 'd-join-concurrent' && row.name === '加入并发饭友'),
+    ).toBe(true);
+    const pending = JSON.parse(new TextDecoder().decode(entries['sync/pending.json'])) as Array<{
+      opId: string;
+      entity: string;
+      entityId: string;
+    }>;
+    expect(
+      pending.some(
+        (row) =>
+          row.opId === 'op-join-concurrent' &&
+          row.entity === 'Diner' &&
+          row.entityId === 'd-join-concurrent',
+      ),
+    ).toBe(true);
+    await database.close();
+  });
+
+  it('换机找回持续并发冲突：重试耗尽中止整库替换，保留本地数据与发件箱', async () => {
+    const database = await db();
+    await seedOutboxRow(database, 'op-original-recover', 'r-original-recover');
+    let injected = 0;
+    const { engine } = await boundEngine(
+      database,
+      async (url) => {
+        const path = new URL(url).pathname;
+        if (path === '/api/household/owner/recover') {
+          return json(200, {
+            householdId: 'hh',
+            memberId: 'owner',
+            role: 'OWNER',
+            epoch: 4,
+            token: 'fixture',
+          });
+        }
+        if (path === '/api/sync/snapshot') {
+          return json(200, { epoch: 4, seq: 50, rows: [], nextCursor: null, isEmpty: false });
+        }
+        if (path === '/api/sync/pull') {
+          return json(200, { epoch: 4, entries: [], nextSeq: 50, hasMore: false });
+        }
+        throw new Error(`unexpected request: ${path}`);
+      },
+      {
+        safetyBackupStore: {
+          async write() {
+            injected += 1;
+            const id = `d-recover-stress-${injected}`;
+            await database.withWriteTransaction(async (tx) => {
+              await tx.run(
+                `INSERT INTO "Diner" ("id","name","version","updatedAt") VALUES (?,?,1,?)`,
+                [id, '并发饭友', NOW.toISOString()],
+              );
+              await tx.enqueue({
+                opId: `op-${id}`,
+                entity: 'Diner',
+                entityId: id,
+                kind: 'upsert',
+                baseVersion: null,
+                payload: { id, name: '并发饭友', version: 1 },
+              });
+            });
+            return `safety-backups/fake-${injected}.zip`;
+          },
+        },
+      },
+      { bind: false },
+    );
+
+    await expect(
+      engine.recoverOwner(
+        { bootstrapSecret: 'fixture' },
+        { origin: 'https://cloud.example', confirmOverwriteLocal: true },
+      ),
+    ).rejects.toMatchObject({ reason: 'OUTBOX_CHANGED_DURING_SNAPSHOT' });
+    expect(injected).toBe(5);
+    expect(await readSyncState(database)).toMatchObject({ epoch: EPOCH, lastSeq: 0 });
+    const [recipe] = await database.query<{ id: string }>(
+      'SELECT "id" FROM "Recipe" WHERE "id" = ?',
+      ['r-original-recover'],
+    );
+    expect(recipe?.id).toBe('r-original-recover');
+    expect(
+      await database.query('SELECT "opId" FROM "sync_outbox" WHERE "opId" = ?', [
+        'op-original-recover',
+      ]),
+    ).toHaveLength(1);
+    await database.close();
+  });
+
   it('可信 MEMBER_REVOKED 让引擎停机并调用注入的 onRevoked；429 只退避不清退', async () => {
     const database = await db();
     const revocations: string[] = [];

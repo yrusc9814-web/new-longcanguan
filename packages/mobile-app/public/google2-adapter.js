@@ -7434,6 +7434,69 @@
     const originalOpen = modal.open.bind(modal);
     const originalClose = typeof modal.close === 'function' ? modal.close.bind(modal) : null;
     let recordFormContext = null;
+    /**
+     * 店铺打卡上下文归一化：兼容精简契约 { storeId, channel, storeName } 与完整 store 对象。
+     * 能力优先按真实 storeId 从本地店铺缓存读取，显式 channel 优先于能力推导。
+     */
+    function normalizeStoreCheckinContext(raw, fallback) {
+      if (!raw || typeof raw !== 'object') return null;
+      const storeId = raw.storeId ?? raw.id ?? fallback?.storeId ?? null;
+      const cached = storeId != null ? window.BentoService?.stores?.getById?.(storeId) : null;
+      const embedded = raw.store && typeof raw.store === 'object' ? raw.store : null;
+      const pickFlag = (key) => {
+        if (cached && typeof cached[key] === 'boolean') return cached[key];
+        if (embedded && typeof embedded[key] === 'boolean') return embedded[key];
+        return raw[key] === true;
+      };
+      const supportsTakeout = pickFlag('supportsTakeout');
+      const supportsDineIn = pickFlag('supportsDineIn');
+      const storeName = String(
+        raw.storeName ?? raw.name ?? embedded?.name ?? cached?.name ?? fallback?.title ?? '',
+      ).trim();
+      const explicitChannel =
+        raw.channel === 'TAKEOUT' || raw.channel === 'DINE_IN'
+          ? raw.channel
+          : fallback?.type === '外卖'
+            ? 'TAKEOUT'
+            : fallback?.type === '堂食'
+              ? 'DINE_IN'
+              : null;
+      let storeType;
+      if (supportsTakeout && !supportsDineIn) storeType = 'TAKEOUT';
+      else if (supportsDineIn && !supportsTakeout) storeType = 'DINE_IN';
+      else if (explicitChannel) storeType = explicitChannel;
+      else storeType = 'DINE_IN';
+      return {
+        storeId,
+        storeName,
+        store:
+          cached ||
+          embedded ||
+          (storeId != null
+            ? { id: storeId, name: storeName, supportsTakeout, supportsDineIn }
+            : null),
+        supportsTakeout,
+        supportsDineIn,
+        storeType,
+      };
+    }
+    function resolveStoreCheckinChannel(context, selectedType) {
+      const store =
+        context?.storeId != null ? window.BentoService?.stores?.getById?.(context.storeId) : null;
+      const supportsTakeout =
+        typeof context?.supportsTakeout === 'boolean'
+          ? context.supportsTakeout
+          : store?.supportsTakeout === true;
+      const supportsDineIn =
+        typeof context?.supportsDineIn === 'boolean'
+          ? context.supportsDineIn
+          : store?.supportsDineIn === true;
+      if (supportsTakeout && !supportsDineIn) return 'TAKEOUT';
+      if (supportsDineIn && !supportsTakeout) return 'DINE_IN';
+      if (selectedType === '外卖') return 'TAKEOUT';
+      if (selectedType === '堂食') return 'DINE_IN';
+      return context?.storeType === 'TAKEOUT' ? 'TAKEOUT' : 'DINE_IN';
+    }
     installRecipeCoverControls();
     installStoreCoverControls();
     // 菜谱表单：标题 icon 由 index 的 setupRecipeForm 重置；封面生命周期由 adapter 在其后接管。
@@ -7479,12 +7542,13 @@
             mealConfirmed: false,
           };
         } else if (recordFormContext?.__storeCheckin) {
-          const st = recordFormContext.__storeCheckin;
+          const normalized = normalizeStoreCheckinContext(
+            recordFormContext.__storeCheckin,
+            recordFormContext,
+          );
           recordFormContext = {
             ...recordFormContext,
-            storeId: st.id,
-            store: st,
-            storeType: st.supportsTakeout && !st.supportsDineIn ? 'TAKEOUT' : 'DINE_IN',
+            ...(normalized || {}),
             date: localDateKey(0),
             mealConfirmed: false,
           };
@@ -7586,10 +7650,17 @@
       } else if (name === 'recordForm' && recordFormContext?.__storeCheckin) {
         const st = recordFormContext.__storeCheckin;
         const title = document.getElementById('formRecordTitle');
-        if (title) title.value = st.name || '';
+        if (title) {
+          title.value =
+            recordFormContext.storeName ||
+            recordFormContext.store?.name ||
+            st.storeName ||
+            st.name ||
+            '';
+        }
         const typeEl = document.getElementById('formRecordType');
         if (typeEl) {
-          typeEl.value = st.supportsTakeout && !st.supportsDineIn ? '外卖' : '堂食';
+          typeEl.value = recordFormContext.storeType === 'TAKEOUT' ? '外卖' : '堂食';
         }
         modal.__google2CookContext = recordFormContext;
         document.getElementById('formRecordId')?.setAttribute('value', '');
@@ -8173,6 +8244,9 @@
       modal.handleRecordFormSubmit = (event) =>
         withSubmitGuard(event, async () => {
           event.preventDefault();
+          // 会话上下文在提交入口处捕获：照片解析 await 期间若表单被关闭清理，
+          // 本次提交仍使用打开时的店铺/菜谱上下文，绝不退化成无关联 CUSTOM 记录。
+          const cookContext = recordFormContext || modal.__google2CookContext;
           const id = document.getElementById('formRecordId')?.value.trim() || '';
           const readValue = (fieldId) => document.getElementById(fieldId)?.value ?? '';
           // 若既有评分（如 4.5）在 5/4/3/2 四个选项里表达不出来，回填时已标记 unrepresentable：
@@ -8232,18 +8306,20 @@
             })(),
           };
           payload.photos = await resolveRecordPhotos(payload.photos);
-          const cookContext = recordFormContext || modal.__google2CookContext;
-          if (cookContext?.storeId && !id) {
-            const storeSourceType =
-              cookContext.storeType === 'TAKEOUT' || payload.type === '外卖'
-                ? 'TAKEOUT'
-                : 'DINE_IN';
+          const storeId = cookContext?.storeId ?? cookContext?.__storeCheckin?.storeId ?? null;
+          if (storeId != null && storeId !== '' && !id) {
+            const storeSourceType = resolveStoreCheckinChannel(cookContext, payload.type);
             const dto = await ApiClient.post('/records', {
               recordDate: cookContext.date || localDateKey(0),
               mealType: recordMealType(payload.slot || '晚餐'),
               sourceType: storeSourceType,
               status: 'CONFIRMED',
-              title: payload.title || cookContext.store?.name || '好店打卡',
+              title:
+                payload.title ||
+                cookContext.storeName ||
+                cookContext.store?.name ||
+                cookContext.__storeCheckin?.storeName ||
+                '好店打卡',
               photos: payload.photos.length ? payload.photos : null,
               rating: payload.rating,
               notes: payload.notes || null,
@@ -8251,7 +8327,7 @@
               items: [
                 {
                   itemType: 'STORE',
-                  storeId: cookContext.storeId,
+                  storeId,
                   sortOrder: 0,
                 },
               ],

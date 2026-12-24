@@ -242,9 +242,16 @@ describe('移动端原生外壳：index.html 静态契约', () => {
     expect(fadeAt, '</main> 后应有 stage-bottom-fade 渐隐带').toBeGreaterThan(stageEnd);
     expect(fadeAt, 'stage-bottom-fade 应在 dock 之前').toBeLessThan(dockAt);
     const stageSlice = html.slice(stageAt, fadeAt + 'stage-bottom-fade'.length);
-    expect(stageSlice).toContain('stage-retreat-scrim');
     expect(stageSlice).toContain('<main class="app-scroller">');
     expect(stageSlice).toContain('stage-bottom-fade');
+    expect(stageSlice, '退让遮罩必须移出 inert 舞台作用域').not.toContain('stage-retreat-scrim');
+    // 退让遮罩提升为舞台同级覆盖层：位于舞台闭合之后、dock 之前，点击仍可关闭抽屉
+    const scrimAt = indexOfOrFail('id="stageRetreatScrim"');
+    expect(scrimAt, '退让遮罩应位于舞台闭合之后').toBeGreaterThan(fadeAt);
+    expect(scrimAt, '退让遮罩应在 dock 之前').toBeLessThan(dockAt);
+    const scrimSlice = html.slice(scrimAt, dockAt);
+    expect(scrimSlice, '退让遮罩须绑定关闭抽屉入口').toContain('toggleDrawer(false)');
+    expect(scrimSlice, '退让遮罩须带可访问关闭属性').toContain('aria-hidden="true"');
     expect(stageSlice, 'v3.0 已清退冗余全局顶栏').not.toContain('class="mobile-header-bar"');
     expect(stageSlice, '舞台不得包含 dock').not.toContain('mobile-floating-dock');
     expect(stageSlice, '舞台不得包含冲突条').not.toContain('householdConflictBar');
