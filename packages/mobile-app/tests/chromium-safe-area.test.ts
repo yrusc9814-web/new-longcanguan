@@ -6778,14 +6778,35 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       })()`);
     const form = await chrome!.ws.evaluate<T003Form>(`(async () => {
         const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const waitEntranceSettled = async (el, timeout = 1500) => {
+          if (!el) return;
+          const start = performance.now();
+          let prevBottom = null;
+          let stable = 0;
+          while (performance.now() - start < timeout) {
+            await new Promise((r) => requestAnimationFrame(r));
+            const chain = [];
+            for (let node = el; node; node = node.parentElement) chain.push(node);
+            const animating = chain.some((node) =>
+              node.getAnimations().some((a) => a.playState === 'running' || a.playState === 'pending')
+            );
+            const transformDone = chain.every((node) => getComputedStyle(node).transform === 'none');
+            const bottom = el.getBoundingClientRect().bottom;
+            const delta = prevBottom === null ? Infinity : Math.abs(bottom - prevBottom);
+            prevBottom = bottom;
+            stable = !animating && transformDone && delta <= 0.1 ? stable + 1 : 0;
+            if (stable >= 2) return;
+          }
+        };
         window.switchPage('utensils');
         window.setUtensilsSegment('tools');
         await wait(160);
         const panel = document.getElementById('page-utensils');
         panel.scrollTop = panel.scrollHeight;
         await wait(60);
-        const panelPadBottom = Number.parseFloat(getComputedStyle(panel).paddingBottom) || 0;
         const lastTile = document.querySelector('#toolsCardGrid .tool-tile:last-child');
+        await waitEntranceSettled(lastTile);
+        const panelPadBottom = Number.parseFloat(getComputedStyle(panel).paddingBottom) || 0;
         const toolsGap = lastTile ? panel.getBoundingClientRect().bottom - lastTile.getBoundingClientRect().bottom : -999;
         window.switchPage('shopping');
         await wait(160);
@@ -6793,6 +6814,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         shopPanel.scrollTop = shopPanel.scrollHeight;
         await wait(60);
         const lastCard = document.querySelector('#shoppingListContainer > *:last-child');
+        await waitEntranceSettled(lastCard);
         const shoppingGap = lastCard ? shopPanel.getBoundingClientRect().bottom - lastCard.getBoundingClientRect().bottom : -999;
         const importBtn = document.getElementById('btnShoppingImport');
         const clearBtn = document.getElementById('btnShoppingClear');
