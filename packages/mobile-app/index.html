@@ -12850,6 +12850,64 @@
       }
     };
 
+    // 饮食日记就餐类型选项：普通入口保留完整 3 项，店铺打卡仅允许该店支持的渠道。
+    const RECORD_TYPE_ALL_OPTIONS = ['自烹', '外卖', '堂食'];
+    function setRecordTypeOptions(allowedTypes, selectedType) {
+      const select = document.getElementById('formRecordType');
+      if (!select) return;
+      const source =
+        Array.isArray(allowedTypes) && allowedTypes.length > 0
+          ? allowedTypes
+          : RECORD_TYPE_ALL_OPTIONS;
+      const allowed = RECORD_TYPE_ALL_OPTIONS.filter((label) => source.includes(label));
+      const options = allowed.length > 0 ? allowed : RECORD_TYPE_ALL_OPTIONS;
+      const frag = document.createDocumentFragment();
+      options.forEach((label) => {
+        const option = document.createElement('option');
+        option.value = label;
+        option.textContent = label;
+        frag.appendChild(option);
+      });
+      select.replaceChildren(frag);
+      const selected = options.includes(selectedType) ? selectedType : options[0];
+      if (selected) select.value = selected;
+    }
+    function resolveStoreCheckinRecordTypePlan(storeCheckin, preferredType = '') {
+      if (!storeCheckin || typeof storeCheckin !== 'object') return null;
+      const storeId = storeCheckin.storeId ?? storeCheckin.id;
+      const store =
+        storeId != null ? window.BentoService?.stores?.getById?.(storeId) : null;
+      const supportsTakeout =
+        typeof storeCheckin.supportsTakeout === 'boolean'
+          ? storeCheckin.supportsTakeout
+          : store?.supportsTakeout === true;
+      const supportsDineIn =
+        typeof storeCheckin.supportsDineIn === 'boolean'
+          ? storeCheckin.supportsDineIn
+          : store?.supportsDineIn === true;
+      let preferred = '';
+      if (preferredType === '外卖' || preferredType === '堂食') preferred = preferredType;
+      else {
+        const channel =
+          storeCheckin.channel === 'TAKEOUT' || storeCheckin.channel === 'DINE_IN'
+            ? storeCheckin.channel
+            : storeCheckin.storeType;
+        if (channel === 'TAKEOUT') preferred = '外卖';
+        else if (channel === 'DINE_IN') preferred = '堂食';
+      }
+      if (supportsTakeout && !supportsDineIn) return { options: ['外卖'], selected: '外卖' };
+      if (supportsDineIn && !supportsTakeout) return { options: ['堂食'], selected: '堂食' };
+      if (supportsTakeout && supportsDineIn) {
+        return {
+          options: ['外卖', '堂食'],
+          selected: preferred === '外卖' ? '外卖' : '堂食',
+        };
+      }
+      return null;
+    }
+    window.setRecordTypeOptions = setRecordTypeOptions;
+    window.resolveStoreCheckinRecordTypePlan = resolveStoreCheckinRecordTypePlan;
+
     const BentoModal = {
       modalStack: [],
       activeTimers: {},
@@ -13482,6 +13540,9 @@
           modalEl.classList.add('hidden');
           modalEl.style.zIndex = '';
         }
+        if (popped.name === 'recordForm') {
+          setRecordTypeOptions(RECORD_TYPE_ALL_OPTIONS, '自烹');
+        }
         // 补量入库弹窗出栈：内部状态必须同步复位，避免残留 busy/closed 阻塞下一次打开
         if (popped.name === 'shoppingCheckinPrompt') {
           if (typeof shoppingCheckinPromptState !== 'undefined' && shoppingCheckinPromptState) {
@@ -13604,6 +13665,7 @@
           shoppingCheckinPromptState = null;
         }
         document.body.classList.remove('modal-open');
+        setRecordTypeOptions(RECORD_TYPE_ALL_OPTIONS, '自烹');
         // 全量关闭后焦点归还触发元素；不可见时释放到 body，避免滞留在已隐藏弹窗内。
         {
           const restored = focusIfVisible(restoreOpener);
@@ -14811,7 +14873,14 @@
           if (ingContainer) {
             ingContainer.replaceChildren();
             const ings = recipe.ingredients || [];
-            if (ings.length > 0) ings.forEach(ing => addRecipeIngRow(ing.name, ing.amount, ing));
+            if (ings.length > 0)
+              ings.forEach(ing =>
+                addRecipeIngRow(ing.name, ing.amount, {
+                  ...ing,
+                  isNew: false,
+                  originalName: ing.originalName ?? ing.name ?? '',
+                })
+              );
             else addRecipeIngRow();
           }
 
@@ -15530,6 +15599,10 @@
         const submitBtn = document.querySelector('#modalRecordForm button[type="submit"]');
 
         const record = typeof payload === 'string' ? BentoService.records.getById(payload) : (payload && payload.id ? payload : null);
+        const storeCheckinPlan =
+          !record && payload && typeof payload === 'object' && payload.__storeCheckin
+            ? resolveStoreCheckinRecordTypePlan(payload.__storeCheckin, payload.type)
+            : null;
 
         if (record) {
           if (idField) idField.value = record.id;
@@ -15540,7 +15613,7 @@
           // 精确匹配失败时按前缀匹配找到对应选项（后端 AFTERNOON_TEA 的中文标签是「下午茶」）；
           // 仍然表达不了的后端餐次（如 SOUP）保持「未选择」，由提交端省略字段以保留后端原值。
           selectOptionByLabelOrPrefix(document.getElementById('formRecordSlot'), record.slot || '午餐');
-          document.getElementById('formRecordType').value = record.type || '自烹';
+          setRecordTypeOptions(RECORD_TYPE_ALL_OPTIONS, record.type || '自烹');
           document.getElementById('formRecordTitle').value = record.title || '';
           setNullableSelectValue('formRecordRating', record.rating);
           document.getElementById('formRecordNotes').value = record.notes || '';
@@ -15557,14 +15630,21 @@
           for (let i = 0; i < 6; i++) updatePhotoSlotPreview(i);
 
           selectOptionByLabelOrPrefix(document.getElementById('formRecordSlot'), '午餐');
-          document.getElementById('formRecordType').value = '自烹';
+          const typeOptions = storeCheckinPlan ? storeCheckinPlan.options : RECORD_TYPE_ALL_OPTIONS;
+          let initialType = '自烹';
+          if (storeCheckinPlan) {
+            initialType =
+              payload?.type && storeCheckinPlan.options.includes(payload.type)
+                ? payload.type
+                : storeCheckinPlan.selected;
+          } else if (payload?.type && RECORD_TYPE_ALL_OPTIONS.includes(payload.type)) {
+            initialType = payload.type;
+          }
+          setRecordTypeOptions(typeOptions, initialType);
           setNullableSelectValue('formRecordRating', null);
 
           if (payload) {
             if (payload.title) document.getElementById('formRecordTitle').value = payload.title;
-            if (payload.type) {
-              document.getElementById('formRecordType').value = payload.type;
-            }
           }
         }
 
@@ -22264,9 +22344,11 @@
       refreshRecipeStockDatalist();
       const row = document.createElement('div');
       row.className = 'recipe-ing-row flex flex-col gap-1.5 p-2 rounded-[10px] border border-[var(--color-border-lip)] bg-[var(--color-canvas)] mb-1.5';
-      if (meta?.id) row.dataset.ingredientRowId = meta.id;
+      const isNewRow = meta?.isNew !== false;
+      row.dataset.isNewRow = isNewRow ? 'true' : 'false';
+      if (!isNewRow && meta?.id) row.dataset.ingredientRowId = meta.id;
       if (meta?.ingredientId) row.dataset.ingredientId = meta.ingredientId;
-      row.dataset.originalName = String(name ?? '');
+      row.dataset.originalName = isNewRow ? '' : String(meta?.originalName ?? name ?? '');
       if (meta?.amountText != null) row.dataset.amountText = meta.amountText;
       if (meta?.quantity != null) row.dataset.quantity = String(meta.quantity);
       if (meta?.unit != null) row.dataset.unit = meta.unit;
@@ -22586,6 +22668,8 @@
         .filter(Boolean);
       const ingredients = Array.from(document.querySelectorAll('#formRecipeIngList .recipe-ing-row')).map((row) => ({
         id: row.dataset.ingredientRowId || '',
+        isNew: row.dataset.isNewRow === 'true',
+        originalName: row.dataset.originalName || '',
         name: row.querySelector('.recipe-ing-name')?.value || '',
         qty: row.querySelector('.recipe-ing-qty')?.value || '',
         unit: row.querySelector('.recipe-ing-unit')?.value || 'GRAM',
@@ -22637,6 +22721,7 @@
         if (ingHost) {
           ingHost.replaceChildren();
           draft.ingredients.forEach((i) => {
+            const isNew = typeof i.isNew === 'boolean' ? i.isNew : !i.id;
             const isFree = i.unit === '适量' || i.unit === '少许';
             const customText = String(i.customAmountText || '').trim();
             const isCustom = i.unit === V3_CUSTOM_AMOUNT_UNIT || Boolean(customText);
@@ -22644,7 +22729,9 @@
               ? (customText || (i.unit && i.unit !== V3_CUSTOM_AMOUNT_UNIT ? i.unit : ''))
               : (isFree ? i.unit : (i.qty ? `${i.qty}${v3UnitLabel(i.unit)}` : ''));
             addRecipeIngRow(i.name || '', rawAmount, {
-              id: i.id || undefined,
+              id: isNew ? undefined : (i.id || undefined),
+              isNew,
+              originalName: isNew ? '' : (i.originalName ?? i.name ?? ''),
               ingredientId: i.ingredientId || null,
               quantity: !isCustom && !isFree && i.qty ? Number(i.qty) : null,
               unit: !isCustom && !isFree ? i.unit : null,

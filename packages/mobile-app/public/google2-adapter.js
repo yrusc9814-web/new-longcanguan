@@ -7407,6 +7407,58 @@
   function wireLegacyEntryPoints() {
     const modal = window.BentoModal;
     if (!modal || typeof modal.open !== 'function' || modal.__google2Wired) return;
+    const RECORD_TYPE_ALL_OPTIONS = ['自烹', '外卖', '堂食'];
+    function applyRecordFormTypeOptions(allowedTypes, selectedType) {
+      if (typeof window.setRecordTypeOptions === 'function') {
+        window.setRecordTypeOptions(allowedTypes, selectedType);
+        return;
+      }
+      const select = document.getElementById('formRecordType');
+      if (!select) return;
+      const source =
+        Array.isArray(allowedTypes) && allowedTypes.length > 0
+          ? allowedTypes
+          : RECORD_TYPE_ALL_OPTIONS;
+      const allowed = RECORD_TYPE_ALL_OPTIONS.filter((label) => source.includes(label));
+      const options = allowed.length > 0 ? allowed : RECORD_TYPE_ALL_OPTIONS;
+      const frag = document.createDocumentFragment();
+      options.forEach((label) => {
+        const option = document.createElement('option');
+        option.value = label;
+        option.textContent = label;
+        frag.appendChild(option);
+      });
+      select.replaceChildren(frag);
+      const selected = options.includes(selectedType) ? selectedType : options[0];
+      if (selected) select.value = selected;
+    }
+    function resolveStoreCheckinTypePlan(context) {
+      if (typeof window.resolveStoreCheckinRecordTypePlan === 'function') {
+        return window.resolveStoreCheckinRecordTypePlan(context);
+      }
+      if (!context || typeof context !== 'object') return null;
+      const store =
+        context.storeId != null ? window.BentoService?.stores?.getById?.(context.storeId) : null;
+      const supportsTakeout =
+        typeof context.supportsTakeout === 'boolean'
+          ? context.supportsTakeout
+          : store?.supportsTakeout === true;
+      const supportsDineIn =
+        typeof context.supportsDineIn === 'boolean'
+          ? context.supportsDineIn
+          : store?.supportsDineIn === true;
+      const takeoutPreferred =
+        context.storeType === 'TAKEOUT' || context.channel === 'TAKEOUT';
+      if (supportsTakeout && !supportsDineIn) return { options: ['外卖'], selected: '外卖' };
+      if (supportsDineIn && !supportsTakeout) return { options: ['堂食'], selected: '堂食' };
+      if (supportsTakeout && supportsDineIn) {
+        return {
+          options: ['外卖', '堂食'],
+          selected: takeoutPreferred ? '外卖' : '堂食',
+        };
+      }
+      return null;
+    }
     // 快捷消耗按钮已改为按单位维度动态生成（setupIngredientDetail 内绑定闭包），
     // 这里只兜底「全部用完」，静态 100g/250g 不再作为唯一入口。
     const consumeAll = document.getElementById('ingredientDetailConsume-all');
@@ -7644,6 +7696,7 @@
         document.getElementById('formRecordId')?.setAttribute('value', '');
         const slot = document.getElementById('formRecordSlot');
         if (slot) slot.value = '';
+        applyRecordFormTypeOptions(RECORD_TYPE_ALL_OPTIONS, '自烹');
         if (typeof window.renderRecordCookDeductionPreview === 'function') {
           window.renderRecordCookDeductionPreview(recipe.id);
         }
@@ -7658,15 +7711,23 @@
             st.name ||
             '';
         }
-        const typeEl = document.getElementById('formRecordType');
-        if (typeEl) {
-          typeEl.value = recordFormContext.storeType === 'TAKEOUT' ? '外卖' : '堂食';
+        const plan = resolveStoreCheckinTypePlan(recordFormContext);
+        if (plan) {
+          applyRecordFormTypeOptions(plan.options, plan.selected);
+        } else {
+          applyRecordFormTypeOptions(
+            RECORD_TYPE_ALL_OPTIONS,
+            recordFormContext.storeType === 'TAKEOUT' ? '外卖' : '堂食',
+          );
         }
         modal.__google2CookContext = recordFormContext;
         document.getElementById('formRecordId')?.setAttribute('value', '');
         if (typeof window.renderRecordCookDeductionPreview === 'function') {
           window.renderRecordCookDeductionPreview(null);
         }
+      } else if (name === 'recordForm') {
+        const currentType = document.getElementById('formRecordType')?.value || '自烹';
+        applyRecordFormTypeOptions(RECORD_TYPE_ALL_OPTIONS, currentType);
       }
       return result;
     };
@@ -7693,6 +7754,7 @@
           recordFormContext = null;
           modal.__google2CookContext = null;
           resetRecordPhotoState([]);
+          applyRecordFormTypeOptions(RECORD_TYPE_ALL_OPTIONS, '自烹');
         }
         return result;
       };
@@ -7787,29 +7849,36 @@
                         const unitNode = row.querySelector('.recipe-ing-unit');
                         const amount = row.querySelector('.recipe-ing-amount')?.value.trim() || '';
                         // 行身份优先：ingredientRowId 是菜谱食材行自身 ID，与库存 ingredientId 语义不同
-                        // （两个 ID 可以不同）。旧行查找先按行自身 ID 精确匹配，再按库存 ID 兜底，
-                        // 最后仅按原始名称兼容旧行；新增行不按位置继承已删除行的 ingredientId/flags。
-                        const old =
-                          (row.dataset.ingredientRowId
-                            ? existing?.ingredients?.find(
-                                (ingredient) => ingredient.id === row.dataset.ingredientRowId,
-                              )
-                            : undefined) ??
-                          (row.dataset.ingredientId
-                            ? existing?.ingredients?.find(
-                                (ingredient) =>
-                                  (ingredient.id ?? ingredient.ingredientId) ===
-                                  row.dataset.ingredientId,
-                              )
-                            : undefined) ??
-                          (row.dataset.originalName
-                            ? existing?.ingredients?.find(
-                                (ingredient) =>
-                                  String(
-                                    ingredient.name ?? ingredient.originalName ?? '',
-                                  ).trim() === row.dataset.originalName,
-                              )
-                            : undefined);
+                        // （两个 ID 可以不同）。新增行严禁按同名或 ingredientId 回退继承旧行的
+                        // optional / isPrimary；既有行只按行自身 ID 精确匹配，命中不到时不跨行误配。
+                        // 仅兼容无行 ID 且非新增的旧行：才按库存 ID、原始名称兜底匹配。
+                        const isNewRow = row.dataset.isNewRow === 'true';
+                        const rowId = row.dataset.ingredientRowId;
+                        let old;
+                        if (isNewRow) {
+                          old = undefined;
+                        } else if (rowId) {
+                          old = existing?.ingredients?.find(
+                            (ingredient) => ingredient.id === rowId,
+                          );
+                        } else {
+                          old =
+                            (row.dataset.ingredientId
+                              ? existing?.ingredients?.find(
+                                  (ingredient) =>
+                                    (ingredient.id ?? ingredient.ingredientId) ===
+                                    row.dataset.ingredientId,
+                                )
+                              : undefined) ??
+                            (row.dataset.originalName
+                              ? existing?.ingredients?.find(
+                                  (ingredient) =>
+                                    String(
+                                      ingredient.name ?? ingredient.originalName ?? '',
+                                    ).trim() === row.dataset.originalName,
+                                )
+                              : undefined);
+                        }
                         const oldName = String(
                           row.dataset.originalName ?? old?.name ?? old?.originalName ?? '',
                         ).trim();
@@ -7890,7 +7959,7 @@
                           };
                         }
                         // 未改动的行原样沿用后端既有数量/单位（后端枚举 OTHER 等无法从展示文案反推，避免静默丢失）。
-                        // 新增行没有 originalName，绝不按位置继承被删除旧行的身份与 flags。
+                        // 新增行带 isNewRow 标记且没有 originalName，绝不按位置继承被删除旧行的身份与 flags。
                         if (old && amount === (old.amount ?? '')) {
                           return {
                             ingredientId: resolvedIngredientId,

@@ -8856,6 +8856,676 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(res.clearedUnit).toEqual(['食材用量单位', '青椒的用量单位']);
     expect(res.clearedQty).toBe('食材用量数值');
   }, 120000);
+
+  it('T-009 AC1 店铺打卡/普通打卡/菜谱记做过/编辑记录 #formRecordType 仅含允许渠道且提交类型正确', async () => {
+    if (!requireRuntime()) return;
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+
+    interface T9TypeSelect {
+      title: string;
+      options: string[];
+      texts: string[];
+      selected: string;
+    }
+    interface T9RecordBody {
+      sourceType: string;
+      title: string;
+      items: Array<{ itemType: string; storeId?: string | null; customName?: string | null }>;
+    }
+    interface T9Ac1Result {
+      takeout: T9TypeSelect;
+      dinein: T9TypeSelect;
+      dualTakeout: T9TypeSelect;
+      dualDineIn: T9TypeSelect;
+      generic: T9TypeSelect;
+      cook: T9TypeSelect;
+      edit: T9TypeSelect;
+      requests: T9RecordBody[];
+      cookRequests: T9RecordBody[];
+      cookModalClosed: boolean;
+    }
+
+    const res = await chrome!.ws.evaluate<T9Ac1Result>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const waitUntil = async (check, timeout = 3000) => {
+        const start = performance.now();
+        while (performance.now() - start < timeout) {
+          if (check()) return true;
+          await wait(30);
+        }
+        return false;
+      };
+      window.BentoService.tools.data = [];
+      window.BentoService.pantry.data = [];
+      window.BentoService.plans.data = [];
+      window.BentoService.records.data = [
+        {
+          id: 't9-rec-edit',
+          date: '2026-12-20',
+          recordDate: '2026-12-20',
+          slot: '晚餐',
+          mealType: 'DINNER',
+          type: '外卖',
+          sourceType: 'TAKEOUT',
+          title: '旧外卖记录',
+          rating: 4,
+          notes: '',
+          photos: [],
+          items: [],
+          status: 'CONFIRMED',
+          version: 1
+        }
+      ];
+      window.BentoService.recipes.data = [
+        {
+          id: 't9-recipe',
+          name: 'T9 测试菜谱',
+          category: '快手家常',
+          icon: '🍳',
+          cookTimeMinutes: 15,
+          difficulty: '简单',
+          favorite: false,
+          version: 1,
+          ingredients: [],
+          steps: [],
+          tools: []
+        }
+      ];
+      window.BentoService.stores.data = [
+        {
+          id: 't9-st-takeout',
+          name: '仅外卖 T9 铺',
+          category: '烧烤',
+          price: 35,
+          supportsTakeout: true,
+          supportsDineIn: false,
+          address: '',
+          menuItems: [],
+          favorite: false,
+          version: 1
+        },
+        {
+          id: 't9-st-dinein',
+          name: '仅堂食 T9 馆',
+          category: '面食',
+          price: 28,
+          supportsTakeout: false,
+          supportsDineIn: true,
+          address: '老街 9 号',
+          menuItems: [],
+          favorite: false,
+          version: 1
+        },
+        {
+          id: 't9-st-dual',
+          name: '双渠道 T9 食堂',
+          category: '家常',
+          price: 45,
+          supportsTakeout: true,
+          supportsDineIn: true,
+          address: '新街 9 号',
+          menuItems: [],
+          favorite: false,
+          version: 1
+        }
+      ];
+      const requests = [];
+      const cookRequests = [];
+      const originalFetch = window.fetch;
+      window.fetch = async (input, init) => {
+        const raw = typeof input === 'string' ? input : String((input && input.url) || '');
+        const method = String((init && init.method) || 'GET').toUpperCase();
+        if (method === 'POST' && raw.includes('/api/v1/records')) {
+          const body = JSON.parse(String((init && init.body) || '{}'));
+          requests.push(body);
+          const dto = {
+            id: 'rec-t9-' + requests.length,
+            recordDate: body.recordDate || '2026-12-24',
+            mealType: body.mealType || 'LUNCH',
+            sourceType: body.sourceType,
+            status: 'CONFIRMED',
+            title: body.title || '',
+            rating: body.rating == null ? null : body.rating,
+            notes: body.notes || null,
+            photos: body.photos || [],
+            items: (body.items || []).map((item, idx) => ({
+              ...item,
+              id: 'item-t9-' + requests.length + '-' + idx,
+              customName: item.customName || null
+            })),
+            version: 1
+          };
+          return new Response(JSON.stringify({ success: true, data: dto, error: null }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' }
+          });
+        }
+        if (method === 'POST' && raw.includes('/api/v1/recipes/t9-recipe/cook-checkin')) {
+          const body = JSON.parse(String((init && init.body) || '{}'));
+          cookRequests.push(body);
+          const record = {
+            id: 'rec-t9-cook',
+            recordDate: body.recordDate || '2026-12-24',
+            mealType: body.mealType || 'LUNCH',
+            sourceType: body.sourceType,
+            status: 'CONFIRMED',
+            title: body.title || '',
+            rating: body.rating == null ? null : body.rating,
+            notes: body.notes || null,
+            photos: body.photos || [],
+            items: [],
+            version: 1
+          };
+          return new Response(JSON.stringify({ success: true, data: { record }, error: null }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' }
+          });
+        }
+        return originalFetch(input, init);
+      };
+      const readTypeSelect = () => {
+        const select = document.getElementById('formRecordType');
+        return {
+          title: document.getElementById('formRecordTitle').value,
+          options: Array.from(select.options).map((o) => o.value),
+          texts: Array.from(select.options).map((o) => (o.textContent || '').trim()),
+          selected: select.value
+        };
+      };
+      const openStoreCheckin = async (storeId, expectedName) => {
+        await window.BentoModal.open('storeDetail', storeId);
+        await wait(180);
+        const button = document.querySelector(
+          '#modalStoreDetail button[onclick="openStoreCheckinFromDetail()"]'
+        );
+        if (button) button.click();
+        await waitUntil(() => {
+          const modal = document.getElementById('modalRecordForm');
+          return (
+            modal &&
+            !modal.classList.contains('hidden') &&
+            document.getElementById('formRecordTitle').value === expectedName
+          );
+        });
+        await wait(80);
+        return readTypeSelect();
+      };
+      const submitCurrentRecord = async () => {
+        const form = document.querySelector('#modalRecordForm form');
+        form.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+        await waitUntil(() =>
+          document.getElementById('modalRecordForm').classList.contains('hidden')
+        );
+        await wait(80);
+      };
+      const closeTop = async () => {
+        window.BentoModal.close(true);
+        await wait(120);
+      };
+
+      // 1) 纯外卖店：原生 select 只能有「外卖」，提交 TAKEOUT + STORE 关联
+      window.setOrderSegment('takeout');
+      const takeout = await openStoreCheckin('t9-st-takeout', '仅外卖 T9 铺');
+      await submitCurrentRecord();
+      await closeTop();
+
+      // 2) 纯堂食店：原生 select 只能有「堂食」，提交 DINE_IN + STORE 关联
+      window.setOrderSegment('dinein');
+      const dinein = await openStoreCheckin('t9-st-dinein', '仅堂食 T9 馆');
+      await submitCurrentRecord();
+      await closeTop();
+
+      // 3) 双渠道店外卖上下文：只有外卖/堂食两项，改选堂食后按选择落库
+      window.setOrderSegment('takeout');
+      const dualTakeout = await openStoreCheckin('t9-st-dual', '双渠道 T9 食堂');
+      document.getElementById('formRecordType').value = '堂食';
+      await submitCurrentRecord();
+      await closeTop();
+
+      // 4) 双渠道店堂食上下文：改选外卖后按选择落库
+      window.setOrderSegment('dinein');
+      const dualDineIn = await openStoreCheckin('t9-st-dual', '双渠道 T9 食堂');
+      document.getElementById('formRecordType').value = '外卖';
+      await submitCurrentRecord();
+      await closeTop();
+
+      // 5) 关闭店铺打卡后普通自由打卡：必须恢复完整三项并默认自烹
+      window.setOrderSegment('takeout');
+      await openStoreCheckin('t9-st-dual', '双渠道 T9 食堂');
+      window.BentoModal.close(true);
+      await wait(120);
+      window.BentoModal.close(true);
+      await wait(120);
+      await window.BentoModal.open('recordForm');
+      await wait(150);
+      const generic = readTypeSelect();
+      document.getElementById('formRecordTitle').value = '普通自烹记录';
+      await submitCurrentRecord();
+      await closeTop();
+
+      // 6) 菜谱「记做过」：完整三项并默认自烹，提交走 cook-checkin
+      await window.BentoService.recipes.cookCheckin('t9-recipe');
+      await waitUntil(() => {
+        const modal = document.getElementById('modalRecordForm');
+        return (
+          modal &&
+          !modal.classList.contains('hidden') &&
+          document.getElementById('formRecordTitle').value === 'T9 测试菜谱'
+        );
+      });
+      await wait(100);
+      const cook = readTypeSelect();
+      await submitCurrentRecord();
+      await waitUntil(() => cookRequests.length >= 1, 3000);
+      const cookModalClosed = document
+        .getElementById('modalRecordForm')
+        .classList.contains('hidden');
+      await closeTop();
+
+      // 7) 编辑已有打卡记录：完整三项并按原类型回显
+      await window.BentoModal.open('recordForm', 't9-rec-edit');
+      await wait(150);
+      const edit = readTypeSelect();
+      await closeTop();
+
+      window.fetch = originalFetch;
+      return {
+        takeout,
+        dinein,
+        dualTakeout,
+        dualDineIn,
+        generic,
+        cook,
+        edit,
+        requests,
+        cookRequests,
+        cookModalClosed
+      };
+    })()`);
+
+    expect(res.takeout.title, '纯外卖店必须预填店名').toBe('仅外卖 T9 铺');
+    expect(res.takeout.options, '纯外卖店原生 select 只能有「外卖」一项').toEqual(['外卖']);
+    expect(res.takeout.texts, '纯外卖店 option 文本只能有「外卖」').toEqual(['外卖']);
+    expect(res.takeout.selected, '纯外卖店选中项必须为外卖').toBe('外卖');
+
+    expect(res.dinein.title, '纯堂食店必须预填店名').toBe('仅堂食 T9 馆');
+    expect(res.dinein.options, '纯堂食店原生 select 只能有「堂食」一项').toEqual(['堂食']);
+    expect(res.dinein.texts, '纯堂食店 option 文本只能有「堂食」').toEqual(['堂食']);
+    expect(res.dinein.selected, '纯堂食店选中项必须为堂食').toBe('堂食');
+
+    expect(res.dualTakeout.options, '双渠道店外卖上下文只能有外卖/堂食').toEqual(['外卖', '堂食']);
+    expect(res.dualTakeout.texts, '双渠道店 option 文本绝不含自烹').toEqual(['外卖', '堂食']);
+    expect(res.dualTakeout.selected, '双渠道店外卖上下文默认选中外卖').toBe('外卖');
+
+    expect(res.dualDineIn.options, '双渠道店堂食上下文只能有外卖/堂食').toEqual(['外卖', '堂食']);
+    expect(res.dualDineIn.texts).toEqual(['外卖', '堂食']);
+    expect(res.dualDineIn.selected, '双渠道店堂食上下文默认选中堂食').toBe('堂食');
+
+    expect(res.generic.options, '普通自由打卡必须完整恢复三项').toEqual(['自烹', '外卖', '堂食']);
+    expect(res.generic.texts).toEqual(['自烹', '外卖', '堂食']);
+    expect(res.generic.selected, '普通自由打卡默认自烹').toBe('自烹');
+
+    expect(res.cook.options, '菜谱记做过必须完整恢复三项').toEqual(['自烹', '外卖', '堂食']);
+    expect(res.cook.texts).toEqual(['自烹', '外卖', '堂食']);
+    expect(res.cook.selected, '菜谱记做过默认自烹').toBe('自烹');
+
+    expect(res.edit.options, '编辑已有记录必须完整恢复三项').toEqual(['自烹', '外卖', '堂食']);
+    expect(res.edit.texts).toEqual(['自烹', '外卖', '堂食']);
+    expect(res.edit.selected, '编辑已有记录按原类型回显外卖').toBe('外卖');
+
+    expect(res.requests, '四次店铺提交 + 一次普通提交').toHaveLength(5);
+    expect(res.requests[0], '纯外卖店提交').toMatchObject({
+      sourceType: 'TAKEOUT',
+      title: '仅外卖 T9 铺',
+      items: [{ itemType: 'STORE', storeId: 't9-st-takeout' }],
+    });
+    expect(res.requests[1], '纯堂食店提交').toMatchObject({
+      sourceType: 'DINE_IN',
+      title: '仅堂食 T9 馆',
+      items: [{ itemType: 'STORE', storeId: 't9-st-dinein' }],
+    });
+    expect(res.requests[2], '双渠道店外卖上下文改选堂食后提交').toMatchObject({
+      sourceType: 'DINE_IN',
+      title: '双渠道 T9 食堂',
+      items: [{ itemType: 'STORE', storeId: 't9-st-dual' }],
+    });
+    expect(res.requests[3], '双渠道店堂食上下文改选外卖后提交').toMatchObject({
+      sourceType: 'TAKEOUT',
+      title: '双渠道 T9 食堂',
+      items: [{ itemType: 'STORE', storeId: 't9-st-dual' }],
+    });
+    expect(res.requests[4], '普通自由打卡提交 HOMEMADE 且不串写店铺上下文').toMatchObject({
+      sourceType: 'HOMEMADE',
+      title: '普通自烹记录',
+      items: [{ itemType: 'CUSTOM' }],
+    });
+    expect(res.requests[4]!.items[0]!.storeId ?? null, '普通自由打卡不得携带门店 ID').toBeNull();
+
+    expect(res.cookRequests, '菜谱记做过必须请求 cook-checkin').toHaveLength(1);
+    expect(res.cookRequests[0]!.sourceType, '菜谱记做过提交 HOMEMADE').toBe('HOMEMADE');
+    expect(res.cookModalClosed, '菜谱记做过提交后必须关闭弹窗').toBe(true);
+  }, 180000);
+
+  it('T-009 AC2 菜谱新增行 identity 标记与草稿恢复不污染旧行 optional/isPrimary', async () => {
+    if (!requireRuntime()) return;
+    await setDeviceMetrics(360, 800, true, 2);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+
+    interface T9SavedIng {
+      name: string;
+      quantity: number | null;
+      unit: string | null;
+      amountText: string | null;
+      optional: boolean;
+      isPrimary: boolean;
+    }
+    interface T9DraftIng {
+      id: string;
+      name: string;
+      qty: string;
+      unit: string;
+      isNew: boolean;
+      originalName: string;
+      optional: boolean;
+      isPrimary: boolean;
+    }
+    interface T9RestoredRow {
+      rowId: string;
+      isNewRow: string;
+      originalName: string;
+      name: string;
+      qty: string;
+      unit: string;
+      optional: string;
+      isPrimary: string;
+    }
+    interface T9Ac2Result {
+      controlIngredients: T9SavedIng[];
+      draftIngredients: T9DraftIng[];
+      restoredRows: T9RestoredRow[];
+      restoredIngredients: T9SavedIng[];
+    }
+
+    const res = await chrome!.ws.evaluate<T9Ac2Result>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const waitUntil = async (check, timeout = 3000) => {
+        const start = performance.now();
+        while (performance.now() - start < timeout) {
+          if (check()) return true;
+          await wait(30);
+        }
+        return false;
+      };
+      const makeBaseRecipe = () => ({
+        id: 'r-t9-dupe',
+        name: '双豆腐草稿反例',
+        category: '快手家常',
+        icon: '🍳',
+        cookTimeMinutes: 20,
+        difficulty: '简单',
+        favorite: false,
+        version: 2,
+        ingredients: [
+          {
+            id: 'ri-t9-primary',
+            ingredientId: null,
+            name: '豆腐',
+            amount: '30g',
+            quantity: 30,
+            unit: 'GRAM',
+            amountText: null,
+            optional: false,
+            isPrimary: true
+          },
+          {
+            id: 'ri-t9-optional',
+            ingredientId: null,
+            name: '豆腐',
+            amount: '45g',
+            quantity: 45,
+            unit: 'GRAM',
+            amountText: null,
+            optional: true,
+            isPrimary: false
+          }
+        ],
+        steps: [],
+        tools: []
+      });
+      window.BentoService.tools.data = [];
+      window.BentoService.pantry.data = [];
+      window.BentoService.recipes.data = [makeBaseRecipe()];
+      window.DafanFormDrafts?.clear?.('edit_RECIPE_r-t9-dupe');
+      window.DafanFormDrafts?.clear?.('recipeForm');
+      const captured = [];
+      const originalFetch = window.fetch;
+      const makeDto = (body, version) => ({
+        id: 'r-t9-dupe',
+        name: body.name,
+        category: body.category ?? null,
+        imagePath: null,
+        ingredientsText: null,
+        cookingTimeMinutes: body.cookingTimeMinutes ?? null,
+        difficulty: body.difficulty ?? null,
+        spicyLevel: null,
+        servings: null,
+        calories: body.calories ?? null,
+        sourceNote: null,
+        notes: null,
+        favorite: false,
+        enabledForRecommendation: true,
+        version,
+        ingredients: (body.ingredients || []).map((ing, idx) => ({
+          id: 'ri-t9-saved-' + captured.length + '-' + idx,
+          ingredientId: ing.ingredientId ?? null,
+          ingredientNameSnapshot: ing.name,
+          quantity: ing.quantity ?? null,
+          unit: ing.unit ?? null,
+          amountText: ing.amountText ?? null,
+          optional: !!ing.optional,
+          isPrimary: !!ing.isPrimary,
+          sortOrder: idx
+        })),
+        steps: [],
+        tags: [],
+        mealTypes: [],
+        mealRoles: [],
+        tools: []
+      });
+      window.fetch = async (input, init) => {
+        const raw = typeof input === 'string' ? input : String((input && input.url) || '');
+        const method = String((init && init.method) || 'GET').toUpperCase();
+        if (method === 'PUT' && raw.includes('/recipes/r-t9-dupe')) {
+          const body = JSON.parse(String((init && init.body) || '{}'));
+          captured.push(body);
+          return new Response(
+            JSON.stringify({ success: true, data: makeDto(body, captured.length + 2), error: null }),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        return originalFetch(input, init);
+      };
+      const openRecipe = async () => {
+        await window.BentoModal.open('recipeForm', 'r-t9-dupe');
+        await wait(220);
+      };
+      const removeSecondRow = () => {
+        const rows = Array.from(document.querySelectorAll('#formRecipeIngList .recipe-ing-row'));
+        if (rows[1]) rows[1].remove();
+        document.getElementById('modalRecipeForm').dispatchEvent(
+          new Event('input', { bubbles: true })
+        );
+      };
+      const addTofu80g = () => {
+        window.addRecipeIngRow();
+        const rows = Array.from(document.querySelectorAll('#formRecipeIngList .recipe-ing-row'));
+        const row = rows[rows.length - 1];
+        const nameInput = row.querySelector('.recipe-ing-name');
+        nameInput.value = '豆腐';
+        nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+        nameInput.dispatchEvent(new Event('change', { bubbles: true }));
+        const qtyInput = row.querySelector('.recipe-ing-qty');
+        qtyInput.value = '80';
+        qtyInput.dispatchEvent(new Event('input', { bubbles: true }));
+        const unitSelect = row.querySelector('.recipe-ing-unit');
+        unitSelect.value = 'GRAM';
+        unitSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      };
+      const submitRecipe = async (target) => {
+        document
+          .querySelector('#modalRecipeForm form')
+          .dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+        await waitUntil(
+          () =>
+            captured.length >= target &&
+            document.getElementById('modalRecipeForm').classList.contains('hidden'),
+          4000
+        );
+        await wait(80);
+      };
+      const readSaved = (body) =>
+        (body.ingredients || []).map((i) => ({
+          name: i.name,
+          quantity: i.quantity,
+          unit: i.unit,
+          amountText: i.amountText ?? null,
+          optional: i.optional,
+          isPrimary: i.isPrimary
+        }));
+
+      // 1) 对照组：删掉同名可选行，新增豆腐 80g 后直接保存
+      await openRecipe();
+      removeSecondRow();
+      addTofu80g();
+      await submitRecipe(1);
+      const controlIngredients = readSaved(captured[0]);
+      await wait(350);
+      window.DafanFormDrafts?.clear?.('edit_RECIPE_r-t9-dupe');
+      window.DafanFormDrafts?.clear?.('recipeForm');
+      window.BentoService.recipes.data = [makeBaseRecipe()];
+
+      // 2) 草稿恢复反例：同样编辑后等草稿落盘，关闭保留草稿再重开恢复
+      await openRecipe();
+      removeSecondRow();
+      addTofu80g();
+      await waitUntil(() => {
+        const d = window.DafanFormDrafts?.get?.('edit_RECIPE_r-t9-dupe');
+        return Boolean(
+          d &&
+            Array.isArray(d.ingredients) &&
+            d.ingredients.length === 2 &&
+            d.ingredients[1].name === '豆腐' &&
+            d.ingredients[1].isNew === true
+        );
+      }, 3000);
+      const draft = window.DafanFormDrafts?.get?.('edit_RECIPE_r-t9-dupe') || {};
+      const draftIngredients = (draft.ingredients || []).map((i) => ({
+        id: i.id,
+        name: i.name,
+        qty: i.qty,
+        unit: i.unit,
+        isNew: i.isNew,
+        originalName: i.originalName,
+        optional: i.optional,
+        isPrimary: i.isPrimary
+      }));
+      window.BentoModal.close();
+      await wait(150);
+      await openRecipe();
+      const restoredRows = Array.from(
+        document.querySelectorAll('#formRecipeIngList .recipe-ing-row')
+      ).map((row) => ({
+        rowId: row.dataset.ingredientRowId || '',
+        isNewRow: row.dataset.isNewRow || '',
+        originalName: row.dataset.originalName || '',
+        name: row.querySelector('.recipe-ing-name')?.value || '',
+        qty: row.querySelector('.recipe-ing-qty')?.value || '',
+        unit: row.querySelector('.recipe-ing-unit')?.value || '',
+        optional: row.dataset.optional || '',
+        isPrimary: row.dataset.isPrimary || ''
+      }));
+      await submitRecipe(2);
+      const restoredIngredients = readSaved(captured[1]);
+      window.DafanFormDrafts?.clear?.('edit_RECIPE_r-t9-dupe');
+      window.DafanFormDrafts?.clear?.('recipeForm');
+      window.fetch = originalFetch;
+      return { controlIngredients, draftIngredients, restoredRows, restoredIngredients };
+    })()`);
+
+    const expectedSaved: T9SavedIng[] = [
+      {
+        name: '豆腐',
+        quantity: 30,
+        unit: 'GRAM',
+        amountText: null,
+        optional: false,
+        isPrimary: true,
+      },
+      {
+        name: '豆腐',
+        quantity: 80,
+        unit: 'GRAM',
+        amountText: null,
+        optional: false,
+        isPrimary: false,
+      },
+    ];
+    expect(
+      res.controlIngredients,
+      '对照组直接保存：新增 80g 行不得继承首行 optional/isPrimary',
+    ).toEqual(expectedSaved);
+    expect(res.draftIngredients, '草稿配料项必须携带 isNew 与 originalName').toEqual([
+      {
+        id: 'ri-t9-primary',
+        name: '豆腐',
+        qty: '30',
+        unit: 'GRAM',
+        isNew: false,
+        originalName: '豆腐',
+        optional: false,
+        isPrimary: true,
+      },
+      {
+        id: '',
+        name: '豆腐',
+        qty: '80',
+        unit: 'GRAM',
+        isNew: true,
+        originalName: '',
+        optional: false,
+        isPrimary: false,
+      },
+    ]);
+    expect(res.restoredRows, '草稿恢复后旧行保留行身份、新增行必须标记 isNew').toEqual([
+      {
+        rowId: 'ri-t9-primary',
+        isNewRow: 'false',
+        originalName: '豆腐',
+        name: '豆腐',
+        qty: '30',
+        unit: 'GRAM',
+        optional: 'false',
+        isPrimary: 'true',
+      },
+      {
+        rowId: '',
+        isNewRow: 'true',
+        originalName: '',
+        name: '豆腐',
+        qty: '80',
+        unit: 'GRAM',
+        optional: 'false',
+        isPrimary: 'false',
+      },
+    ]);
+    expect(
+      res.restoredIngredients,
+      '草稿恢复后保存结果必须与对照组一致且不被首行 optional/isPrimary 污染',
+    ).toEqual(expectedSaved);
+  }, 120000);
 });
 
 describe.skipIf(!enableChromiumSuite)('Chromium 环境门禁', () => {
