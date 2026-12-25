@@ -1070,7 +1070,9 @@
       font-weight: 500;
       color: var(--color-ink);
       line-height: 1.38;
+      text-wrap: pretty;
     }
+    .nowrap-phrase { white-space: nowrap; }
     .pip-bubble strong { color: var(--color-apricot-ink); font-weight: 700; }
     .pip-bubble::before {
       content: "";
@@ -1825,19 +1827,19 @@
       position: absolute;
       left: 0;
       right: 0;
-      height: 28px;
+      height: clamp(36px, 15%, 56px);
       z-index: 46;
       pointer-events: none;
     }
     #page-wheel .wl-stage::before {
       top: 0;
-      background: linear-gradient(to bottom, var(--color-canvas) 8%, transparent);
-      border-radius: 16px 16px 0 0;
+      background: linear-gradient(to bottom, var(--color-canvas) 28%, transparent 100%);
+      border-radius: var(--radius-card) var(--radius-card) 0 0;
     }
     #page-wheel .wl-stage::after {
       bottom: 0;
-      background: linear-gradient(to top, var(--color-canvas) 8%, transparent);
-      border-radius: 0 0 16px 16px;
+      background: linear-gradient(to top, var(--color-canvas) 28%, transparent 100%);
+      border-radius: 0 0 var(--radius-card) var(--radius-card);
     }
     #page-wheel .wl-rotor {
       position: absolute;
@@ -1991,7 +1993,7 @@
     #page-wheel .wl-empty {
       position: absolute;
       inset: 0;
-      z-index: 4;
+      z-index: 48;
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -6880,6 +6882,7 @@
     .m5-empty-art { display:grid; place-items:center; color:var(--color-ink-tertiary); margin-bottom:2px; }
     .m5-empty-title { margin:0; font-size:15px; font-weight:600; color:var(--color-ink); }
     .m5-empty-desc { margin:0; font-size:12px; font-weight:400; line-height:1.5; color:var(--color-ink-secondary); }
+    .home-cold-start-card .m5-empty-desc { text-wrap: pretty; }
     .m5-empty-actions { display:flex; align-items:center; gap:10px; width:100%; margin-top:8px; }
     .m5-empty-actions > button { flex:1 1 0; min-width:0; min-height:44px; height:44px; padding:0 8px; font-size:14px; display:inline-flex; align-items:center; justify-content:center; white-space:nowrap; }
 
@@ -7080,6 +7083,13 @@
     .m5-shop-title-row { display:flex; align-items:center; gap:6px; min-width:0; }
     .m5-shop-title-row .m5-row-title { flex:1 1 auto; }
     .m5-shop-title-row .m5-state-chip { flex-shrink:0; }
+    /* T-011 备料清单专属作用域：无副标题条目垂直居中（不改共用基类） */
+    .m5-shop-main .m5-shop-copy { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+    .m5-shop-left { min-width: 0; flex: 1 1 auto; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
+    .m5-shop-meta-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
+    .m5-shop-source:empty { display: none; }
+    .m5-shop-right { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; justify-content: center; gap: 4px; }
+    .m5-list-card.is-archived .m5-shop-qty { color: var(--color-ink-tertiary); }
     .m5-list-card.is-archived:not(:active) { transform:translateY(2px); box-shadow:0 1px 0 var(--color-border-lip); }
     .m5-list-card.is-archived .m5-row-title { color:var(--color-ink-tertiary); text-decoration:line-through; }
     .m5-list-card.is-archived .m5-row-sub { color:var(--color-ink-tertiary); }
@@ -7866,9 +7876,13 @@
       -webkit-box-orient: vertical;
       -webkit-line-clamp: 2;
       overflow: hidden;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--color-ink);
       white-space: normal;
       overflow-wrap: break-word;
       line-height: 1.35;
+      text-wrap: pretty;
     }
     #fridgeExpiringActionBtn {
       background: var(--color-forest);
@@ -8303,6 +8317,7 @@
     .st-thumb > span { position: relative; z-index: 1; }
     .st-main { flex: 1; min-width: 0; }
     .st-meta { line-height: 1.4; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
+    .st-meta-lead:not(:last-child) { margin-right: 8px; }
     .st-hours { display: inline-flex; align-items: center; gap: 4px; vertical-align: baseline; line-height: 1.35; }
     .st-hours .m5-meta-icon { flex-shrink: 0; }
     .st-hours-text { min-width: 0; overflow-wrap: anywhere; }
@@ -10513,7 +10528,7 @@
             <label class="m4-section-title">
               <span class="m4-title-icon" aria-hidden="true" data-dafan-icon="camera" data-dafan-icon-size="14"></span>成品封面图
             </label>
-            <span class="m4-section-caption whitespace-normal">可选 · JPG / PNG / WEBP · ≤ 8MB</span>
+            <span class="m4-section-caption whitespace-normal">可选 · 手机常见照片就行（单张 ≤ 8MB）</span>
             <div class="cover-upload-card" id="recipeCoverUploadCard">
               <input type="file" id="recipeCoverFileInput" accept="image/jpeg,image/png,image/webp" class="hidden" />
               <div id="recipeCoverPreview" class="cover-upload-preview">
@@ -10642,7 +10657,7 @@
             <label class="m4-section-title">
               <span class="m4-title-icon" aria-hidden="true" data-dafan-icon="camera" data-dafan-icon-size="14"></span>店铺封面图（单张）
             </label>
-            <span class="m4-section-caption whitespace-normal">可选 · JPG / PNG / WEBP · ≤ 8MB</span>
+            <span class="m4-section-caption whitespace-normal">可选 · 手机常见照片就行（单张 ≤ 8MB）</span>
             <div class="cover-upload-card" id="storeCoverUploadCard">
               <input type="file" id="storeCoverFileInput" accept="image/jpeg,image/png,image/webp" class="hidden" />
               <div id="storeCoverPreview" class="cover-upload-preview">
@@ -16725,14 +16740,11 @@
         if (store.rating != null && store.rating !== '') metaParts.push(`★ ${store.rating}`);
         if (eatenCount > 0) metaParts.push(`${isDineInView ? '吃过' : '点过'} ${eatenCount} 次`);
         const hoursText = store.hours == null ? '' : String(store.hours).trim();
-        const metaEl = createDomElement(
-          'p',
-          'st-meta text-[11px] text-[var(--color-ink-tertiary)] m-0 mt-0.5',
-          metaParts.join(' · ') || (isDineInView ? '到店堂食' : '品质外卖')
-        );
+        const metaEl = createDomElement('p', 'st-meta text-[11px] text-[var(--color-ink-tertiary)] m-0 mt-0.5');
+        const metaLead = createDomElement('span', 'st-meta-lead', metaParts.join(' · ') || (isDineInView ? '到店堂食' : '品质外卖'));
+        metaEl.append(metaLead);
         if (hoursText) {
           // 营业时间并入品类/评分行：inline-flex 保持在同一段落内自然换行
-          metaEl.append(document.createTextNode(' · '));
           const hoursInline = createDomElement('span', 'st-hours text-[11px] text-[var(--color-ink-tertiary)]');
           hoursInline.append(createM5Icon('m5-meta-icon', 'clock', 12), createDomElement('span', 'st-hours-text', hoursText));
           metaEl.append(hoursInline);
@@ -17077,22 +17089,72 @@
       const expBannerText = document.getElementById('fridgeExpiringBannerText');
       const expActionBtn = document.getElementById('fridgeExpiringActionBtn');
       if (expBanner && expBannerText) {
-        const formatExpiringName = (p) => {
-          const d = Number(p.expireDaysLeft);
-          return d === 0 ? `${p.name} 今天到期` : `${p.name} 剩 ${d} 天`;
+        const appendFoodName = (frag, name) => {
+          const label = String(name || '');
+          if (label.length <= 6) {
+            const span = createDomElement('span', 'nowrap-phrase');
+            span.textContent = label;
+            frag.append(span);
+          } else {
+            frag.append(document.createTextNode(label));
+          }
         };
-        const expiredDetail = expiredList
-          .slice(0, 2)
-          .map((p) => `${p.name} 已过期 ${Math.abs(Number(p.expireDaysLeft))} 天`)
-          .join('、');
+        const appendFoodStatus = (frag, text) => {
+          frag.append(document.createTextNode(' '));
+          const span = createDomElement('span', 'nowrap-phrase');
+          span.textContent = text;
+          frag.append(span);
+        };
+        const foodFrag = (p) => {
+          const d = Number(p.expireDaysLeft);
+          const frag = document.createDocumentFragment();
+          appendFoodName(frag, p.name);
+          appendFoodStatus(frag, d === 0 ? '今天到期' : `剩 ${d} 天`);
+          return frag;
+        };
+        const expiredFoodFrag = (p) => {
+          const frag = document.createDocumentFragment();
+          appendFoodName(frag, p.name);
+          appendFoodStatus(frag, `已过期 ${Math.abs(Number(p.expireDaysLeft))} 天`);
+          return frag;
+        };
+        const appendJoinedFoods = (target, list, makeFrag) => {
+          list.forEach((p, i) => {
+            if (i > 0) target.append(document.createTextNode('、'));
+            target.append(makeFrag(p));
+          });
+        };
         if (expiringList.length > 0) {
-          const names = expiringList.slice(0, 2).map(formatExpiringName).join('、');
-          const expiredSuffix = expiredList.length > 0 ? `；另有${expiredList.length}样已过期，请检查处理` : '';
-          expBannerText.textContent = `临期优先：${names}${expiringList.length > 2 ? ` 等${expiringList.length}样` : ''}${expiredSuffix}`;
+          const frag = document.createDocumentFragment();
+          frag.append(document.createTextNode('临期优先：'));
+          appendJoinedFoods(frag, expiringList.slice(0, 2), foodFrag);
+          if (expiringList.length > 2) {
+            frag.append(document.createTextNode(' '));
+            const moreSpan = createDomElement('span', 'nowrap-phrase');
+            moreSpan.textContent = `等 ${expiringList.length} 样`;
+            frag.append(moreSpan);
+          }
+          if (expiredList.length > 0) {
+            frag.append(document.createTextNode('；'));
+            const otherSpan = createDomElement('span', 'nowrap-phrase');
+            otherSpan.textContent = `另有 ${expiredList.length} 样`;
+            frag.append(otherSpan);
+            frag.append(document.createTextNode('已过期，请检查处理'));
+          }
+          expBannerText.replaceChildren(frag);
           if (expActionBtn) expActionBtn.textContent = '去吃掉 →';
           expBanner.classList.remove('hidden');
         } else if (expiredList.length > 0) {
-          expBannerText.textContent = `已过期，请检查处理：${expiredDetail}${expiredList.length > 2 ? ` 等${expiredList.length}样` : ''}`;
+          const frag = document.createDocumentFragment();
+          frag.append(document.createTextNode('已过期，请检查处理：'));
+          appendJoinedFoods(frag, expiredList.slice(0, 2), expiredFoodFrag);
+          if (expiredList.length > 2) {
+            frag.append(document.createTextNode(' '));
+            const moreSpan = createDomElement('span', 'nowrap-phrase');
+            moreSpan.textContent = `等 ${expiredList.length} 样`;
+            frag.append(moreSpan);
+          }
+          expBannerText.replaceChildren(frag);
           if (expActionBtn) expActionBtn.textContent = '去检查处理 →';
           expBanner.classList.remove('hidden');
         } else {
@@ -18289,27 +18351,41 @@
           frag.append(document.createTextNode('冰箱里 '));
           expired.slice(0, 2).forEach((item, idx) => {
             if (idx > 0) frag.append(document.createTextNode('、'));
-            frag.append(createDomElement('strong', '', item.name || ''));
+            const name = String(item.name || '');
+            frag.append(createDomElement('strong', name.length <= 6 ? 'nowrap-phrase' : '', item.name || ''));
           });
           if (expired.length > 2) {
-            frag.append(document.createTextNode(` 等 ${expired.length} 样`));
+            const moreSpan = createDomElement('span', 'nowrap-phrase');
+            moreSpan.textContent = `等 ${expired.length} 样`;
+            frag.append(document.createTextNode(' '), moreSpan);
           }
           const overdueDays = Math.abs(Number(expired[0].expireDaysLeft));
-          frag.append(document.createTextNode(` 已过期 ${overdueDays} 天，请检查处理`));
+          const overdueSpan = createDomElement('span', 'nowrap-phrase');
+          overdueSpan.textContent = `已过期 ${overdueDays} 天`;
+          frag.append(document.createTextNode(' '), overdueSpan, document.createTextNode('，请检查处理'));
         }
         if (expiring.length > 0) {
           if (expired.length > 0) frag.append(document.createTextNode('；'));
           frag.append(document.createTextNode(expired.length > 0 ? '' : '冰箱里 '));
           expiring.slice(0, 2).forEach((item, idx) => {
             if (idx > 0) frag.append(document.createTextNode('、'));
-            frag.append(createDomElement('strong', '', item.name || ''));
+            const name = String(item.name || '');
+            frag.append(createDomElement('strong', name.length <= 6 ? 'nowrap-phrase' : '', item.name || ''));
           });
           if (expiring.length > 2) {
-            frag.append(document.createTextNode(` 等 ${expiring.length} 样`));
+            const moreSpan = createDomElement('span', 'nowrap-phrase');
+            moreSpan.textContent = `等 ${expiring.length} 样`;
+            frag.append(document.createTextNode(' '), moreSpan);
           }
-          frag.append(document.createTextNode(' 快到期了，先吃掉它们吧 →'));
+          const soonSpan = createDomElement('span', 'nowrap-phrase');
+          soonSpan.textContent = '快到期了';
+          const eatSpan = createDomElement('span', 'nowrap-phrase');
+          eatSpan.textContent = '先吃掉它们吧 →';
+          frag.append(document.createTextNode(' '), soonSpan, document.createTextNode('，'), eatSpan);
         } else {
-          frag.append(document.createTextNode('，请检查处理 →'));
+          const checkSpan = createDomElement('span', 'nowrap-phrase');
+          checkSpan.textContent = '请检查处理 →';
+          frag.append(document.createTextNode('，'), checkSpan);
         }
         bubble.replaceChildren(frag);
         return;
@@ -18331,10 +18407,12 @@
         'aria-label',
         hasStockFood ? '冰箱食材都很新鲜，点击去转盘选一顿' : '今天想吃什么，点击去转盘选一顿'
       );
-      const dailyText = hasStockFood
-        ? '冰箱食材都很新鲜，今天想在家做还是换换口味？点我转盘选一顿 →'
-        : '今天想吃什么？点我转盘选一顿 →';
-      bubble.replaceChildren(document.createTextNode(dailyText));
+      const leadText = hasStockFood
+        ? '冰箱食材都很新鲜，今天想在家做还是换换口味？'
+        : '今天想吃什么？';
+      const wheelSpan = createDomElement('span', 'nowrap-phrase');
+      wheelSpan.textContent = '点我转盘选一顿 →';
+      bubble.replaceChildren(document.createTextNode(leadText), wheelSpan);
     }
 
     // 吃什么 · 三足鼎立今日灵感状态
@@ -18457,14 +18535,18 @@
         mascotImg.setAttribute('alt', '');
         mascotDisc.append(mascotImg);
         if (coldStart) {
+          const descP = createDomElement('p', 'm5-empty-desc');
+          descP.append(
+            document.createTextNode('两步就能开饭：先去'),
+            (() => { const s = createDomElement('span', 'nowrap-phrase'); s.textContent = '「点菜」'; return s; })(),
+            document.createTextNode('记几道常做的菜或爱吃的店，'),
+            (() => { const s = createDomElement('span', 'nowrap-phrase'); s.textContent = '回来'; return s; })(),
+            document.createTextNode('就能一键凑一顿。')
+          );
           empty.append(
             mascotDisc,
             createDomElement('h3', 'm5-empty-title', '欢迎来搭饭小馆'),
-            createDomElement(
-              'p',
-              'm5-empty-desc',
-              '两步就能开饭：先去「点菜」记几道常做的菜或爱吃的店，回来就能一键凑一顿。'
-            )
+            descP
           );
         } else {
           empty.append(
@@ -19354,7 +19436,7 @@
       if (clearBtn) clearBtn.classList.toggle('hidden', count === 0);
       if (!strip) return;
       if (count === 0) {
-        strip.replaceChildren(createDomElement('span', 'text-[11px] text-[var(--color-ink-tertiary)] py-2', '可多选 1~6 张实拍，第一张自动设为封面'));
+        strip.replaceChildren(createDomElement('span', 'text-[11px] text-[var(--color-ink-tertiary)] py-2', '支持多选实拍，第一张自动设为封面'));
         return;
       }
       const frag = document.createDocumentFragment();
@@ -19737,7 +19819,8 @@
           if (ev.target.closest('.m5-check, .m5-row-actions')) return;
           BentoModal.open('shoppingForm', item.id);
         });
-        const textBox = createDomElement('div', 'm5-row-copy');
+        const textBox = createDomElement('div', 'm5-row-copy m5-shop-copy');
+        const leftCol = createDomElement('div', 'm5-shop-left');
         const titleRow = createDomElement('div', 'm5-shop-title-row');
         const title = createDomElement('h4', 'm5-row-title is-single-line', item && item.name != null ? String(item.name) : '');
         titleRow.append(title);
@@ -19747,20 +19830,24 @@
         editPlaceholder.append(createM5Icon('', 'edit', 15));
         titleRow.append(editPlaceholder);
 
-        if (item && item.userOverride === true) {
-          titleRow.append(createDomElement('span', 'm5-state-chip tone-warn', '手改'));
-        }
-        if (item && item.category) {
-          titleRow.append(createDomElement('span', 'm5-state-chip tone-muted', String(item.category)));
-        }
-
+        const metaRow = createDomElement('div', 'm5-shop-meta-row');
         const sourceText = (item && item.source) || '日常待买';
-        const amountText = item && item.amount != null ? String(item.amount) : '';
-        // 副标题：左来源（系统味「手动备忘」隐藏）、右数量突出
-        const sub = createDomElement('div', 'm5-shop-subrow');
         const sourceNode = createDomElement('p', 'm5-row-sub m5-shop-source');
         if (sourceText !== '手动备忘') sourceNode.textContent = sourceText;
-        sub.append(sourceNode);
+        metaRow.append(sourceNode);
+        if (item && item.userOverride === true) {
+          metaRow.append(createDomElement('span', 'm5-state-chip tone-warn', '手改'));
+        }
+        if (sourceText === '手动备忘' && !(item && item.userOverride === true)) {
+          metaRow.classList.add('hidden');
+        }
+        leftCol.append(titleRow, metaRow);
+
+        const rightCol = createDomElement('div', 'm5-shop-right');
+        if (item && item.category) {
+          rightCol.append(createDomElement('span', 'm5-state-chip tone-muted', String(item.category)));
+        }
+        const amountText = item && item.amount != null ? String(item.amount) : '';
         if (amountText) {
           const qty = createDomElement('span', 'm5-shop-qty');
           qty.append(document.createTextNode('需补 '));
@@ -19772,10 +19859,10 @@
               qty.append(document.createTextNode(part));
             }
           });
-          sub.append(qty);
+          rightCol.append(qty);
         }
 
-        textBox.append(titleRow, sub);
+        textBox.append(leftCol, rightCol);
 
         const actions = createDomElement('div', 'm5-row-actions');
 
