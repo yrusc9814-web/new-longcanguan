@@ -5774,9 +5774,6 @@
       setTabooError('已清空当前成员的输入，保存后生效。');
     });
     const root = document.getElementById('modalTabooSettings');
-    root?.addEventListener('click', (event) => {
-      if (event.target === root) closeTabooSettings();
-    });
     root?.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
         event.stopPropagation();

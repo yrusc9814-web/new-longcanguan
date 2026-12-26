@@ -2,10 +2,9 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
   <title>陈饱饱饭桌</title>
   <link rel="icon" type="image/png" href="/assets/images/favicon.png" />
-  <script src="/assets/tailwind/tailwindcss-3.4.17.browser.min.js"></script>
   <script src="/assets/icons/dafan-icons.js"></script>
   <style>
     /* ===== M0 底座（VAN-259）：离线衬线展示字体 · 排版阶梯 · 等宽数字 =====
@@ -2641,33 +2640,8 @@
     }
 
   /* ========================================================================= */
-  /* 🌓 统一主题过渡机制 (Unified Theme Transition Synchronization)            */
-  /* 严格遵循方案：严禁使用 transition: all，只针对主题相关属性同步过渡 (0.2s)  */
+  /* ⚡ 交互微动效：仅保留按钮轻按 transform，移除全局色彩/阴影过渡风暴          */
   /* ========================================================================= */
-  body,
-  .viewport-frame,
-  .desktop-sidebar-pane,
-  .mobile-header-bar,
-  .mobile-floating-dock,
-  .neo-card,
-  .compact-action-card,
-  .modal-dialog,
-  .pill-btn,
-  .neo-btn-primary,
-  .neo-btn-secondary,
-  .bento-combobox-item,
-  .bento-plan-card--overdue,
-  .plan-card-icon-wrap,
-  .plan-date-badge,
-  .plan-overdue-badge,
-  input, select, textarea,
-  header, nav, section, footer {
-    transition-property: background-color, color, border-color, box-shadow;
-    transition-duration: 0.2s;
-    transition-timing-function: ease;
-  }
-
-  /* 针对需要悬浮/交互微动效的按钮，保留 transform 并同步主题色彩过渡 */
   .pill-btn,
   .neo-btn-primary,
   .neo-btn-secondary,
@@ -2675,8 +2649,8 @@
   .sidebar-link,
   .mobile-drawer-toggle-btn,
   .dock-tab {
-    transition-property: transform, background-color, color, border-color, box-shadow;
-    transition-duration: 0.2s;
+    transition-property: transform;
+    transition-duration: 0.14s;
     transition-timing-function: ease;
   }
 
@@ -4670,48 +4644,7 @@
       font-weight: 700 !important;
     }
 
-    /* -------------------------------------------------------------------------
-       动效 #5：手账书页斜角掀页昼夜切换（View Transitions，≤ 320ms，非圆圈扩散）
-       自右上书角向左侧斜向掀开，fold line 从 (100%,0) 扫到 (0,100%)。
-       ------------------------------------------------------------------------- */
-    ::view-transition-old(root),
-    ::view-transition-new(root) {
-      animation: none;
-      mix-blend-mode: normal;
-    }
-    html.m1-theme-flip::view-transition-old(root) {
-      z-index: 1;
-      animation: m1-page-hold 280ms cubic-bezier(0.4, 0, 0.2, 1) both;
-    }
-    html.m1-theme-flip::view-transition-new(root) {
-      z-index: 2;
-      animation: m1-page-flip 280ms cubic-bezier(0.4, 0, 0.2, 1) both;
-    }
-    @keyframes m1-page-hold {
-      from {
-        clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
-      }
-      to {
-        clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
-      }
-    }
-    @keyframes m1-page-flip {
-      0% {
-        clip-path: polygon(100% 0, 100% 0, 100% 0, 100% 0);
-      }
-      50% {
-        clip-path: polygon(0 0, 100% 0, 100% 100%, 100% 100%);
-      }
-      100% {
-        clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%);
-      }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      html.m1-theme-flip::view-transition-old(root),
-      html.m1-theme-flip::view-transition-new(root) {
-        animation: none !important;
-      }
-    }
+    /* 主题瞬切：跳过过渡动画，避免整页重绘风暴（已移除整屏掀页快照转场）。 */
 
     /* =========================================================================
        M2（VAN-263）App Shell 外壳：冲突条 / 抽屉 / 顶栏 / Dock 弹簧片
@@ -8934,7 +8867,58 @@
       color: var(--color-forest);
       line-height: 1.3;
     }
+    /* -------------------------------------------------------------------------
+       T-013：主题瞬切抑制过渡 + 软键盘打开态自适应布局（仅在对应类挂上时生效）
+       ------------------------------------------------------------------------- */
+    html.theme-switching,
+    html.theme-switching * {
+      transition: none !important;
+    }
+
+    html.kb-open .mobile-floating-dock,
+    html.kb-open .stage-bottom-fade,
+    html.kb-open .floating-meal-bar,
+    html.kb-open #floatingMealBar {
+      opacity: 0 !important;
+      pointer-events: none !important;
+      visibility: hidden !important;
+      transform: translateY(24px) !important;
+    }
+
+    html.kb-open .ai-input-dock {
+      padding-bottom: 8px !important;
+    }
+
+    html.kb-open #appViewport:not(.ai-chat-mode) .app-scroller {
+      scroll-padding-bottom: 96px;
+      padding-bottom: 96px !important;
+    }
+
+    html.kb-open div[id^="modal"] {
+      padding-top: 8px !important;
+      padding-bottom: 8px !important;
+      align-items: flex-start !important;
+      overflow-y: auto !important;
+    }
+
+    html.kb-open .modal-dialog.m4-panel {
+      max-height: calc(100dvh - 16px) !important;
+      min-height: 0 !important;
+      overflow: hidden !important;
+      display: flex !important;
+      flex-direction: column !important;
+    }
+
+    html.kb-open .modal-dialog .m4-body {
+      flex: 1 1 auto !important;
+      min-height: 0 !important;
+      overflow-y: auto !important;
+      -webkit-overflow-scrolling: touch;
+      scroll-padding-bottom: 24px;
+      padding-bottom: 20px !important;
+    }
   </style>
+  <script src="/assets/tailwind/tailwind-static.js"></script>
 </head>
 <body>
 
@@ -9937,7 +9921,7 @@
 
     <!-- v3.0 待吃餐单「选时间 / 提醒（可选）」底页弹窗 -->
     <div id="modalTimePicker" class="hidden fixed inset-0 z-[135] flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div class="fixed inset-0 modal-backdrop" onclick="BentoModal.close()"></div>
+      <div class="fixed inset-0 modal-backdrop" onclick="event.stopPropagation()"></div>
       <div class="modal-dialog m4-panel relative w-full max-w-md z-10 max-h-[90vh]">
         <div class="m4-sheet-head">
           <div class="m4-sheet-heading">
@@ -9981,7 +9965,7 @@
 
     <!-- v3.0 整餐「本餐开饭打卡」弹窗（1~6 图上传 + 合并扣库预览 + 真实扣库） -->
     <div id="modalMealFinish" class="hidden fixed inset-0 z-[135] flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div class="fixed inset-0 modal-backdrop" onclick="BentoModal.close()"></div>
+      <div class="fixed inset-0 modal-backdrop" onclick="event.stopPropagation()"></div>
       <div class="modal-dialog m4-panel relative w-full max-w-md z-10 max-h-[90vh]">
         <div class="m4-sheet-head">
           <div class="m4-sheet-heading">
@@ -10032,7 +10016,7 @@
     </div>
     <!-- 12. 录入厨房工具设备弹窗 (Tool Form Modal) -->
     <div id="modalToolForm" class="hidden fixed inset-0 z-[130] flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div class="fixed inset-0 modal-backdrop" onclick="BentoModal.close()"></div>
+      <div class="fixed inset-0 modal-backdrop" onclick="event.stopPropagation()"></div>
       <div class="modal-dialog m4-panel relative w-full max-w-md z-10 max-h-[90vh]">
         <div class="m4-sheet-head">
           <div class="m4-sheet-heading">
@@ -10302,7 +10286,7 @@
 
     <!-- 4. 统一多来源排餐发起器底页 (Plan Picker Sheet) -->
     <div id="modalPlanPicker" class="hidden fixed inset-0 z-[130] flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div class="fixed inset-0 modal-backdrop" onclick="BentoModal.close()"></div>
+      <div class="fixed inset-0 modal-backdrop" onclick="event.stopPropagation()"></div>
       <div class="modal-dialog m4-panel relative w-full max-w-md z-10 max-h-[90vh]">
         <div class="m4-sheet-head">
           <div class="m4-sheet-heading">
@@ -10440,7 +10424,7 @@
 
     <!-- 6. 录入新菜谱表单底页 (Recipe Form Modal) -->
     <div id="modalRecipeForm" class="hidden fixed inset-0 z-[130] flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div class="fixed inset-0 modal-backdrop" onclick="BentoModal.close()"></div>
+      <div class="fixed inset-0 modal-backdrop" onclick="event.stopPropagation()"></div>
       <div class="modal-dialog m4-panel relative w-full max-w-lg z-10 max-h-[90vh]">
         <div class="m4-sheet-head">
           <div class="m4-sheet-heading">
@@ -10581,7 +10565,7 @@
       </div>
     </div>
     <div id="modalStoreForm" class="hidden fixed inset-0 z-[130] flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div class="fixed inset-0 modal-backdrop" onclick="BentoModal.close()"></div>
+      <div class="fixed inset-0 modal-backdrop" onclick="event.stopPropagation()"></div>
       <div class="modal-dialog m4-panel relative w-full max-w-lg z-10 max-h-[90vh]">
         <div class="m4-sheet-head">
           <div class="m4-sheet-heading">
@@ -10714,7 +10698,7 @@
       </div>
     </div>
     <div id="modalIngredientForm" class="hidden fixed inset-0 z-[130] flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div class="fixed inset-0 modal-backdrop" onclick="BentoModal.close()"></div>
+      <div class="fixed inset-0 modal-backdrop" onclick="event.stopPropagation()"></div>
       <div class="modal-dialog m4-panel relative w-full max-w-md z-10 max-h-[90vh]">
         <div class="m4-sheet-head">
           <div class="m4-sheet-heading">
@@ -10839,7 +10823,7 @@
       </div>
     </div>
     <div id="modalRecordForm" class="hidden fixed inset-0 z-[130] flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div class="fixed inset-0 modal-backdrop" onclick="BentoModal.close()"></div>
+      <div class="fixed inset-0 modal-backdrop" onclick="event.stopPropagation()"></div>
       <div class="modal-dialog m4-panel relative w-full max-w-md z-10 max-h-[90vh]">
         <div class="m4-sheet-head">
           <div class="m4-sheet-heading">
@@ -11006,7 +10990,7 @@
       </div>
     </div>
     <div id="modalShoppingForm" class="hidden fixed inset-0 z-[130] flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-      <div class="fixed inset-0 modal-backdrop" onclick="BentoModal.close()"></div>
+      <div class="fixed inset-0 modal-backdrop" onclick="event.stopPropagation()"></div>
       <div class="modal-dialog m4-panel relative w-full max-w-md z-10 max-h-[90vh]">
         <div class="m4-sheet-head">
           <div class="m4-sheet-heading">
@@ -11140,7 +11124,7 @@
 
     <!-- 【厨房小搭 AI 接口密钥弹窗】顶栏钥匙键与密码锁安全页双入口同源，走 BentoModal 返回键栈 -->
     <div id="modalAiConfig" class="hidden fixed inset-0 z-[150] flex items-center justify-center p-3 sm:p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="aiConfigModalTitle">
-      <div class="fixed inset-0 modal-backdrop" onclick="BentoModal.close()"></div>
+      <div class="fixed inset-0 modal-backdrop" onclick="event.stopPropagation()"></div>
       <div class="modal-dialog m4-panel relative w-full max-w-sm z-10 max-h-[90vh]">
         <div class="m4-sheet-head">
           <div class="m4-sheet-heading">
@@ -11189,7 +11173,7 @@
 
     <!-- 【饭友新增 / 编辑弹窗】支持姓名、多忌口词标签增删、一起吃饭开关与停用移出（不触碰退役 DELETE 端点） -->
     <div id="modalDinerForm" class="hidden fixed inset-0 z-[145] flex items-center justify-center p-3 sm:p-4 overflow-y-auto" role="dialog" aria-modal="true" aria-labelledby="dinerFormModalTitle">
-      <div class="fixed inset-0 modal-backdrop" onclick="BentoModal.close()"></div>
+      <div class="fixed inset-0 modal-backdrop" onclick="event.stopPropagation()"></div>
       <div class="modal-dialog m4-panel relative w-full max-w-sm z-10 max-h-[90vh]">
         <div class="m4-sheet-head">
           <div class="m4-sheet-heading">
@@ -13360,13 +13344,30 @@
 
         // 切换或退出受保护表单时不再弹烦人的脏检查拦截框，改为自动暂存本机草稿
         const currentTop = this.getTop();
+        const domId = this.getModalDomId(modalName);
+        const modalEl = document.getElementById(domId);
+
+        // 栈顶已是同一弹窗且当前可见时不再重复压栈（排除详情原地刷新链路 suppressOpenMorph）
+        const isAlreadyTopVisible =
+          !suppressOpenMorph &&
+          Boolean(currentTop) &&
+          currentTop.name === modalName &&
+          Boolean(modalEl) &&
+          !modalEl.classList.contains('hidden');
+        if (isAlreadyTopVisible) {
+          currentTop.payload = payload;
+          if (!MORPH_DETAIL_MODAL_NAMES.includes(modalName)) {
+            return;
+          }
+        }
+
         const PROTECTED_FORMS = ['recipeForm', 'storeForm', 'ingredientForm', 'recordForm', 'shoppingForm', 'planPicker', 'toolForm'];
-        if (currentTop && PROTECTED_FORMS.includes(currentTop.name)) {
+        if (!isAlreadyTopVisible && currentTop && PROTECTED_FORMS.includes(currentTop.name)) {
           this.saveFormDraft(currentTop.name);
         }
 
         // 保存当前顶层弹窗滚动位置
-        if (currentTop) {
+        if (!isAlreadyTopVisible && currentTop) {
           const topDom = document.getElementById(this.getModalDomId(currentTop.name));
           if (topDom) {
             const scrollable = topDom.querySelector('.m4-body, .overflow-y-auto') || topDom;
@@ -13382,11 +13383,11 @@
           morphOrigin: morphOrigin
         };
 
-        this.modalStack.push(entry);
+        if (!isAlreadyTopVisible) {
+          this.modalStack.push(entry);
+        }
         document.body.classList.add('modal-open');
 
-        const domId = this.getModalDomId(modalName);
-        const modalEl = document.getElementById(domId);
         // 展开动画候选：4 大详情弹窗 + 未减动效 + 打开前处于隐藏态（排除同一详情弹窗原地刷新）
         const isMorphCandidate =
           !suppressOpenMorph &&
@@ -13809,7 +13810,8 @@
           'modalStoreForm', 'modalIngredientForm', 'modalRecordForm', 'modalShoppingForm',
           'modalPantryRecommend', 'modalToolForm', 'modalWheelWinner', 'modalImageLightbox',
           'sheetChannelConfirm', 'modalPinSettings',
-          'modalShoppingCheckinPrompt', 'modalTimePicker', 'modalMealFinish'
+          'modalShoppingCheckinPrompt', 'modalTimePicker', 'modalMealFinish',
+          'modalAiConfig', 'modalDinerForm'
         ];
         modals.forEach(id => {
           const el = document.getElementById(id);
@@ -13819,6 +13821,9 @@
             el.style.zIndex = '';
           }
         });
+        try {
+          window.DafanAiChat?.onConfigModalClose?.();
+        } catch (e) {}
         // 全量关闭同样必须复位补量入库弹窗的内部状态（物理返回键清理链路）
         if (typeof shoppingCheckinPromptState !== 'undefined' && shoppingCheckinPromptState) {
           shoppingCheckinPromptState.closed = true;
@@ -20031,7 +20036,6 @@
       on('shoppingCheckinPromptStructuredBtn', () => runShoppingCheckinPromptAction('structured'));
       on('shoppingCheckinPromptCancelBtn', () => closeShoppingCheckinPrompt());
       on('shoppingCheckinPromptCloseBtn', () => closeShoppingCheckinPrompt());
-      on('shoppingCheckinPromptBackdrop', () => closeShoppingCheckinPrompt());
     }
 
     function openShoppingCheckinPrompt(options) {
@@ -24858,49 +24862,30 @@
      * 否则旧回调会把页面重新写成深色。
      */
     let themeRequestSeq = 0;
+    let themeSwitchRaf = 0;
 
     function transitionThemeMode(nextMode) {
       const mode = nextMode === 'dark' ? 'dark' : 'light';
-      // 任何一次主题请求都先递增序号：立即作废所有在途 View Transition 回调。
-      // 关键竞态：浅→深→浅 快速连点时，第二次点击时 DOM 可能仍是浅色，
-      // 若只在“目标模式变化”时递增，旧回调会把页面重新写成深色。
       const seq = (themeRequestSeq += 1);
-      if (mode === activeThemeMode()) {
-        // 同态：清掉可能残留的掀页类并同步状态栏，绝不启动新转场。
-        document.documentElement.classList.remove('m1-theme-flip');
-        applyThemeClass(mode);
-        return;
-      }
-      const canAnimate =
-        appThemeReady &&
-        typeof document.startViewTransition === 'function' &&
-        !prefersReducedMotion();
-      if (!canAnimate) {
-        document.documentElement.classList.remove('m1-theme-flip');
-        applyThemeClass(mode);
-        return;
-      }
       const root = document.documentElement;
-      root.classList.add('m1-theme-flip');
-      const cleanup = () => {
-        if (seq === themeRequestSeq) root.classList.remove('m1-theme-flip');
-      };
-      const isStale = () => seq !== themeRequestSeq;
-      try {
-        const transition = document.startViewTransition(() => {
-          // 回调可能被延后到更新的主题请求之后，此时绝不能再写旧模式。
-          if (isStale()) return;
-          applyThemeClass(mode);
-        });
-        if (transition && transition.finished && typeof transition.finished.then === 'function') {
-          transition.finished.then(cleanup, cleanup);
-        } else {
-          cleanup();
-        }
-      } catch (error) {
-        cleanup();
-        applyThemeClass(mode);
+      if (themeSwitchRaf) {
+        cancelAnimationFrame(themeSwitchRaf);
+        themeSwitchRaf = 0;
       }
+      if (mode === activeThemeMode()) {
+        root.classList.remove('theme-switching');
+        applyThemeClass(mode);
+        return;
+      }
+      // 同步抑制过渡后瞬切主题属性，下一帧恢复，彻底杜绝全局过渡风暴与整屏双快照卡顿
+      root.classList.add('theme-switching');
+      applyThemeClass(mode);
+      themeSwitchRaf = requestAnimationFrame(() => {
+        themeSwitchRaf = 0;
+        if (seq === themeRequestSeq) {
+          root.classList.remove('theme-switching');
+        }
+      });
     }
 
     function normalizeAppTheme(rawTheme) {
@@ -24935,11 +24920,19 @@
       }
       const drawerTag = document.getElementById('drawerThemeTag');
       if (drawerTag) drawerTag.textContent = mode === 'dark' ? '深色' : '浅色';
-      try {
-        const pending = window.DafanStatusBar?.apply?.(mode === 'dark' ? 'dark' : 'light');
-        // 原生桥返回 Promise：拒绝时静默兜底，避免 unhandledRejection 打断 WebView 主流程。
-        if (pending && typeof pending.catch === 'function') pending.catch(() => {});
-      } catch (e) {}
+      const statusTheme = mode === 'dark' ? 'dark' : 'light';
+      // 放到下一帧温和派发原生状态栏 IPC，不抢占 WebView 首帧重绘
+      const dispatchStatusBar = () => {
+        try {
+          const pending = window.DafanStatusBar?.apply?.(statusTheme);
+          if (pending && typeof pending.catch === 'function') pending.catch(() => {});
+        } catch (e) {}
+      };
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(dispatchStatusBar);
+      } else {
+        dispatchStatusBar();
+      }
     }
 
     function initAppTheme() {
@@ -25714,19 +25707,105 @@
     window.addEventListener('dafan:pin-unlocked', markPinUnlocked);
 
     // -------------------------------------------------------------------------
-    // 【软键盘焦点避让】：弹窗内输入控件获得焦点时滚到可视区中部。
-    // 只滚动容器，不改任何表单布局；异常静默。
+    // 【全站软键盘协调与焦点避让】（Android 15 Edge-to-Edge + 老版本 + Web 通用）
     // -------------------------------------------------------------------------
+    const EDITABLE_INPUT_SELECTOR =
+      'input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]):not([type=range]):not([type=color]):not([type=file]), textarea, select, [contenteditable="true"]';
+    let nativeImeHeightDp = 0;
+    let baselineViewportHeight = window.innerHeight || 0;
+    let kbScrollTimer = null;
+    let kbBlurTimer = null;
+
+    function isEditableTarget(el) {
+      if (!el || !el.matches) return false;
+      try {
+        return el.matches(EDITABLE_INPUT_SELECTOR);
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function scrollActiveInputIntoView(target) {
+      const el = target && isEditableTarget(target) ? target : document.activeElement;
+      if (!isEditableTarget(el)) return;
+      try {
+        if (el.id === 'aiInput') {
+          const msgs = document.getElementById('aiMessages');
+          if (msgs) msgs.scrollTop = msgs.scrollHeight;
+          return;
+        }
+        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      } catch (e) {}
+    }
+
+    function scheduleScrollActiveInput(target, delayMs) {
+      if (kbScrollTimer) clearTimeout(kbScrollTimer);
+      kbScrollTimer = setTimeout(() => {
+        kbScrollTimer = null;
+        scrollActiveInputIntoView(target);
+      }, delayMs);
+    }
+
+    function syncKeyboardOpenState(preferredTarget) {
+      const active = document.activeElement;
+      const focused = isEditableTarget(active);
+      const vv = window.visualViewport;
+      const currentH = vv && typeof vv.height === 'number' ? vv.height : window.innerHeight || 0;
+
+      if (nativeImeHeightDp <= 0 && !focused && currentH > 0) {
+        baselineViewportHeight = Math.max(baselineViewportHeight, window.innerHeight || currentH);
+      }
+      const vvShrunk =
+        Boolean(vv) &&
+        ((window.innerHeight || 0) - vv.height > 120 ||
+          (baselineViewportHeight > 0 && baselineViewportHeight - vv.height > 120));
+      const winShrunk =
+        focused && baselineViewportHeight > 0 && baselineViewportHeight - (window.innerHeight || 0) > 120;
+      const isOpen = nativeImeHeightDp > 0 || (focused && (vvShrunk || winShrunk));
+
+      const root = document.documentElement;
+      const wasOpen = root.classList.contains('kb-open');
+      root.classList.toggle('kb-open', isOpen);
+      if (isOpen && (!wasOpen || preferredTarget)) {
+        scheduleScrollActiveInput(preferredTarget || active, wasOpen ? 80 : 120);
+      }
+    }
+
+    window.__dafanNativeImeChanged = function (heightDp) {
+      const parsed = Number(heightDp);
+      nativeImeHeightDp = Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : 0;
+      if (kbBlurTimer) {
+        clearTimeout(kbBlurTimer);
+        kbBlurTimer = null;
+      }
+      syncKeyboardOpenState();
+      if (nativeImeHeightDp > 0 && document.activeElement?.id === 'aiInput') {
+        scheduleScrollActiveInput(document.activeElement, 60);
+      }
+    };
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', () => syncKeyboardOpenState());
+    }
+    window.addEventListener('resize', () => syncKeyboardOpenState());
+
     document.addEventListener('focusin', (event) => {
       const target = event.target;
-      if (!target || !target.matches) return;
-      if (!target.matches('input:not([type=hidden]), textarea, select')) return;
-      if (!target.closest('div[id^="modal"]')) return;
-      setTimeout(() => {
-        try {
-          target.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        } catch (e) {}
-      }, 300);
+      if (!isEditableTarget(target)) return;
+      if (kbBlurTimer) {
+        clearTimeout(kbBlurTimer);
+        kbBlurTimer = null;
+      }
+      syncKeyboardOpenState(target);
+      scheduleScrollActiveInput(target, 220);
+    });
+
+    document.addEventListener('focusout', () => {
+      if (kbBlurTimer) clearTimeout(kbBlurTimer);
+      kbBlurTimer = setTimeout(() => {
+        kbBlurTimer = null;
+        syncKeyboardOpenState();
+      }, 150);
     });
 
     document.addEventListener('DOMContentLoaded', () => {

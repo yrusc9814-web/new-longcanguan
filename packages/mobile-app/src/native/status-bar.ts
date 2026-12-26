@@ -42,16 +42,18 @@ export function createStatusBarController(
   bridge: StatusBarBridge | undefined,
   isNative: () => boolean,
 ): { apply(theme: StatusBarTheme): Promise<boolean> } {
+  let overlaysConfigured = false;
   return {
     async apply(theme) {
       if (!isNative() || !bridge) return false;
       const appearance = statusBarAppearance(theme);
       try {
-        if (bridge.setOverlaysWebView) {
+        if (bridge.setOverlaysWebView && !overlaysConfigured) {
           try {
             await bridge.setOverlaysWebView({ overlay: false });
+            overlaysConfigured = true;
           } catch {
-            // 不阻塞后续设置。
+            // 首次失败时不标记完成，后续切主题仍可重试；不阻塞后续设置。
           }
         }
         if (bridge.setBackgroundColor) {

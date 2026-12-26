@@ -41,9 +41,9 @@ function itemMarkup(block: string, itemClass: string): string[] {
 }
 
 describe('移动端原生外壳：index.html 静态契约', () => {
-  it('viewport 支持安全区覆盖', () => {
+  it('viewport 支持安全区覆盖与软键盘收缩', () => {
     expect(html).toContain(
-      '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />',
+      '<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />',
     );
   });
 
@@ -100,13 +100,15 @@ describe('移动端原生外壳：index.html 静态契约', () => {
     expect(html).toContain('html[data-theme="dark"] .mobile-floating-dock');
   });
 
-  it('软键盘焦点避让仅作用于 modal 内输入控件', () => {
-    const start = indexOfOrFail("document.addEventListener('focusin'");
-    const body = html.slice(start, start + 900);
-    expect(body).toContain('input:not([type=hidden]), textarea, select');
-    expect(body).toContain('closest(\'div[id^="modal"]\')');
+  it('软键盘焦点避让覆盖全站页面与弹窗输入控件并接入原生回调', () => {
+    const start = indexOfOrFail('const EDITABLE_INPUT_SELECTOR =');
+    const body = html.slice(start, start + 3600);
+    expect(body).toContain('window.__dafanNativeImeChanged = function');
+    expect(body).toContain('window.visualViewport');
+    expect(body).toContain("classList.toggle('kb-open', isOpen)");
+    expect(body).toContain("document.addEventListener('focusin'");
     expect(body).toContain("scrollIntoView({ block: 'center', behavior: 'smooth' })");
-    expect(body).toContain('300');
+    expect(body).not.toContain('closest(\'div[id^="modal"]\')');
   });
 
   it('返回键宿主导出四个方法且 getState 字段完整', () => {
@@ -201,10 +203,12 @@ describe('移动端原生外壳：index.html 静态契约', () => {
     expect(body).toContain('plan.isCompleted');
   });
 
-  it('状态栏随主题切换联动', () => {
+  it('状态栏随主题切换联动且经下一帧派发避免阻塞首帧', () => {
     const start = indexOfOrFail('function applyThemeClass(mode)');
-    const body = html.slice(start, start + 500);
-    expect(body).toContain("window.DafanStatusBar?.apply?.(mode === 'dark' ? 'dark' : 'light')");
+    const body = html.slice(start, start + 1000);
+    expect(body).toContain("const statusTheme = mode === 'dark' ? 'dark' : 'light';");
+    expect(body).toContain('window.DafanStatusBar?.apply?.(statusTheme)');
+    expect(body).toContain('requestAnimationFrame(dispatchStatusBar)');
   });
 
   it('单张照片/封面选择空文件保护存在', () => {

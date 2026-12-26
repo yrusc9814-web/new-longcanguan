@@ -922,8 +922,7 @@ export function createAiChatViewController(client: KitchenAiClient) {
       }
     });
 
-    // 安全页次级密钥入口同源绑定
-    el('settingsAiConfigBtn')?.addEventListener('click', () => configModal.open());
+    // 设置页次级密钥入口由 index.html 内联 onclick 统一派发，避免重复绑定导致弹窗双压栈
   }
 
   function onEnter(): void {

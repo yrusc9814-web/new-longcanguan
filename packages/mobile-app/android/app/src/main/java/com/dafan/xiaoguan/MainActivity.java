@@ -8,8 +8,13 @@ import android.webkit.ServiceWorkerClient;
 import android.webkit.ServiceWorkerController;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
+import android.webkit.WebView;
+import android.view.View;
 
 import androidx.annotation.Nullable;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.dafan.xiaoguan.ai.AiStreamPlugin;
 import com.dafan.xiaoguan.navigation.MapNavigationPlugin;
@@ -34,6 +39,7 @@ public class MainActivity extends BridgeActivity {
 
     private static boolean webViewStarted;
     private SecurityRuntime securityRuntime;
+    private int lastImeHeightDp = 0;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -50,6 +56,81 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(MapNavigationPlugin.class);
         registerPlugin(AiStreamPlugin.class);
         super.onCreate(savedInstanceState);
+        installImeInsetListener();
+    }
+
+    /**
+     * Keeps the WebView cleanly above the soft keyboard on Android 15 edge-to-edge without
+     * introducing double bottom spacing when older versions already apply {@code adjustResize}.
+     */
+    private void installImeInsetListener() {
+        View content = findViewById(android.R.id.content);
+        if (content == null) return;
+
+        final int[] viewLoc = new int[2];
+        final int[] rootLoc = new int[2];
+        ViewCompat.setOnApplyWindowInsetsListener(content, (v, insets) -> {
+            Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+            View root = v.getRootView();
+            int rootHeight = root != null ? root.getHeight() : 0;
+            v.getLocationOnScreen(viewLoc);
+            if (root != null) {
+                root.getLocationOnScreen(rootLoc);
+            } else {
+                rootLoc[0] = 0;
+                rootLoc[1] = 0;
+            }
+            int viewBottom = viewLoc[1] + v.getHeight();
+            int rootBottom = rootLoc[1] + rootHeight;
+            int neededBottom = ImeInsetHelper.computeNeededBottomPadding(
+                ime.bottom,
+                rootBottom,
+                viewBottom,
+                rootHeight,
+                Build.VERSION.SDK_INT
+            );
+            if (v.getPaddingBottom() != neededBottom) {
+                v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), neededBottom);
+            }
+
+            int imeDp = ImeInsetHelper.computeImeDp(
+                ime.bottom,
+                v.getResources().getDisplayMetrics().density
+            );
+            if (imeDp != lastImeHeightDp) {
+                lastImeHeightDp = imeDp;
+                final int safeDp = Math.max(0, imeDp);
+                v.post(() -> dispatchImeHeightToWebView(safeDp));
+            }
+
+            if (ime.bottom > 0) {
+                Insets nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
+                Insets status = insets.getInsets(WindowInsetsCompat.Type.statusBars());
+                Insets cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout());
+                return new WindowInsetsCompat.Builder(insets)
+                    .setInsets(WindowInsetsCompat.Type.ime(), Insets.NONE)
+                    .setInsets(
+                        WindowInsetsCompat.Type.navigationBars(),
+                        Insets.of(nav.left, nav.top, nav.right, 0)
+                    )
+                    .setInsets(WindowInsetsCompat.Type.statusBars(), status)
+                    .setInsets(WindowInsetsCompat.Type.displayCutout(), cutout)
+                    .build();
+            }
+            return insets;
+        });
+        ViewCompat.requestApplyInsets(content);
+    }
+
+    private void dispatchImeHeightToWebView(int imeDp) {
+        Bridge current = getBridge();
+        WebView webView = current != null ? current.getWebView() : null;
+        if (webView == null) return;
+        int safeDp = Math.max(0, imeDp);
+        webView.evaluateJavascript(
+            "if (window.__dafanNativeImeChanged) window.__dafanNativeImeChanged(" + safeDp + ");",
+            null
+        );
     }
 
     /**

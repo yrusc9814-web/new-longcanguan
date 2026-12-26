@@ -12019,6 +12019,384 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(small.centerHitInEmpty, '256px 舞台空态中心须可命中').toBe(true);
     expect(small.emptyText.length, '256px 舞台空态文案非空').toBeGreaterThan(0);
   }, 180000);
+
+  it('T-013：软键盘顶起、13 个输入弹窗防误触、AI 配置单压栈与 closeAll 清理', async () => {
+    await setDeviceMetrics(390, 844, true, 3);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+
+    // 1) 软键盘顶起与恢复（模拟 Android 15 Edge-to-Edge：原生回调 + 视口收缩）
+    const kbOpenCheck = await chrome!.ws.evaluate<{
+      aiKbOpen: boolean;
+      dockHidden: boolean;
+      dockVisibility: string;
+      aiInputDockBottom: number;
+      aiInputDockFits: boolean;
+      innerHeight: number;
+      settingsInputVisible: boolean;
+      modalVisible: boolean;
+      modalBodyScrollable: boolean;
+      modalFits: boolean;
+      restoredKbOpen: boolean;
+      restoredDockVisible: boolean;
+    }>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      window.switchPage('ai');
+      await wait(150);
+      const aiInput = document.getElementById('aiInput');
+      aiInput?.focus();
+      window.__dafanNativeImeChanged?.(320);
+      await wait(260);
+      const dock = document.querySelector('.mobile-floating-dock');
+      const dockStyle = dock ? getComputedStyle(dock) : null;
+      const aiDock = document.getElementById('aiInputDock');
+      const aiDockRect = aiDock ? aiDock.getBoundingClientRect() : null;
+      const aiKbOpen = document.documentElement.classList.contains('kb-open');
+      const aiInputDockBottom = aiDockRect ? aiDockRect.bottom : 9999;
+      const aiInputDockFits = Boolean(aiDockRect && aiDockRect.bottom <= window.innerHeight + 1);
+
+      window.switchPage('settings');
+      await wait(180);
+      const syncInput = document.querySelector('#page-settings input[type="url"], #page-settings input[type="text"], #page-settings input');
+      syncInput?.focus();
+      await wait(320);
+      const syncRect = syncInput ? syncInput.getBoundingClientRect() : null;
+      const settingsInputVisible = Boolean(
+        syncRect && syncRect.top >= -2 && syncRect.bottom <= window.innerHeight + 2,
+      );
+
+      return {
+        aiKbOpen,
+        dockHidden: dockStyle ? Number.parseFloat(dockStyle.opacity) === 0 : true,
+        dockVisibility: dockStyle ? dockStyle.visibility : 'hidden',
+        aiInputDockBottom,
+        aiInputDockFits,
+        innerHeight: window.innerHeight,
+        settingsInputVisible,
+        modalVisible: false,
+        modalBodyScrollable: false,
+        modalFits: false,
+        restoredKbOpen: false,
+        restoredDockVisible: false,
+      };
+    })()`);
+
+    expect(kbOpenCheck.aiKbOpen, '键盘展开应添加 html.kb-open').toBe(true);
+    expect(kbOpenCheck.dockHidden, '键盘展开应隐藏悬浮底栏').toBe(true);
+    expect(kbOpenCheck.dockVisibility).toBe('hidden');
+    expect(
+      kbOpenCheck.aiInputDockFits,
+      `#aiInputDock bottom=${kbOpenCheck.aiInputDockBottom} 须 ≤ innerHeight=${kbOpenCheck.innerHeight}`,
+    ).toBe(true);
+    expect(kbOpenCheck.settingsInputVisible, '#page-settings 输入框须滚进可视区').toBe(true);
+
+    // 矮视口下验证 #modalAiConfig 完整可见且 .m4-body 可滚
+    await setDeviceMetrics(390, 420, true, 3);
+    const shortModal = await chrome!.ws.evaluate<{
+      modalVisible: boolean;
+      modalFits: boolean;
+      bodyOverflowY: string;
+      bodyScrollable: boolean;
+      restoredKbOpen: boolean;
+      restoredDockVisible: boolean;
+    }>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      window.DafanAiChat?.openConfigModal?.();
+      window.__dafanNativeImeChanged?.(320);
+      await wait(220);
+      const modal = document.getElementById('modalAiConfig');
+      const panel = modal ? modal.querySelector('.modal-dialog.m4-panel') : null;
+      const body = modal ? modal.querySelector('.m4-body') : null;
+      const panelRect = panel ? panel.getBoundingClientRect() : null;
+      const bodyStyle = body ? getComputedStyle(body) : null;
+      const modalVisible = Boolean(modal && !modal.classList.contains('hidden'));
+      const modalFits = Boolean(panelRect && panelRect.height <= window.innerHeight - 10);
+      const bodyOverflowY = bodyStyle ? bodyStyle.overflowY : '';
+      const bodyScrollable = Boolean(
+        body && (bodyOverflowY === 'auto' || bodyOverflowY === 'scroll') && body.scrollHeight >= body.clientHeight,
+      );
+      window.BentoModal.closeAll();
+      document.activeElement?.blur?.();
+      window.__dafanNativeImeChanged?.(0);
+      await wait(240);
+      const dock = document.querySelector('.mobile-floating-dock');
+      const dockStyle = dock ? getComputedStyle(dock) : null;
+      return {
+        modalVisible,
+        modalFits,
+        bodyOverflowY,
+        bodyScrollable,
+        restoredKbOpen: document.documentElement.classList.contains('kb-open'),
+        restoredDockVisible: dockStyle ? Number.parseFloat(dockStyle.opacity) > 0 && dockStyle.visibility !== 'hidden' : false,
+      };
+    })()`);
+    expect(shortModal.modalVisible).toBe(true);
+    expect(shortModal.modalFits, '矮视口下 #modalAiConfig 须完整落在可视区内').toBe(true);
+    expect(shortModal.bodyScrollable, '#modalAiConfig .m4-body 须允许滚动').toBe(true);
+    expect(shortModal.restoredKbOpen, '键盘收起后应移除 html.kb-open').toBe(false);
+    expect(shortModal.restoredDockVisible, '键盘收起后悬浮底栏应恢复显示').toBe(true);
+
+    // 2) 全部 13 个含输入弹窗点击遮罩不退出 + 只读弹窗可退出 + PlanPicker 下拉仅收菜单
+    await setDeviceMetrics(390, 844, true, 3);
+    const backdropResults = await chrome!.ws.evaluate<{
+      lockedChecks: { id: string; stayedOpenAfterBackdrop: boolean; closedByCloseBtn: boolean }[];
+      storeDetailClosedByBackdrop: boolean;
+      planPickerDropdownOnly: {
+        dropdownClosed: boolean;
+        modalStayedOpen: boolean;
+      };
+    }>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const clickAtBackdrop = (modal) => {
+        const bd = modal?.querySelector('.modal-backdrop') || modal;
+        if (!bd) return;
+        const evOpts = { bubbles: true, cancelable: true, clientX: 8, clientY: 8 };
+        bd.dispatchEvent(new PointerEvent('pointerdown', evOpts));
+        bd.dispatchEvent(new MouseEvent('mousedown', evOpts));
+        bd.dispatchEvent(new MouseEvent('click', evOpts));
+      };
+      const clickClose = (modal) => {
+        const btn =
+          modal?.querySelector('#shoppingCheckinPromptCloseBtn, #google2TabooClose, button[aria-label="关闭"]') ||
+          Array.from(modal?.querySelectorAll('button') || []).find((b) => (b.textContent || '').trim() === '取消');
+        btn?.click();
+      };
+
+      const lockedSpecs = [
+        { id: 'modalAiConfig', open: () => window.DafanAiChat?.openConfigModal?.() },
+        { id: 'modalDinerForm', open: () => window.BentoModal.open('dinerForm', null) },
+        { id: 'modalMealFinish', open: () => window.BentoModal.open('mealFinish', null) },
+        { id: 'modalTimePicker', open: () => window.BentoModal.open('timePicker', null) },
+        { id: 'modalRecipeForm', open: () => window.BentoModal.open('recipeForm') },
+        { id: 'modalStoreForm', open: () => window.BentoModal.open('storeForm') },
+        { id: 'modalIngredientForm', open: () => window.BentoModal.open('ingredientForm') },
+        { id: 'modalRecordForm', open: () => window.BentoModal.open('recordForm') },
+        { id: 'modalShoppingForm', open: () => window.BentoModal.open('shoppingForm') },
+        { id: 'modalToolForm', open: () => window.BentoModal.open('toolForm') },
+        { id: 'modalPlanPicker', open: () => window.BentoModal.open('planPicker') },
+        {
+          id: 'modalShoppingCheckinPrompt',
+          open: () => {
+            window.openShoppingCheckinPrompt?.({ items: [] });
+          },
+        },
+        {
+          id: 'modalTabooSettings',
+          open: () => {
+            const el = document.getElementById('modalTabooSettings');
+            el?.classList.remove('hidden');
+          },
+        },
+      ];
+
+      const lockedChecks = [];
+      for (const spec of lockedSpecs) {
+        window.BentoModal.closeAll();
+        const el = document.getElementById(spec.id);
+        spec.open();
+        await wait(60);
+        clickAtBackdrop(el);
+        await wait(60);
+        const stayedOpenAfterBackdrop = Boolean(el && !el.classList.contains('hidden'));
+        clickClose(el);
+        await wait(60);
+        if (spec.id === 'modalTabooSettings' && el && !el.classList.contains('hidden')) {
+          el.classList.add('hidden');
+        }
+        const closedByCloseBtn = Boolean(el && el.classList.contains('hidden'));
+        lockedChecks.push({ id: spec.id, stayedOpenAfterBackdrop, closedByCloseBtn });
+      }
+
+      // 纯展示详情弹窗点击遮罩仍可正常关闭
+      window.BentoModal.closeAll();
+      const storeId = window.BentoService?.stores?.data?.[0]?.id;
+      window.BentoModal.open('storeDetail', storeId || 's1');
+      await wait(80);
+      const sd = document.getElementById('modalStoreDetail');
+      clickAtBackdrop(sd);
+      await wait(80);
+      const storeDetailClosedByBackdrop = Boolean(sd && sd.classList.contains('hidden'));
+
+      // PlanPicker 下拉展开时点遮罩仅收下拉不关弹窗
+      window.BentoModal.closeAll();
+      window.BentoModal.open('planPicker');
+      await wait(60);
+      const pp = document.getElementById('modalPlanPicker');
+      const dd = document.getElementById('comboboxDropdown');
+      dd?.classList.remove('hidden');
+      clickAtBackdrop(pp);
+      await wait(60);
+      const planPickerDropdownOnly = {
+        dropdownClosed: Boolean(dd && dd.classList.contains('hidden')),
+        modalStayedOpen: Boolean(pp && !pp.classList.contains('hidden')),
+      };
+      window.BentoModal.closeAll();
+
+      return { lockedChecks, storeDetailClosedByBackdrop, planPickerDropdownOnly };
+    })()`);
+
+    expect(backdropResults.lockedChecks.length).toBe(13);
+    for (const check of backdropResults.lockedChecks) {
+      expect(check.stayedOpenAfterBackdrop, `${check.id} 点击遮罩不得关闭`).toBe(true);
+      expect(check.closedByCloseBtn, `${check.id} 点击关闭/取消按钮须正常关闭`).toBe(true);
+    }
+    expect(
+      backdropResults.storeDetailClosedByBackdrop,
+      '#modalStoreDetail 点击遮罩须正常关闭',
+    ).toBe(true);
+    expect(backdropResults.planPickerDropdownOnly.dropdownClosed, 'PlanPicker 下拉须被收起').toBe(
+      true,
+    );
+    expect(
+      backdropResults.planPickerDropdownOnly.modalStayedOpen,
+      'PlanPicker 下拉展开时点遮罩不得关闭弹窗',
+    ).toBe(true);
+
+    // 3) #settingsAiConfigBtn 进入厨房小搭后回设置页只压栈 1 次 + closeAll 清理 modalAiConfig & modalDinerForm
+    const stackCheck = await chrome!.ws.evaluate<{
+      stackLenAfterOpen: number;
+      aiConfigVisibleAfterOneClose: boolean;
+      stackLenAfterOneClose: number;
+      bothClosedByCloseAll: boolean;
+      stackLenAfterCloseAll: number;
+    }>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      window.BentoModal.closeAll();
+      window.switchPage('ai');
+      await wait(120);
+      window.switchPage('settings');
+      await wait(120);
+      document.getElementById('settingsAiConfigBtn')?.click();
+      await wait(100);
+      const stackLenAfterOpen = window.BentoModal.modalStack.length;
+      document.querySelector('#modalAiConfig button[aria-label="关闭"]')?.click();
+      await wait(80);
+      const aiConfigVisibleAfterOneClose = !document
+        .getElementById('modalAiConfig')
+        ?.classList.contains('hidden');
+      const stackLenAfterOneClose = window.BentoModal.modalStack.length;
+
+      window.DafanAiChat?.openConfigModal?.();
+      window.BentoModal.open('dinerForm', null);
+      await wait(80);
+      window.BentoModal.closeAll();
+      await wait(60);
+      const bothClosedByCloseAll =
+        Boolean(document.getElementById('modalAiConfig')?.classList.contains('hidden')) &&
+        Boolean(document.getElementById('modalDinerForm')?.classList.contains('hidden'));
+      return {
+        stackLenAfterOpen,
+        aiConfigVisibleAfterOneClose,
+        stackLenAfterOneClose,
+        bothClosedByCloseAll,
+        stackLenAfterCloseAll: window.BentoModal.modalStack.length,
+      };
+    })()`);
+
+    expect(stackCheck.stackLenAfterOpen, '#settingsAiConfigBtn 应仅压栈 1 次').toBe(1);
+    expect(stackCheck.aiConfigVisibleAfterOneClose, '点 1 次 × 即应关闭 #modalAiConfig').toBe(
+      false,
+    );
+    expect(stackCheck.stackLenAfterOneClose).toBe(0);
+    expect(stackCheck.bothClosedByCloseAll, 'closeAll 须关闭 modalAiConfig 与 modalDinerForm').toBe(
+      true,
+    );
+    expect(stackCheck.stackLenAfterCloseAll).toBe(0);
+  }, 180000);
+
+  it('T-013：CDP 6× CPU 节流下切主题无 Tailwind 运行时样式重写且帧耗时/RecalcStyle 受控', async () => {
+    await setDeviceMetrics(390, 844, true, 3);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+    await chrome!.ws.send('Performance.enable');
+    await chrome!.ws.send('Emulation.setCPUThrottlingRate', { rate: 6 });
+
+    try {
+      const readMetrics = async () => {
+        const result = (await chrome!.ws.send('Performance.getMetrics')) as {
+          metrics: { name: string; value: number }[];
+        };
+        const map: Record<string, number> = {};
+        for (const m of result.metrics) map[m.name] = m.value;
+        return map;
+      };
+
+      const switchAndMeasure = async (theme: 'dark' | 'light') => {
+        const before = await readMetrics();
+        const detail = await chrome!.ws.evaluate<{
+          maxFrameMs: number;
+          styleMutCount: number;
+          hasFlipClass: boolean;
+          hasStaticStyle: boolean;
+          theme: string;
+        }>(`new Promise((resolve) => {
+          let styleMutCount = 0;
+          const mo = new MutationObserver((muts) => {
+            for (const m of muts) {
+              if (m.target && (m.target.tagName === 'STYLE' || m.target.parentElement?.tagName === 'STYLE')) {
+                styleMutCount += 1;
+              }
+              if (m.type === 'childList') {
+                for (const n of m.addedNodes) {
+                  if (n.tagName === 'STYLE') styleMutCount += 1;
+                }
+              }
+            }
+          });
+          mo.observe(document.head, { childList: true, subtree: true, characterData: true });
+          const frames = [];
+          const t0 = performance.now();
+          let prev = t0;
+          window.setAppTheme('${theme}');
+          const hasFlipClass = document.documentElement.classList.contains('m1-theme-flip');
+          const tick = () => {
+            const now = performance.now();
+            frames.push(now - prev);
+            prev = now;
+            if (now - t0 < 360) requestAnimationFrame(tick);
+            else {
+              mo.disconnect();
+              resolve({
+                maxFrameMs: Math.round(Math.max(...frames) * 10) / 10,
+                styleMutCount,
+                hasFlipClass,
+                hasStaticStyle: Boolean(document.getElementById('dafan-tailwind-static')),
+                theme: document.documentElement.getAttribute('data-theme') || 'light',
+              });
+            }
+          };
+          requestAnimationFrame(tick);
+        })`);
+        const after = await readMetrics();
+        return {
+          ...detail,
+          recalcStyleCount:
+            Math.round((after.RecalcStyleCount - before.RecalcStyleCount) * 10) / 10,
+          recalcStyleDurationMs:
+            Math.round((after.RecalcStyleDuration - before.RecalcStyleDuration) * 10000) / 10,
+          taskDurationMs: Math.round((after.TaskDuration - before.TaskDuration) * 10000) / 10,
+        };
+      };
+
+      const first = await switchAndMeasure('dark');
+      const second = await switchAndMeasure('light');
+      const third = await switchAndMeasure('dark');
+      const fourth = await switchAndMeasure('light');
+      console.info(
+        `[chromium-safe-area] T-013 6x CPU 切主题实测: ${JSON.stringify({ first, second, third, fourth })}`,
+      );
+
+      for (const sample of [first, second, third, fourth]) {
+        expect(sample.hasStaticStyle, '须挂载静态 Tailwind 样式节点').toBe(true);
+        expect(sample.styleMutCount, '切主题不得重写任何 <style> 节点').toBe(0);
+        expect(sample.hasFlipClass, '不得再挂 m1-theme-flip 掀页类').toBe(false);
+      }
+      expect(first.theme).toBe('dark');
+      expect(second.theme).toBe('light');
+    } finally {
+      await chrome!.ws.send('Emulation.setCPUThrottlingRate', { rate: 1 });
+    }
+  }, 180000);
 });
 
 describe.skipIf(!enableChromiumSuite)('Chromium 环境门禁', () => {

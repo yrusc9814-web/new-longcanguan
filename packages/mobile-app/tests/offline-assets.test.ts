@@ -27,7 +27,7 @@ const IMAGE_ASSETS = [
 const copiedAssets = [
   'index.html',
   'public/google2-adapter.js',
-  'public/assets/tailwind/tailwindcss-3.4.17.browser.min.js',
+  'public/assets/tailwind/tailwind-static.js',
   ...AUDIO_ASSETS.map((path) => `public/${path}`),
   ...IMAGE_ASSETS.map((path) => `public/${path}`),
   'resources/brand-logo.png',
@@ -405,12 +405,48 @@ describe('离线资产迁移完整性', () => {
   it('index.html 保留生产标题与本地脚本入口', () => {
     const html = read('index.html');
     expect(html).toContain('<title>陈饱饱饭桌</title>');
-    expect(html).toContain('src="/assets/tailwind/tailwindcss-3.4.17.browser.min.js"');
+    expect(html).toContain('src="/assets/tailwind/tailwind-static.js"');
+    expect(html).not.toContain('tailwindcss-3.4.17.browser.min.js');
     const bootstrap = '<script type="module" src="/src/local-api/bootstrap.ts"></script>';
     const adapter = '<script src="/google2-adapter.js" defer></script>';
     expect(html).toContain(bootstrap);
     expect(html.indexOf(adapter)).toBeGreaterThan(html.indexOf(bootstrap));
     expect(html).toContain('id="appViewport"');
+  });
+
+  it('离线静态 Tailwind 零 MutationObserver、零运行时编译器且收录关键工具类', () => {
+    expect(
+      existsSync(resolve(root, 'public/assets/tailwind/tailwindcss-3.4.17.browser.min.js')),
+    ).toBe(false);
+    const twStatic = read('public/assets/tailwind/tailwind-static.js');
+    expect(twStatic).toContain('dafan-tailwind-static');
+    expect(twStatic).not.toContain('MutationObserver');
+    expect(twStatic).not.toContain('innerHTML');
+    expect(twStatic).not.toContain('outerHTML');
+    expect(twStatic).not.toContain('insertAdjacentHTML');
+    expect(twStatic).not.toContain('document.write');
+    for (const token of [
+      '.hidden{',
+      '.flex{',
+      '.fixed{',
+      '.inset-0{',
+      '.overflow-y-auto{',
+      '.items-center{',
+      '.justify-center{',
+      '.rounded-full{',
+      '.w-full{',
+      '.p-3{',
+      '.p-4{',
+      '.z-\\\\[130\\\\]{',
+      '.z-\\\\[150\\\\]{',
+      '.z-\\\\[255\\\\]{',
+      '.z-\\\\[260\\\\]{',
+      '.sm\\\\:p-4{',
+      '.bg-\\\\[var\\\\(--color-card\\\\)\\\\]{',
+      '.text-\\\\[var\\\\(--color-ink\\\\)\\\\]{',
+    ]) {
+      expect(twStatic, `缺少 Tailwind 静态规则 ${token}`).toContain(token);
+    }
   });
 
   it('index.html 引用的每个本地资源都能解析到磁盘文件', () => {
@@ -482,7 +518,7 @@ describe('Vite 构建产物', () => {
     const expected = [
       'index.html',
       'google2-adapter.js',
-      'assets/tailwind/tailwindcss-3.4.17.browser.min.js',
+      'assets/tailwind/tailwind-static.js',
       ...AUDIO_ASSETS,
       ...IMAGE_ASSETS,
     ];
@@ -523,13 +559,16 @@ describe('离线字体与图标引擎（M0 底座）', () => {
   it('index.html 以普通脚本同步挂载图标引擎，并保留 Vite 直通形态', () => {
     const html = read('index.html');
     const iconScript = '<script src="/assets/icons/dafan-icons.js"></script>';
+    const tailwindScript = '<script src="/assets/tailwind/tailwind-static.js"></script>';
     expect(html).toContain(iconScript);
+    expect(html).toContain(tailwindScript);
     // 必须是普通非 module 脚本：Vite 会重写 module 标签并破坏逐字节直通断言。
     expect(html).not.toContain('<script type="module" src="/assets/icons/dafan-icons.js"');
-    expect(html.indexOf(iconScript)).toBeGreaterThan(
-      html.indexOf('src="/assets/tailwind/tailwindcss-3.4.17.browser.min.js"'),
-    );
+    expect(html).not.toContain('<script type="module" src="/assets/tailwind/tailwind-static.js"');
     expect(html.indexOf(iconScript)).toBeLessThan(html.indexOf('<style>'));
+    // 静态 Tailwind 必须在主 <style> 之后挂载，保持与原 Play CDN 相同的 CSS 层叠顺序。
+    expect(html.indexOf(tailwindScript)).toBeGreaterThan(html.indexOf('</style>'));
+    expect(html.indexOf(tailwindScript)).toBeLessThan(html.indexOf('</head>'));
     // M0 只做底座注册：不得新增会被 Vite 搬运的 link 标签。
     const links = [...html.matchAll(/<link\b[^>]*>/g)].map((match) => match[0]);
     for (const link of links) {
