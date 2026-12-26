@@ -168,7 +168,7 @@ describe('移动端原生外壳：index.html 静态契约', () => {
     expect(body).toContain('toggleDrawer(false)');
     expect(body).toContain('closeSubpage()');
     expect(body).toContain("switchPage('home')");
-    expect(body).toContain('再按一次返回键退出搭饭小馆');
+    expect(body).toContain('再按一次返回键退出陈饱饱饭桌');
     expect(body).toContain('window.DafanNativeBack?.minimize?.()');
     expect(body).toContain('window.DafanNativeBack?.exit?.()');
   });

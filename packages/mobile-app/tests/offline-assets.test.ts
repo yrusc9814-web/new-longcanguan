@@ -43,7 +43,7 @@ const WOFF2_LATIN_MAX_BYTES = 80 * 1024;
 const WOFF2_CJK_MAX_BYTES = 1600 * 1024;
 const LATIN_SERIF_FONTS = ['eb-garamond-700-italic.woff2', 'eb-garamond-700.woff2'] as const;
 const CJK_ROUNDED_FONTS = ['rhr-sc-500.woff2', 'rhr-sc-700.woff2'] as const;
-const REQUIRED_CJK_CODE_POINTS = [...'搭饭小馆吃点菜厨房备料'].map((ch) => ch.codePointAt(0)!);
+const REQUIRED_CJK_CODE_POINTS = [...'陈饱饱饭桌吃点菜厨房备料'].map((ch) => ch.codePointAt(0)!);
 
 /** WOFF2 规范 6.1 节的 known table tags 顺序，用于解析目录项。 */
 const WOFF2_TAGS = [
@@ -404,7 +404,7 @@ describe('离线资产迁移完整性', () => {
 
   it('index.html 保留生产标题与本地脚本入口', () => {
     const html = read('index.html');
-    expect(html).toContain('<title>搭饭小馆</title>');
+    expect(html).toContain('<title>陈饱饱饭桌</title>');
     expect(html).toContain('src="/assets/tailwind/tailwindcss-3.4.17.browser.min.js"');
     const bootstrap = '<script type="module" src="/src/local-api/bootstrap.ts"></script>';
     const adapter = '<script src="/google2-adapter.js" defer></script>';
@@ -796,7 +796,7 @@ describe('Capacitor Android 外壳约束', () => {
   it('capacitor.config.ts 固定 appId / appName / webDir', () => {
     const config = read('capacitor.config.ts');
     expect(config).toContain("appId: 'com.dafan.xiaoguan'");
-    expect(config).toContain("appName: '搭饭小馆'");
+    expect(config).toContain("appName: '陈饱饱饭桌'");
     expect(config).toContain("webDir: 'dist'");
   });
 
@@ -817,7 +817,7 @@ describe('Capacitor Android 外壳约束', () => {
 
   it('生成的应用名与包名写回 strings.xml', () => {
     const strings = read('android/app/src/main/res/values/strings.xml');
-    expect(strings).toContain('<string name="app_name">搭饭小馆</string>');
+    expect(strings).toContain('<string name="app_name">陈饱饱饭桌</string>');
     expect(strings).toContain('<string name="package_name">com.dafan.xiaoguan</string>');
   });
 

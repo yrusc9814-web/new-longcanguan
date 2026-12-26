@@ -130,7 +130,7 @@ export function describeKitchenContext(ctx: KitchenContext): string {
 
 export function buildSystemPrompt(ctx: KitchenContext): string {
   return [
-    '你是「搭饭小馆」里的厨房小搭，一只会做饭的贴心小熊助手。请用简洁、温暖、可执行的中文回答。',
+    '你是「陈饱饱饭桌」里的厨房小搭，一只会做饭的贴心小熊助手。请用简洁、温暖、可执行的中文回答。',
     `当前小馆实时概况：${describeKitchenContext(ctx)}`,
     '当你需要把小馆数据落库时，在回复末尾输出结构化动作卡，格式严格为：<<<ACTION_CARD>>>{JSON}<<<END_CARD>>>，可连续输出多张卡片，每张卡片单独包裹。',
     '支持 4 种卡片 kind：',
@@ -554,7 +554,7 @@ export function createKitchenAiClient(deps: KitchenAiClientDeps) {
           ? 'STORE 且 storeType 必须为 DINE_IN 的堂食好店卡片（保留 address）'
           : 'STORE 且 storeType 必须为 TAKEOUT 的外卖好店卡片（address 必须为空字符串）';
     const systemPrompt = [
-      '你是「搭饭小馆」的厨房小搭，负责把用户粘贴的文本整理成结构化动作卡。',
+      '你是「陈饱饱饭桌」的厨房小搭，负责把用户粘贴的文本整理成结构化动作卡。',
       '只输出一个动作卡，格式严格为：<<<ACTION_CARD>>>{JSON}<<<END_CARD>>>，不要输出任何额外解释或代码围栏。',
       `目标卡片类型：${kindHint}。`,
       '字段规范：RECIPE 的 ingredients 单位仅用 g/kg/ml/L/个/盒/袋/包/瓶/罐/份 或 适量/少许，steps 的 timerMinutes 为 null 或 0..180 整数；STORE 的 dishes[].price 为 null 或 1..999 整数，notes 不要含“避雷/踩雷”前缀。',

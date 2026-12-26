@@ -2,7 +2,7 @@ import { Capacitor } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 
-export const BACKUP_SHARE_TITLE = '搭饭小馆备份';
+export const BACKUP_SHARE_TITLE = '陈饱饱饭桌备份';
 export const BACKUP_SHARE_DIALOG_TITLE = '导出本地备份';
 
 /** dafan-backup-YYYY-MM-DD.zip，使用本地时区并补零。 */

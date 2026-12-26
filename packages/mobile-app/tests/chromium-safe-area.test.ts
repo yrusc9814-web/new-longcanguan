@@ -1521,7 +1521,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         const conflict = document.getElementById('householdConflictBar');
         const toast = document.getElementById('toastNotification');
         capsule.classList.remove('hidden');
-        window.showToast('再按一次返回键退出搭饭小馆', '🍱');
+        window.showToast('再按一次返回键退出陈饱饱饭桌', '🍱');
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
         const toastOnly = rect(toast);
         const capsuleWithToast = rect(capsule);
@@ -6291,7 +6291,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(cold.coldCards, '真冷启动首页必须有且只有 1 张小芽熊引导卡').toBe(1);
     expect(cold.hasMascot, '冷启动引导卡必须含小芽熊 mascot 图').toBe(true);
     expect(cold.hasMascotDisc, '冷启动引导卡必须含 .mascot-bear-disc').toBe(true);
-    expect(cold.title, '冷启动引导卡标题').toBe('欢迎来搭饭小馆');
+    expect(cold.title, '冷启动引导卡标题').toBe('欢迎来陈饱饱饭桌');
     expect(
       cold.desc.includes('两步') && cold.desc.includes('点菜'),
       '说明文案必须含「两步」与「点菜」',
@@ -6446,7 +6446,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     ).toBe(true);
     expect(drawer.itemCount, '抽屉必须精确 6 个 .drawer-item').toBe(6);
     expect(
-      drawer.footText.includes('搭饭小馆 v3.0') && drawer.footText.includes('数据安全存于本机'),
+      drawer.footText.includes('陈饱饱饭桌 v3.0') && drawer.footText.includes('数据安全存于本机'),
       `抽屉底注文案（实际 ${drawer.footText}）`,
     ).toBe(true);
     expect(drawer.tagLight, '浅色 #drawerThemeTag').toBe('浅色');
@@ -9873,7 +9873,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     ).toBeGreaterThanOrEqual(4.2);
 
     // ---- 冷启动卡 ----
-    expect(res.coldCardTitle, `冷启动标题（实际 ${res.coldCardTitle}）`).toBe('欢迎来搭饭小馆');
+    expect(res.coldCardTitle, `冷启动标题（实际 ${res.coldCardTitle}）`).toBe('欢迎来陈饱饱饭桌');
     expect(res.coldCardDesc, `冷启动说明文案（实际 ${res.coldCardDesc}）`).toBe(
       '两步就能开饭：先去「点菜」记几道常做的菜或爱吃的店，回来就能一键凑一顿。',
     );

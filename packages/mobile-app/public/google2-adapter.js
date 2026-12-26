@@ -6094,7 +6094,7 @@
     const expiry = formatInviteExpiry(input.expiresAt);
     const ownerNickname = input.ownerNickname ? String(input.ownerNickname) : '';
     return [
-      ownerNickname ? ownerNickname + '邀请你加入「搭饭」家庭' : '邀请你加入「搭饭」家庭',
+      ownerNickname ? ownerNickname + '邀请你加入「陈饱饱饭桌」家庭' : '邀请你加入「陈饱饱饭桌」家庭',
       'Worker 地址：' + origin,
       '邀请码：' + inviteCode,
       expiry ? '有效期至：' + expiry : '',
