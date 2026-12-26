@@ -125,6 +125,45 @@ describe('createStatusBarController.apply', () => {
     expect(await controller.apply('dark')).toBe(true);
     expect(calls).toEqual(['DARK']);
   });
+
+  it('并发切主题：共享首次 setOverlaysWebView，旧请求被 applySeq 拦截且最后一次胜出', async () => {
+    let resolveOverlay!: () => void;
+    const overlayPromise = new Promise<void>((resolve) => {
+      resolveOverlay = resolve;
+    });
+    const calls: string[] = [];
+    let overlayCount = 0;
+    const bgCalls: string[] = [];
+    const styleCalls: string[] = [];
+    const bridge: StatusBarBridge = {
+      async setOverlaysWebView(options) {
+        overlayCount += 1;
+        calls.push(`overlay:${options.overlay}`);
+        await overlayPromise;
+      },
+      async setBackgroundColor(options) {
+        bgCalls.push(options.color);
+        calls.push(`bg:${options.color}`);
+      },
+      async setStyle(options) {
+        styleCalls.push(options.style);
+        calls.push(`style:${options.style}`);
+      },
+    };
+
+    const controller = createStatusBarController(bridge, () => true);
+    const pDark = controller.apply('dark');
+    const pLight = controller.apply('light');
+    resolveOverlay();
+    const [rDark, rLight] = await Promise.all([pDark, pLight]);
+
+    expect(overlayCount).toBe(1);
+    expect(rDark).toBe(false);
+    expect(rLight).toBe(true);
+    expect(bgCalls).toEqual([STATUS_BAR_BACKGROUNDS.light]);
+    expect(styleCalls).toEqual(['LIGHT']);
+    expect(calls).toEqual(['overlay:false', `bg:${STATUS_BAR_BACKGROUNDS.light}`, 'style:LIGHT']);
+  });
 });
 
 describe('createCapacitorStatusBarBridge', () => {

@@ -205,8 +205,10 @@ describe('移动端原生外壳：index.html 静态契约', () => {
 
   it('状态栏随主题切换联动且经下一帧派发避免阻塞首帧', () => {
     const start = indexOfOrFail('function applyThemeClass(mode)');
-    const body = html.slice(start, start + 1000);
+    const body = html.slice(start, start + 1300);
     expect(body).toContain("const statusTheme = mode === 'dark' ? 'dark' : 'light';");
+    expect(body).toContain('cancelAnimationFrame(statusBarRafId)');
+    expect(body).toContain('if (reqSeq !== themeRequestSeq) return;');
     expect(body).toContain('window.DafanStatusBar?.apply?.(statusTheme)');
     expect(body).toContain('requestAnimationFrame(dispatchStatusBar)');
   });

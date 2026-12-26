@@ -23,14 +23,14 @@ public final class ImeInsetHelper {
         int rootHeightPx,
         int sdkInt
     ) {
-        if (imeBottomPx <= 0) {
+        if (imeBottomPx <= 0 || sdkInt < API_EDGE_TO_EDGE) {
             return 0;
         }
         if (rootHeightPx > 0) {
             int alreadyLifted = Math.max(0, rootBottomPx - viewBottomPx);
             return Math.max(0, imeBottomPx - alreadyLifted);
         }
-        return sdkInt >= API_EDGE_TO_EDGE ? imeBottomPx : 0;
+        return imeBottomPx;
     }
 
     /**

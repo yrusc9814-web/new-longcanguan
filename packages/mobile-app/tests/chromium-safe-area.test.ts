@@ -12158,12 +12158,15 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       `#aiMessages 须滚到底部 (${aiShrunkCheck.scrollTop}+${aiShrunkCheck.clientHeight} vs ${aiShrunkCheck.scrollHeight})`,
     ).toBeGreaterThanOrEqual(aiShrunkCheck.scrollHeight - 2);
 
-    // 矮视口下验证 #modalAiConfig 完整可见且 .m4-body 可滚
-    await setDeviceMetrics(390, 420, true, 3);
+    // 矮视口下验证 #modalAiConfig 完整可见且 .m4-body 真实可滚
+    await setDeviceMetrics(390, 320, true, 3);
     const shortModal = await chrome!.ws.evaluate<{
       modalVisible: boolean;
       modalFits: boolean;
       bodyOverflowY: string;
+      bodyScrollHeight: number;
+      bodyClientHeight: number;
+      bodyScrollTopAfter: number;
       bodyScrollable: boolean;
       restoredKbOpen: boolean;
       restoredDockVisible: boolean;
@@ -12180,8 +12183,18 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       const modalVisible = Boolean(modal && !modal.classList.contains('hidden'));
       const modalFits = Boolean(panelRect && panelRect.height <= window.innerHeight - 10);
       const bodyOverflowY = bodyStyle ? bodyStyle.overflowY : '';
+      const bodyScrollHeight = body ? body.scrollHeight : 0;
+      const bodyClientHeight = body ? body.clientHeight : 0;
+      let bodyScrollTopAfter = 0;
+      if (body) {
+        body.scrollTop = 40;
+        bodyScrollTopAfter = body.scrollTop;
+      }
       const bodyScrollable = Boolean(
-        body && (bodyOverflowY === 'auto' || bodyOverflowY === 'scroll') && body.scrollHeight >= body.clientHeight,
+        body &&
+          (bodyOverflowY === 'auto' || bodyOverflowY === 'scroll') &&
+          bodyScrollHeight > bodyClientHeight &&
+          bodyScrollTopAfter > 0,
       );
       window.BentoModal.closeAll();
       document.activeElement?.blur?.();
@@ -12193,6 +12206,9 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         modalVisible,
         modalFits,
         bodyOverflowY,
+        bodyScrollHeight,
+        bodyClientHeight,
+        bodyScrollTopAfter,
         bodyScrollable,
         restoredKbOpen: document.documentElement.classList.contains('kb-open'),
         restoredDockVisible: dockStyle ? Number.parseFloat(dockStyle.opacity) > 0 && dockStyle.visibility !== 'hidden' : false,
@@ -12200,9 +12216,46 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     })()`);
     expect(shortModal.modalVisible).toBe(true);
     expect(shortModal.modalFits, '矮视口下 #modalAiConfig 须完整落在可视区内').toBe(true);
-    expect(shortModal.bodyScrollable, '#modalAiConfig .m4-body 须允许滚动').toBe(true);
+    expect(
+      shortModal.bodyScrollHeight,
+      `#modalAiConfig .m4-body scrollHeight=${shortModal.bodyScrollHeight} 须 > clientHeight=${shortModal.bodyClientHeight}`,
+    ).toBeGreaterThan(shortModal.bodyClientHeight);
+    expect(shortModal.bodyScrollTopAfter, '#modalAiConfig .m4-body 真实滚至 > 0').toBeGreaterThan(
+      0,
+    );
+    expect(shortModal.bodyScrollable, '#modalAiConfig .m4-body 须允许且真实发生滚动').toBe(true);
     expect(shortModal.restoredKbOpen, '键盘收起后应移除 html.kb-open').toBe(false);
     expect(shortModal.restoredDockVisible, '键盘收起后悬浮底栏应恢复显示').toBe(true);
+
+    // 视口缩矮（390×844 → 390×500，未聚焦、无键盘）后再聚焦输入框不得误锁 kb-open
+    await setDeviceMetrics(390, 844, true, 3);
+    await chrome!.ws.evaluate<void>(`(() => {
+      document.activeElement?.blur?.();
+      window.__dafanNativeImeChanged?.(0);
+      window.dispatchEvent(new Event('resize'));
+    })()`);
+    await setDeviceMetrics(390, 500, true, 3);
+    const resizeBaselineCheck = await chrome!.ws.evaluate<{
+      kbOpenAfterFocus: boolean;
+    }>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      window.dispatchEvent(new Event('resize'));
+      await wait(80);
+      window.switchPage('settings');
+      await wait(120);
+      const input = document.querySelector('#page-settings input[type="url"], #page-settings input[type="text"], #page-settings input');
+      input?.focus();
+      await wait(160);
+      const kbOpenAfterFocus = document.documentElement.classList.contains('kb-open');
+      document.activeElement?.blur?.();
+      window.__dafanNativeImeChanged?.(0);
+      await wait(180);
+      return { kbOpenAfterFocus };
+    })()`);
+    expect(
+      resizeBaselineCheck.kbOpenAfterFocus,
+      '视口先缩矮（无键盘）再聚焦输入框不得误锁 kb-open',
+    ).toBe(false);
 
     // 2) 全部 13 个含输入弹窗点击遮罩不退出 + 只读弹窗可退出 + PlanPicker 下拉仅收菜单
     await setDeviceMetrics(390, 844, true, 3);
@@ -12250,9 +12303,18 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         },
         {
           id: 'modalTabooSettings',
-          open: () => {
-            const el = document.getElementById('modalTabooSettings');
-            el?.classList.remove('hidden');
+          open: async () => {
+            if (window.DafanDinerAdapter?.openTabooSettings) {
+              await window.DafanDinerAdapter.openTabooSettings();
+            } else {
+              document.getElementById('google2TabooEdit')?.click();
+            }
+            const deadline = Date.now() + 1500;
+            while (Date.now() < deadline) {
+              const closeBtn = document.getElementById('google2TabooClose');
+              if (closeBtn && !closeBtn.disabled) break;
+              await wait(40);
+            }
           },
         },
       ];
@@ -12261,16 +12323,13 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       for (const spec of lockedSpecs) {
         window.BentoModal.closeAll();
         const el = document.getElementById(spec.id);
-        spec.open();
+        await spec.open();
         await wait(60);
         clickAtBackdrop(el);
         await wait(60);
         const stayedOpenAfterBackdrop = Boolean(el && !el.classList.contains('hidden'));
         clickClose(el);
-        await wait(60);
-        if (spec.id === 'modalTabooSettings' && el && !el.classList.contains('hidden')) {
-          el.classList.add('hidden');
-        }
+        await wait(80);
         const closedByCloseBtn = Boolean(el && el.classList.contains('hidden'));
         lockedChecks.push({ id: spec.id, stayedOpenAfterBackdrop, closedByCloseBtn });
       }
@@ -12370,6 +12429,31 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       true,
     );
     expect(stackCheck.stackLenAfterCloseAll).toBe(0);
+
+    // 同顶栈 BentoModal.open 传入不同 payload 时刷新 DOM 且 modalStack.length 仍为 1
+    const payloadRefresh = await chrome!.ws.evaluate<{
+      firstName: string;
+      secondName: string;
+      secondId: string;
+      stackLen: number;
+    }>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      window.BentoModal.closeAll();
+      window.BentoModal.open('toolForm', { id: 't1', name: '甲锅', category: '慢炖', status: 'normal' });
+      await wait(60);
+      const firstName = document.getElementById('formToolName')?.value || '';
+      window.BentoModal.open('toolForm', { id: 't2', name: '乙锅', category: '慢炖', status: 'normal' });
+      await wait(60);
+      const secondName = document.getElementById('formToolName')?.value || '';
+      const secondId = document.getElementById('formToolId')?.value || '';
+      const stackLen = window.BentoModal.modalStack.length;
+      window.BentoModal.closeAll();
+      return { firstName, secondName, secondId, stackLen };
+    })()`);
+    expect(payloadRefresh.firstName).toBe('甲锅');
+    expect(payloadRefresh.secondName).toBe('乙锅');
+    expect(payloadRefresh.secondId).toBe('t2');
+    expect(payloadRefresh.stackLen, '同顶栈切换 payload 不得重复压栈').toBe(1);
   }, 180000);
 
   it('T-013：CDP 6× CPU 节流下切主题无 Tailwind 运行时样式重写且帧耗时/RecalcStyle 受控', async () => {

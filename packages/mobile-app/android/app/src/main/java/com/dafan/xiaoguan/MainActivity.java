@@ -103,7 +103,7 @@ public class MainActivity extends BridgeActivity {
                 v.post(() -> dispatchImeHeightToWebView(safeDp));
             }
 
-            if (ime.bottom > 0) {
+            if (Build.VERSION.SDK_INT >= ImeInsetHelper.API_EDGE_TO_EDGE && ime.bottom > 0) {
                 Insets nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
                 Insets status = insets.getInsets(WindowInsetsCompat.Type.statusBars());
                 Insets cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout());
@@ -123,6 +123,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     private void dispatchImeHeightToWebView(int imeDp) {
+        if (isFinishing() || isDestroyed()) return;
         Bridge current = getBridge();
         WebView webView = current != null ? current.getWebView() : null;
         if (webView == null) return;

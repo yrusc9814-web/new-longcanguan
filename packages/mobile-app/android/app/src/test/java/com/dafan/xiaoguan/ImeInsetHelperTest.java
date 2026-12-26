@@ -19,15 +19,10 @@ public class ImeInsetHelperTest {
     }
 
     @Test
-    public void android11To14ProducesZeroDoublePaddingWhenAlreadyResized() {
-        int needed = ImeInsetHelper.computeNeededBottomPadding(
-            900,   // imeBottomPx
-            2400,  // rootBottomPx
-            1500,  // viewBottomPx (already lifted by 900px via adjustResize)
-            2400,  // rootHeightPx
-            34     // Android 14
-        );
-        assertEquals(0, needed);
+    public void android11To14ProducesZeroPaddingEvenBeforeAdjustResizeCompletes() {
+        assertEquals(0, ImeInsetHelper.computeNeededBottomPadding(900, 2400, 1500, 2400, 34));
+        assertEquals(0, ImeInsetHelper.computeNeededBottomPadding(900, 2400, 2400, 2400, 34));
+        assertEquals(0, ImeInsetHelper.computeNeededBottomPadding(900, 2400, 2400, 2400, 31));
     }
 
     @Test

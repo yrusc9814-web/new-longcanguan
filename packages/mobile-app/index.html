@@ -8884,7 +8884,7 @@
       padding-bottom: 96px !important;
     }
 
-    html.kb-open div[id^="modal"] {
+    html.kb-open div[id^="modal"]:not(#modalImageLightbox) {
       padding-top: 8px !important;
       padding-bottom: 8px !important;
       align-items: flex-start !important;
@@ -13345,10 +13345,10 @@
           Boolean(modalEl) &&
           !modalEl.classList.contains('hidden');
         if (isAlreadyTopVisible) {
-          currentTop.payload = payload;
-          if (!MORPH_DETAIL_MODAL_NAMES.includes(modalName)) {
-            return;
+          if (!MORPH_DETAIL_MODAL_NAMES.includes(modalName) && currentTop.payload === payload) {
+            return true;
           }
+          currentTop.payload = payload;
         }
 
         const PROTECTED_FORMS = ['recipeForm', 'storeForm', 'ingredientForm', 'recordForm', 'shoppingForm', 'planPicker', 'toolForm'];
@@ -24819,8 +24819,6 @@
     // 7. 【深夜食堂三模态主题引擎 (Dark/Light/System Theme Engine)】
     // -------------------------------------------------------------------------
     let currentAppTheme = 'light';
-    // 首屏主题初始化完成前一律瞬切：避免启动时先播放一次掀页动画。
-    let appThemeReady = false;
 
     function resolveThemeMode(theme) {
       if (theme === 'system') {
@@ -24852,6 +24850,7 @@
      * 否则旧回调会把页面重新写成深色。
      */
     let themeRequestSeq = 0;
+    let statusBarRafId = 0;
 
     function transitionThemeMode(nextMode) {
       const mode = nextMode === 'dark' ? 'dark' : 'light';
@@ -24893,15 +24892,22 @@
       const drawerTag = document.getElementById('drawerThemeTag');
       if (drawerTag) drawerTag.textContent = mode === 'dark' ? '深色' : '浅色';
       const statusTheme = mode === 'dark' ? 'dark' : 'light';
-      // 放到下一帧温和派发原生状态栏 IPC，不抢占 WebView 首帧重绘
+      const reqSeq = themeRequestSeq;
+      if (statusBarRafId) {
+        cancelAnimationFrame(statusBarRafId);
+        statusBarRafId = 0;
+      }
+      // 放到下一帧温和派发原生状态栏 IPC，并用序号拦截过期请求避免连点竞态
       const dispatchStatusBar = () => {
+        statusBarRafId = 0;
+        if (reqSeq !== themeRequestSeq) return;
         try {
           const pending = window.DafanStatusBar?.apply?.(statusTheme);
           if (pending && typeof pending.catch === 'function') pending.catch(() => {});
         } catch (e) {}
       };
       if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(dispatchStatusBar);
+        statusBarRafId = requestAnimationFrame(dispatchStatusBar);
       } else {
         dispatchStatusBar();
       }
@@ -24915,8 +24921,6 @@
         saved = 'light';
       }
       setAppTheme(saved);
-      // 首屏瞬切完成后再放行动画，避免启动即掀页。
-      appThemeReady = true;
 
       if (window.matchMedia) {
         window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
@@ -25700,6 +25704,9 @@
     function scrollActiveInputIntoView(target) {
       const el = target && isEditableTarget(target) ? target : document.activeElement;
       if (!isEditableTarget(el)) return;
+      if (el.tagName === 'SELECT' && !document.documentElement.classList.contains('kb-open')) {
+        return;
+      }
       try {
         if (el.id === 'aiInput') {
           const msgs = document.getElementById('aiMessages');
@@ -25730,8 +25737,13 @@
       const vv = window.visualViewport;
       const currentH = vv && typeof vv.height === 'number' ? vv.height : window.innerHeight || 0;
 
-      if (nativeImeHeightDp <= 0 && !focused && currentH > 0) {
-        baselineViewportHeight = Math.max(baselineViewportHeight, window.innerHeight || currentH);
+      if (
+        nativeImeHeightDp <= 0 &&
+        !focused &&
+        currentH > 0 &&
+        Math.abs((window.innerHeight || currentH) - currentH) <= 40
+      ) {
+        baselineViewportHeight = window.innerHeight || currentH;
       }
       const vvShrunk =
         Boolean(vv) &&

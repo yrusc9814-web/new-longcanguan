@@ -43,18 +43,31 @@ export function createStatusBarController(
   isNative: () => boolean,
 ): { apply(theme: StatusBarTheme): Promise<boolean> } {
   let overlaysConfigured = false;
+  let overlaysInFlight: Promise<void> | null = null;
+  let applySeq = 0;
+
   return {
     async apply(theme) {
       if (!isNative() || !bridge) return false;
+      const seq = (applySeq += 1);
       const appearance = statusBarAppearance(theme);
       try {
         if (bridge.setOverlaysWebView && !overlaysConfigured) {
-          try {
-            await bridge.setOverlaysWebView({ overlay: false });
-            overlaysConfigured = true;
-          } catch {
-            // 首次失败时不标记完成，后续切主题仍可重试；不阻塞后续设置。
+          if (!overlaysInFlight) {
+            overlaysInFlight = bridge
+              .setOverlaysWebView({ overlay: false })
+              .then(() => {
+                overlaysConfigured = true;
+              })
+              .catch(() => {
+                // 首次失败时不标记完成，后续切主题仍可重试；不阻塞后续设置。
+              })
+              .finally(() => {
+                overlaysInFlight = null;
+              });
           }
+          await overlaysInFlight;
+          if (seq !== applySeq) return false;
         }
         if (bridge.setBackgroundColor) {
           try {
@@ -62,9 +75,10 @@ export function createStatusBarController(
           } catch {
             // 不阻塞后续设置。
           }
+          if (seq !== applySeq) return false;
         }
         await bridge.setStyle({ style: appearance.style });
-        return true;
+        return seq === applySeq;
       } catch {
         return false;
       }

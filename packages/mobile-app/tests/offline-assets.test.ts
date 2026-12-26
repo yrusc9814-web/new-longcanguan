@@ -444,6 +444,8 @@ describe('离线资产迁移完整性', () => {
       '.sm\\\\:p-4{',
       '.bg-\\\\[var\\\\(--color-card\\\\)\\\\]{',
       '.text-\\\\[var\\\\(--color-ink\\\\)\\\\]{',
+      '.mt-3\\\\.5{',
+      '.py-0\\\\.5{',
     ]) {
       expect(twStatic, `缺少 Tailwind 静态规则 ${token}`).toContain(token);
     }
