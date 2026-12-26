@@ -133,7 +133,7 @@
       color: var(--color-text-main);
       cursor: pointer;
       box-shadow: var(--shadow-bento-sm);
-      transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+      transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1);
       display: inline-flex;
       align-items: center;
       gap: 6px;
@@ -436,7 +436,7 @@
       color: var(--color-ink-secondary);
       cursor: pointer;
       border: 1.5px solid transparent;
-      transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+      transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1);
       text-decoration: none;
     }
 
@@ -538,8 +538,7 @@
       color: var(--color-ink-secondary);
       box-shadow: 0 var(--lip-icon) 0 var(--color-border-lip);
       cursor: pointer;
-      transition: transform 120ms var(--lip-press-ease), background-color 0.2s ease,
-        color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+      transition: transform 120ms var(--lip-press-ease);
     }
 
     .lip-icon-btn svg {
@@ -611,7 +610,7 @@
       place-items: center;
       font-size: 16px;
       cursor: pointer;
-      transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+      transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1);
     }
 
     .mobile-drawer-toggle-btn:active {
@@ -728,7 +727,7 @@
       border: 1.5px solid var(--color-border);
       background: var(--color-card);
       box-shadow: 0 2px 0 var(--color-lip);
-      transition: transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+      transition: transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
     }
 
     .drawer-item:hover {
@@ -879,7 +878,7 @@
       box-shadow: 0 var(--lip-sm) 0 var(--color-lip), var(--card-top-sheen);
       cursor: pointer;
       padding: 0;
-      transition: transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+      transition: transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
     }
     .icon-disc:active { transform: translateY(var(--lip-sm)); box-shadow: 0 0 0 var(--color-lip); }
     .icon-disc.forest-disc {
@@ -906,7 +905,7 @@
       gap: 5px;
       box-shadow: 0 var(--lip-sm) 0 var(--color-lip), var(--card-top-sheen);
       cursor: pointer;
-      transition: transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 120ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 140ms ease;
+      transition: transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
     }
     .chip-pill:active { transform: translateY(var(--lip-sm)); box-shadow: 0 0 0 var(--color-lip); }
     .chip-pill.active {
@@ -1005,7 +1004,6 @@
       overflow: hidden;
       text-overflow: ellipsis;
       padding: 0 6px;
-      transition: background-color 150ms ease, color 150ms ease;
     }
     .ms-seg-btn.active {
       background: var(--color-card);
@@ -1658,7 +1656,7 @@
       border-radius: 20px;
       border: 1.5px solid transparent;
       background: transparent;
-      transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.2s ease, color 0.2s ease;
+      transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1);
       font-size: 12px;
       font-weight: var(--font-weight-action);
       line-height: 1.2;
@@ -1728,7 +1726,7 @@
       align-items: center;
       justify-content: center;
       gap: 6px;
-      transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+      transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1);
     }
 
     .neo-btn-primary:hover {
@@ -1749,7 +1747,7 @@
       font-weight: 700;
       padding: 9px 18px;
       cursor: pointer;
-      transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+      transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1);
     }
 
     .neo-btn-secondary:hover {
@@ -2242,7 +2240,7 @@
       box-shadow: var(--shadow-bento-sm);
       cursor: pointer;
       text-decoration: none;
-      transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1), background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+      transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1);
       min-width: 0;
       min-height: 56px;
     }
@@ -2283,7 +2281,7 @@
     .compact-action-arrow {
       font-size: 13px;
       font-weight: 700;
-      transition: transform 0.15s ease, color 0.15s ease;
+      transition: transform 0.15s ease;
     }
 
     .compact-action-card:hover .compact-action-arrow {
@@ -2513,7 +2511,7 @@
     .m6-cal-weekdays { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); column-gap:4px; margin:0 0 6px; text-align:center; font-family:var(--font-sans-ui); font-size:12px; font-weight:600; line-height:1.2; color:var(--color-ink-tertiary); }
     #calendarDaysGrid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); column-gap:4px; row-gap:5px; }
     #calendarDaysGrid > .m6-cal-spacer { pointer-events:none; }
-    #calendarDaysGrid > .m6-cal-day { position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; min-width:0; min-height:44px; padding:4px 2px; border-radius:var(--radius-tile); border:1.5px solid transparent; background:var(--color-card); color:var(--color-ink-secondary); cursor:pointer; transition:transform 120ms var(--lip-press-ease), border-color 120ms var(--lip-press-ease), background-color 120ms var(--lip-press-ease); }
+    #calendarDaysGrid > .m6-cal-day { position:relative; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; min-width:0; min-height:44px; padding:4px 2px; border-radius:var(--radius-tile); border:1.5px solid transparent; background:var(--color-card); color:var(--color-ink-secondary); cursor:pointer; transition:transform 120ms var(--lip-press-ease); }
     #calendarDaysGrid > .m6-cal-day:active { transform:scale(0.94); }
     #calendarDaysGrid > .m6-cal-day.m6-cal-future { color:var(--color-ink-tertiary); }
     #calendarDaysGrid > .m6-cal-day[data-cal-recorded="true"] { background:var(--color-sage-soft); border-color:var(--color-border-lip); box-shadow:0 2px 0 var(--color-forest); }
@@ -2847,8 +2845,7 @@
       border: 1.5px solid var(--color-border);
       border-radius: var(--radius-card);
       box-shadow: 0 var(--lip-card) 0 var(--color-lip), var(--card-top-sheen);
-      transition: transform 120ms var(--lip-press-ease), box-shadow 120ms var(--lip-press-ease),
-        background-color 140ms ease, border-color 140ms ease;
+      transition: transform 120ms var(--lip-press-ease);
     }
     .lip-card:active,
     .lipped-card.pressable:active {
@@ -2871,7 +2868,7 @@
       border: 1.5px solid var(--color-border);
       border-radius: var(--radius-card-lg);
       box-shadow: 0 var(--lip-card-lg) 0 var(--color-lip), var(--card-top-sheen);
-      transition: transform 120ms var(--lip-press-ease), box-shadow 120ms var(--lip-press-ease);
+      transition: transform 120ms var(--lip-press-ease);
     }
     .lip-card-lg:active {
       transform: translateY(var(--lip-card-lg));
@@ -2891,7 +2888,7 @@
       font-size: var(--fs-row);
       white-space: nowrap;
       flex-shrink: 0;
-      transition: transform 120ms var(--lip-press-ease), box-shadow 120ms var(--lip-press-ease);
+      transition: transform 120ms var(--lip-press-ease);
     }
     .lip-button:active,
     .lip-btn-primary:active,
@@ -2912,7 +2909,7 @@
       font-size: var(--fs-body);
       white-space: nowrap;
       flex-shrink: 0;
-      transition: transform 120ms var(--lip-press-ease), box-shadow 120ms var(--lip-press-ease);
+      transition: transform 120ms var(--lip-press-ease);
     }
     .lip-btn-secondary:active,
     .btn-secondary:active {
@@ -2977,7 +2974,7 @@
       font-weight: 600;
       white-space: nowrap;
       flex-shrink: 0;
-      transition: transform 120ms var(--lip-press-ease), box-shadow 120ms var(--lip-press-ease);
+      transition: transform 120ms var(--lip-press-ease);
     }
     .lip-icon-btn:active {
       transform: translateY(var(--lip-icon));
@@ -3000,7 +2997,7 @@
       white-space: nowrap;
       flex-shrink: 0;
       cursor: pointer;
-      transition: transform 120ms var(--lip-press-ease), box-shadow 120ms var(--lip-press-ease);
+      transition: transform 120ms var(--lip-press-ease);
     }
     .lip-chip.is-active,
     .lip-chip[aria-pressed="true"] {
@@ -3063,7 +3060,7 @@
       white-space: nowrap;
       flex: 1 1 0%;
       min-width: 0;
-      transition: transform 120ms var(--lip-press-ease), background-color 0.2s ease, color 0.2s ease;
+      transition: transform 120ms var(--lip-press-ease);
     }
     /* 选中片由 .dock-active-pill 单层绘制，Tab 只换字色，避免双层描边错位 */
     .dock-tab.active,
@@ -4090,7 +4087,6 @@
       line-height: 1;
       white-space: nowrap;
       cursor: pointer;
-      transition: color 160ms ease;
     }
     #themeSwitchGroup .theme-segment[aria-pressed="true"] {
       color: var(--color-forest);
@@ -5533,7 +5529,7 @@
       border-radius: inherit;
       transform-origin: left center;
       transform: scaleX(var(--expiry-scale, 0));
-      transition: transform 400ms cubic-bezier(0.3, 1.25, 0.4, 1), background-color 240ms ease;
+      transition: transform 400ms cubic-bezier(0.3, 1.25, 0.4, 1);
     }
     #ingredientDetailExpiryBar.is-forest {
       background-color: var(--color-forest);
@@ -5985,7 +5981,6 @@
     #homeGreetingCard {
       padding: 16px;
       background-color: var(--color-card);
-      transition: background-color 600ms ease-out;
     }
     #homeGreetingCard[data-home-period="morning"] { background-color: var(--color-card); }
     #homeGreetingCard[data-home-period="noon"] { background-color: var(--color-sage-soft); }
@@ -6701,7 +6696,7 @@
 
     /* ---- 搜索（动效 #8） ---- */
     .m5-search-bar { margin-bottom:12px; }
-    .m5-search-field { display:flex; align-items:center; gap:8px; height:44px; padding:0 10px 0 12px; border-radius:var(--radius-chip); background:var(--color-card); border:1.5px solid var(--color-border-lip); box-shadow:0 2px 0 var(--color-border-lip); transform-origin:center; transition:transform 260ms cubic-bezier(0.2,0.8,0.2,1), border-color 260ms cubic-bezier(0.2,0.8,0.2,1); }
+    .m5-search-field { display:flex; align-items:center; gap:8px; height:44px; padding:0 10px 0 12px; border-radius:var(--radius-chip); background:var(--color-card); border:1.5px solid var(--color-border-lip); box-shadow:0 2px 0 var(--color-border-lip); transform-origin:center; transition:transform 260ms cubic-bezier(0.2,0.8,0.2,1); }
     .m5-search-field:focus-within { transform:scale(1.015); border-color:var(--color-forest); outline:2px solid var(--color-forest); outline-offset:2px; }
     .m5-search-icon { color:var(--color-ink-tertiary); flex-shrink:0; display:grid; place-items:center; }
     .m5-search-field input { flex:1 1 auto; min-width:0; border:none; outline:none; background:transparent; color:var(--color-ink); font-family:var(--font-sans-ui); font-size:14px; font-weight:500; line-height:1.2; padding:0; }
@@ -7041,7 +7036,7 @@
       display:grid;
       place-items:center;
       color:transparent;
-      transition:transform 140ms var(--lip-press-ease), background-color 160ms ease-out, border-color 160ms ease-out, color 160ms ease-out;
+      transition:transform 140ms var(--lip-press-ease);
     }
     .m5-check-box svg { width:15px; height:15px; }
     .m5-check input:checked + .m5-check-box {
@@ -7579,7 +7574,7 @@
       align-items: center;
       justify-content: center;
       cursor: pointer;
-      transition: transform 120ms var(--lip-press-ease), box-shadow 120ms, background-color 140ms;
+      transition: transform 120ms var(--lip-press-ease);
     }
     .ms-check-disc:active { transform: translateY(2px); box-shadow: none; }
     .ms-check-disc.on {
@@ -8286,7 +8281,7 @@
       align-items: center;
       justify-content: center;
       cursor: pointer;
-      transition: transform 120ms var(--lip-press-ease), box-shadow 120ms, background-color 140ms;
+      transition: transform 120ms var(--lip-press-ease);
     }
     .shortlist-add-btn::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; }
     .shortlist-add-btn svg { width: 15px; height: 15px; display: block; }
@@ -8353,7 +8348,7 @@
       font-weight: 700;
       line-height: 1;
       cursor: pointer;
-      transition: transform 120ms var(--lip-press-ease), box-shadow 120ms;
+      transition: transform 120ms var(--lip-press-ease);
     }
     .stepper-btn::after { content: ""; position: absolute; inset: -5px; border-radius: 50%; }
     .stepper-btn:active { transform: translateY(2px); box-shadow: none; }
@@ -8480,7 +8475,7 @@
       flex-direction: column;
       gap: 4px;
       transform: rotate(0deg);
-      transition: transform 0.15s ease, box-shadow 0.15s ease;
+      transition: transform 0.15s ease;
       -webkit-appearance: none;
       appearance: none;
     }
@@ -8868,13 +8863,8 @@
       line-height: 1.3;
     }
     /* -------------------------------------------------------------------------
-       T-013：主题瞬切抑制过渡 + 软键盘打开态自适应布局（仅在对应类挂上时生效）
+       T-013：软键盘打开态自适应布局（仅在 html.kb-open 挂上时生效）
        ------------------------------------------------------------------------- */
-    html.theme-switching,
-    html.theme-switching * {
-      transition: none !important;
-    }
-
     html.kb-open .mobile-floating-dock,
     html.kb-open .stage-bottom-fade,
     html.kb-open .floating-meal-bar,
@@ -24862,30 +24852,12 @@
      * 否则旧回调会把页面重新写成深色。
      */
     let themeRequestSeq = 0;
-    let themeSwitchRaf = 0;
 
     function transitionThemeMode(nextMode) {
       const mode = nextMode === 'dark' ? 'dark' : 'light';
-      const seq = (themeRequestSeq += 1);
-      const root = document.documentElement;
-      if (themeSwitchRaf) {
-        cancelAnimationFrame(themeSwitchRaf);
-        themeSwitchRaf = 0;
-      }
-      if (mode === activeThemeMode()) {
-        root.classList.remove('theme-switching');
-        applyThemeClass(mode);
-        return;
-      }
-      // 同步抑制过渡后瞬切主题属性，下一帧恢复，彻底杜绝全局过渡风暴与整屏双快照卡顿
-      root.classList.add('theme-switching');
+      themeRequestSeq += 1;
+      // 已清理全站主题属性过渡，直接同步切主题即可（零额外 * 全量 RecalcStyle）
       applyThemeClass(mode);
-      themeSwitchRaf = requestAnimationFrame(() => {
-        themeSwitchRaf = 0;
-        if (seq === themeRequestSeq) {
-          root.classList.remove('theme-switching');
-        }
-      });
     }
 
     function normalizeAppTheme(rawTheme) {
@@ -25731,7 +25703,13 @@
       try {
         if (el.id === 'aiInput') {
           const msgs = document.getElementById('aiMessages');
-          if (msgs) msgs.scrollTop = msgs.scrollHeight;
+          if (msgs) {
+            if (typeof msgs.scrollTo === 'function') {
+              msgs.scrollTo({ top: msgs.scrollHeight, behavior: 'instant' });
+            } else {
+              msgs.scrollTop = msgs.scrollHeight;
+            }
+          }
           return;
         }
         el.scrollIntoView({ block: 'center', behavior: 'smooth' });

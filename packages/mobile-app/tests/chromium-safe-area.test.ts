@@ -12090,6 +12090,74 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     ).toBe(true);
     expect(kbOpenCheck.settingsInputVisible, '#page-settings 输入框须滚进可视区').toBe(true);
 
+    // 模拟 Android 15 键盘弹出收缩视口（390×480）+ #aiMessages 超屏多条消息场景
+    await setDeviceMetrics(390, 480, true, 3);
+    const aiShrunkCheck = await chrome!.ws.evaluate<{
+      kbOpen: boolean;
+      innerHeight: number;
+      dockRect: { top: number; bottom: number };
+      inputRect: { top: number; bottom: number };
+      scrollHeight: number;
+      clientHeight: number;
+      scrollTop: number;
+    }>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      window.switchPage('ai');
+      await wait(120);
+      const msgs = document.getElementById('aiMessages');
+      const injected = [];
+      if (msgs) {
+        for (let i = 0; i < 18; i += 1) {
+          const row = document.createElement('div');
+          row.className = 'ai-msg-row';
+          row.textContent = '模拟超屏消息 ' + (i + 1) + '：今天晚餐想吃暖胃的番茄牛腩炖土豆。';
+          row.style.padding = '12px 14px';
+          row.style.borderRadius = '14px';
+          row.style.background = 'var(--color-card)';
+          msgs.appendChild(row);
+          injected.push(row);
+        }
+        msgs.scrollTop = 0;
+      }
+      const aiInput = document.getElementById('aiInput');
+      aiInput?.focus();
+      window.__dafanNativeImeChanged?.(320);
+      await wait(320);
+      const aiDock = document.getElementById('aiInputDock');
+      const dockR = aiDock ? aiDock.getBoundingClientRect() : { top: -1, bottom: 9999 };
+      const inputR = aiInput ? aiInput.getBoundingClientRect() : { top: -1, bottom: 9999 };
+      const res = {
+        kbOpen: document.documentElement.classList.contains('kb-open'),
+        innerHeight: window.innerHeight,
+        dockRect: { top: dockR.top, bottom: dockR.bottom },
+        inputRect: { top: inputR.top, bottom: inputR.bottom },
+        scrollHeight: msgs ? msgs.scrollHeight : 0,
+        clientHeight: msgs ? msgs.clientHeight : 0,
+        scrollTop: msgs ? msgs.scrollTop : 0,
+      };
+      for (const el of injected) el.remove();
+      return res;
+    })()`);
+    expect(aiShrunkCheck.kbOpen, '390×480 AI 页键盘展开须挂 html.kb-open').toBe(true);
+    expect(aiShrunkCheck.innerHeight).toBe(480);
+    expect(aiShrunkCheck.dockRect.top, '#aiInputDock top 须 ≥ 0').toBeGreaterThanOrEqual(0);
+    expect(
+      aiShrunkCheck.dockRect.bottom,
+      `#aiInputDock bottom=${aiShrunkCheck.dockRect.bottom} 须 ≤ 481`,
+    ).toBeLessThanOrEqual(aiShrunkCheck.innerHeight + 1);
+    expect(aiShrunkCheck.inputRect.top, '#aiInput top 须 ≥ 0').toBeGreaterThanOrEqual(0);
+    expect(
+      aiShrunkCheck.inputRect.bottom,
+      `#aiInput bottom=${aiShrunkCheck.inputRect.bottom} 须 ≤ 481`,
+    ).toBeLessThanOrEqual(aiShrunkCheck.innerHeight + 1);
+    expect(aiShrunkCheck.scrollHeight, '#aiMessages 须形成超屏滚动').toBeGreaterThan(
+      aiShrunkCheck.clientHeight,
+    );
+    expect(
+      aiShrunkCheck.scrollTop + aiShrunkCheck.clientHeight,
+      `#aiMessages 须滚到底部 (${aiShrunkCheck.scrollTop}+${aiShrunkCheck.clientHeight} vs ${aiShrunkCheck.scrollHeight})`,
+    ).toBeGreaterThanOrEqual(aiShrunkCheck.scrollHeight - 2);
+
     // 矮视口下验证 #modalAiConfig 完整可见且 .m4-body 可滚
     await setDeviceMetrics(390, 420, true, 3);
     const shortModal = await chrome!.ws.evaluate<{
@@ -12308,6 +12376,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     await setDeviceMetrics(390, 844, true, 3);
     await navigate(baseUrl);
     await installM4RemoteStubs();
+    await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 600))`);
     await chrome!.ws.send('Performance.enable');
     await chrome!.ws.send('Emulation.setCPUThrottlingRate', { rate: 6 });
 
@@ -12324,8 +12393,10 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       const switchAndMeasure = async (theme: 'dark' | 'light') => {
         const before = await readMetrics();
         const detail = await chrome!.ws.evaluate<{
-          maxFrameMs: number;
+          firstFrameMs: number;
           styleMutCount: number;
+          transitionCount: number;
+          transitionTargets: string[];
           hasFlipClass: boolean;
           hasStaticStyle: boolean;
           theme: string;
@@ -12344,28 +12415,40 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
             }
           });
           mo.observe(document.head, { childList: true, subtree: true, characterData: true });
-          const frames = [];
           const t0 = performance.now();
-          let prev = t0;
           window.setAppTheme('${theme}');
           const hasFlipClass = document.documentElement.classList.contains('m1-theme-flip');
-          const tick = () => {
-            const now = performance.now();
-            frames.push(now - prev);
-            prev = now;
-            if (now - t0 < 360) requestAnimationFrame(tick);
-            else {
-              mo.disconnect();
-              resolve({
-                maxFrameMs: Math.round(Math.max(...frames) * 10) / 10,
-                styleMutCount,
-                hasFlipClass,
-                hasStaticStyle: Boolean(document.getElementById('dafan-tailwind-static')),
-                theme: document.documentElement.getAttribute('data-theme') || 'light',
-              });
-            }
-          };
-          requestAnimationFrame(tick);
+          const transitions = document
+            .getAnimations({ subtree: true })
+            .filter((anim) => anim.constructor?.name === 'CSSTransition');
+          const transitionCount = transitions.length;
+          const transitionTargets = transitions.map(
+            (anim) =>
+              (anim.transitionProperty || anim.id) +
+              '@' +
+              (anim.effect?.target?.tagName || '') +
+              '#' +
+              (anim.effect?.target?.id || '') +
+              '.' +
+              String(anim.effect?.target?.className || '').slice(0, 30),
+          );
+          let firstFrameMs = 0;
+          requestAnimationFrame(() => {
+            firstFrameMs = Math.round((performance.now() - t0) * 10) / 10;
+          });
+          // 使用定长静默窗口而非高频 rAF 泵，避免无关的既有 CSS keyframe 动画被强制逐帧计入 RecalcStyle
+          setTimeout(() => {
+            mo.disconnect();
+            resolve({
+              firstFrameMs,
+              styleMutCount,
+              transitionCount,
+              transitionTargets,
+              hasFlipClass,
+              hasStaticStyle: Boolean(document.getElementById('dafan-tailwind-static')),
+              theme: document.documentElement.getAttribute('data-theme') || 'light',
+            });
+          }, 360);
         })`);
         const after = await readMetrics();
         return {
@@ -12389,7 +12472,15 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       for (const sample of [first, second, third, fourth]) {
         expect(sample.hasStaticStyle, '须挂载静态 Tailwind 样式节点').toBe(true);
         expect(sample.styleMutCount, '切主题不得重写任何 <style> 节点').toBe(0);
+        expect(
+          sample.transitionCount,
+          `切主题不得触发任何 CSSTransition 过渡风暴: ${JSON.stringify(sample.transitionTargets)}`,
+        ).toBe(0);
         expect(sample.hasFlipClass, '不得再挂 m1-theme-flip 掀页类').toBe(false);
+        expect(
+          sample.recalcStyleCount,
+          `6× CPU 节流下切主题 RecalcStyle 次数=${sample.recalcStyleCount} 须 ≤ 4`,
+        ).toBeLessThanOrEqual(4);
       }
       expect(first.theme).toBe('dark');
       expect(second.theme).toBe('light');
