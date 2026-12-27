@@ -92,7 +92,16 @@ public final class AiStreamPlugin extends Plugin {
     @PluginMethod
     public void abortChatStream(PluginCall call) {
         String requestId = call.getString("requestId");
-        boolean aborted = client.abortStream(requestId);
+        boolean aborted = client.abort(requestId);
+        JSObject result = new JSObject();
+        result.put("aborted", aborted);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void abortStream(PluginCall call) {
+        String requestId = call.getString("requestId");
+        boolean aborted = client.abort(requestId);
         JSObject result = new JSObject();
         result.put("aborted", aborted);
         call.resolve(result);
@@ -108,6 +117,7 @@ public final class AiStreamPlugin extends Plugin {
 
     @PluginMethod
     public void requestJson(PluginCall call) {
+        String requestId = call.getString("requestId");
         String url = call.getString("url");
         String method = call.getString("method", "GET");
         String apiKey = call.getString("apiKey");
@@ -126,6 +136,7 @@ public final class AiStreamPlugin extends Plugin {
         jsonExecutor.execute(() -> {
             try {
                 AiStreamClient.JsonResponse response = client.requestJson(
+                    requestId,
                     url,
                     method,
                     apiKey,
@@ -139,9 +150,15 @@ public final class AiStreamPlugin extends Plugin {
                 result.put("contentType", response.contentType);
                 result.put("body", response.body);
                 call.resolve(result);
+            } catch (IllegalArgumentException ex) {
+                call.reject(ex.getMessage(), "INVALID_INPUT");
             } catch (IOException ex) {
                 String msg = ex.getMessage();
-                call.reject(msg == null || msg.isEmpty() ? "网络请求失败" : msg, "NETWORK_ERROR");
+                if ("请求已取消".equals(msg)) {
+                    call.reject(msg, "ABORTED");
+                } else {
+                    call.reject(msg == null || msg.isEmpty() ? "网络请求失败" : msg, "NETWORK_ERROR");
+                }
             } catch (RuntimeException ex) {
                 call.reject("请求执行异常", "REQUEST_ERROR");
             }

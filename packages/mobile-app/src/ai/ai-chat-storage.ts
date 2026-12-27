@@ -148,6 +148,21 @@ function normalizeStoredMessage(raw: unknown, ctx?: CardNormalizeContext): AiCha
             c.committedItemNames = rco.committedItemNames.map(String);
           }
         }
+        if (
+          rco &&
+          Array.isArray(rco.committedIndices) &&
+          (c.kind === 'FRIDGE_BATCH' || c.kind === 'SHOPPING_BATCH')
+        ) {
+          const valid = Array.from(
+            new Set(
+              rco.committedIndices.filter(
+                (i): i is number =>
+                  typeof i === 'number' && Number.isInteger(i) && i >= 0 && i < c.items.length,
+              ),
+            ),
+          ).sort((a, b) => a - b);
+          if (valid.length) c.committedIndices = valid;
+        }
         return c;
       })
       .filter((c): c is AiActionCard => Boolean(c));

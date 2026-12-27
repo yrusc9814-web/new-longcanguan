@@ -175,7 +175,7 @@ export function createAiConfigModalController(deps: AiConfigModalDeps) {
       void deps.client
         .fetchModels({ baseUrl, apiKey }, { signal: ctrl.signal })
         .then((res) => {
-          if (fetchController === ctrl) fetchController = null;
+          if (fetchController !== ctrl) return;
           if (res.aborted) return;
           if (res.ok && res.models.length) {
             fetchedModels = res.models.slice();
@@ -199,7 +199,7 @@ export function createAiConfigModalController(deps: AiConfigModalDeps) {
           }
         })
         .catch((err: unknown) => {
-          if (fetchController === ctrl) fetchController = null;
+          if (fetchController !== ctrl) return;
           if (err instanceof Error && err.name === 'AbortError') return;
           setResult(
             err instanceof Error ? err.message : '获取模型失败，可直接在输入框手输模型名称',
@@ -208,7 +208,8 @@ export function createAiConfigModalController(deps: AiConfigModalDeps) {
           modelInput.focus();
         })
         .finally(() => {
-          if (fetchController === ctrl) fetchController = null;
+          if (fetchController !== ctrl) return;
+          fetchController = null;
           fetchBtn.disabled = false;
           fetchBtn.textContent = '获取模型';
         });
@@ -249,16 +250,15 @@ export function createAiConfigModalController(deps: AiConfigModalDeps) {
         .testConnection({ baseUrl, apiKey, model }, { signal: ctrl.signal })
         .then((res) => {
           if (testController !== ctrl) return;
-          testController = null;
           setResult(`${res.ok ? '✓ ' : '✗ '}${res.message}`, res.ok ? 'ok' : 'err');
         })
         .catch((err: unknown) => {
           if (testController !== ctrl) return;
-          testController = null;
           setResult(`✗ ${err instanceof Error ? err.message : '测试失败'}`, 'err');
         })
         .finally(() => {
-          if (testController === ctrl) testController = null;
+          if (testController !== ctrl) return;
+          testController = null;
           testBtn.disabled = false;
           testBtn.textContent = '测试连接';
         });

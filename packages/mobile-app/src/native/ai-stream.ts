@@ -62,8 +62,10 @@ export interface AiStreamNativePlugin {
     timeoutMs?: number;
   }): Promise<{ requestId: string; started: boolean }>;
   abortChatStream(options: { requestId: string }): Promise<{ aborted: boolean }>;
+  abortStream?(options: { requestId: string }): Promise<{ aborted: boolean }>;
   abortAllStreams(): Promise<{ abortedCount: number }>;
   requestJson(options: {
+    requestId?: string;
     url: string;
     method: 'GET' | 'POST';
     apiKey?: string;
@@ -132,6 +134,15 @@ let requestCounter = 0;
 function nextRequestId(): string {
   requestCounter += 1;
   return `ai_${Date.now().toString(36)}_${requestCounter}`;
+}
+
+function createAbortError(): Error {
+  if (typeof DOMException === 'function') {
+    return new DOMException('The operation was aborted.', 'AbortError');
+  }
+  const err = new Error('The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
 }
 
 /**
@@ -288,13 +299,52 @@ export function createAiStreamBridge(deps: AiStreamDeps): AiStreamClientBridge {
       const url = assertAiHttpUrl(options.url);
       const method = options.method ?? 'GET';
       if (deps.isNativeAndroid()) {
-        return plugin.requestJson({
-          url,
-          method,
-          ...(options.apiKey ? { apiKey: options.apiKey } : {}),
-          ...(options.bodyJson !== undefined ? { bodyJson: options.bodyJson } : {}),
-          ...(options.headers ? { headers: { ...options.headers } } : {}),
-          ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+        if (options.signal?.aborted) {
+          throw createAbortError();
+        }
+        const requestId = nextRequestId();
+        return new Promise<AiJsonResponse>((resolve, reject) => {
+          let settled = false;
+          const cleanup = () => {
+            options.signal?.removeEventListener('abort', onAbort);
+          };
+          const onAbort = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            const abortPromise = plugin.abortStream
+              ? plugin.abortStream({ requestId })
+              : plugin.abortChatStream({ requestId });
+            void Promise.resolve(abortPromise).catch(() => undefined);
+            reject(createAbortError());
+          };
+          if (options.signal) {
+            options.signal.addEventListener('abort', onAbort, { once: true });
+          }
+          void plugin
+            .requestJson({
+              requestId,
+              url,
+              method,
+              ...(options.apiKey ? { apiKey: options.apiKey } : {}),
+              ...(options.bodyJson !== undefined ? { bodyJson: options.bodyJson } : {}),
+              ...(options.headers ? { headers: { ...options.headers } } : {}),
+              ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
+            })
+            .then(
+              (res) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                resolve(res);
+              },
+              (err: unknown) => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(err instanceof Error ? err : new Error(String(err)));
+              },
+            );
         });
       }
 

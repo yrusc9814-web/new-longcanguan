@@ -51,6 +51,11 @@ describe('createStatusBarController.apply', () => {
       async setOverlaysWebView(options) {
         calls.push(`overlay:${options.overlay}`);
       },
+      async setSystemBars(options) {
+        calls.push(
+          `sysbars:${options.theme}:${options.backgroundColor}:lightNav=${options.lightNavigationBars}`,
+        );
+      },
     };
   }
 
@@ -66,15 +71,24 @@ describe('createStatusBarController.apply', () => {
     expect(await controller.apply('dark')).toBe(false);
   });
 
-  it('调用顺序：首次 setOverlaysWebView → setBackgroundColor → setStyle，后续跳过重复 setOverlaysWebView', async () => {
+  it('调用顺序：首次 setOverlaysWebView → setBackgroundColor → setSystemBars → setStyle，后续跳过重复 setOverlaysWebView', async () => {
     const bridge = createBridge();
     const controller = createStatusBarController(bridge, () => true);
     expect(await controller.apply('light')).toBe(true);
-    expect(bridge.calls).toEqual(['overlay:false', 'bg:#F9F5EB', 'style:LIGHT']);
+    expect(bridge.calls).toEqual([
+      'overlay:false',
+      'bg:#F9F5EB',
+      'sysbars:light:#F9F5EB:lightNav=true',
+      'style:LIGHT',
+    ]);
 
     bridge.calls.length = 0;
     expect(await controller.apply('dark')).toBe(true);
-    expect(bridge.calls).toEqual(['bg:#141A17', 'style:DARK']);
+    expect(bridge.calls).toEqual([
+      'bg:#141A17',
+      'sysbars:dark:#141A17:lightNav=false',
+      'style:DARK',
+    ]);
   });
 
   it('setOverlaysWebView 首次抛错不阻塞后续设置，且下次切主题仍会重试直至成功', async () => {
@@ -87,21 +101,35 @@ describe('createStatusBarController.apply', () => {
       });
     const controller = createStatusBarController(bridge, () => true);
     expect(await controller.apply('light')).toBe(true);
-    expect(bridge.calls).toEqual(['bg:#F9F5EB', 'style:LIGHT']);
+    expect(bridge.calls).toEqual([
+      'bg:#F9F5EB',
+      'sysbars:light:#F9F5EB:lightNav=true',
+      'style:LIGHT',
+    ]);
 
     bridge.calls.length = 0;
     expect(await controller.apply('dark')).toBe(true);
-    expect(bridge.calls).toEqual(['overlay:false', 'bg:#141A17', 'style:DARK']);
+    expect(bridge.calls).toEqual([
+      'overlay:false',
+      'bg:#141A17',
+      'sysbars:dark:#141A17:lightNav=false',
+      'style:DARK',
+    ]);
 
     bridge.calls.length = 0;
     expect(await controller.apply('light')).toBe(true);
-    expect(bridge.calls).toEqual(['bg:#F9F5EB', 'style:LIGHT']);
+    expect(bridge.calls).toEqual([
+      'bg:#F9F5EB',
+      'sysbars:light:#F9F5EB:lightNav=true',
+      'style:LIGHT',
+    ]);
     expect(spy).toHaveBeenCalledTimes(2);
   });
 
-  it('setBackgroundColor 抛错仍继续 setStyle', async () => {
+  it('setBackgroundColor / setSystemBars 抛错仍继续 setStyle', async () => {
     const bridge2 = createBridge();
     vi.spyOn(bridge2, 'setBackgroundColor').mockRejectedValue(new Error('bg failure'));
+    vi.spyOn(bridge2, 'setSystemBars').mockRejectedValue(new Error('sysbars failure'));
     const controller2 = createStatusBarController(bridge2, () => true);
     expect(await controller2.apply('dark')).toBe(true);
     expect(bridge2.calls).toEqual(['overlay:false', 'style:DARK']);
@@ -167,10 +195,11 @@ describe('createStatusBarController.apply', () => {
 });
 
 describe('createCapacitorStatusBarBridge', () => {
-  it('返回具备三个方法的桥对象且不抛错（适配器工厂本身不访问插件）', () => {
+  it('返回具备四个方法的桥对象且不抛错（适配器工厂本身不访问插件）', () => {
     const bridge = createCapacitorStatusBarBridge();
     expect(typeof bridge.setStyle).toBe('function');
     expect(typeof bridge.setBackgroundColor).toBe('function');
     expect(typeof bridge.setOverlaysWebView).toBe('function');
+    expect(typeof bridge.setSystemBars).toBe('function');
   });
 });

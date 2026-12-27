@@ -296,6 +296,58 @@ describe('M2 AiStream 桥接（真流式 SSE、JSON 与取消隔离）', () => {
     await expect(bridge.abortAll()).resolves.toBe(2);
   });
 
+  it('Android 端 requestJson 响应 AbortSignal 并触发原生 abortStream', async () => {
+    const abortStream = vi.fn(async () => ({ aborted: true }));
+    let resolvePending!: (val: {
+      status: number;
+      ok: boolean;
+      contentType: string;
+      body: string;
+    }) => void;
+    const requestJson = vi.fn(
+      () =>
+        new Promise<{ status: number; ok: boolean; contentType: string; body: string }>(
+          (resolve) => {
+            resolvePending = resolve;
+          },
+        ),
+    );
+    const plugin: AiStreamNativePlugin = {
+      addListener: vi.fn(async () => ({ remove: vi.fn(async () => undefined) })),
+      startChatStream: vi.fn(async ({ requestId }) => ({ requestId, started: true })),
+      abortChatStream: vi.fn(async () => ({ aborted: true })),
+      abortStream,
+      abortAllStreams: vi.fn(async () => ({ abortedCount: 0 })),
+      requestJson,
+    };
+    const bridge = createAiStreamBridge({ isNativeAndroid: () => true, plugin });
+
+    // 预中止信号：直接 reject AbortError，不调原生 requestJson
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(
+      bridge.requestJson({
+        url: 'https://api.example.com/v1/models',
+        signal: preAborted.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(requestJson).not.toHaveBeenCalled();
+
+    // 运行中中止：立即 reject AbortError，并带同 requestId 调用原生 abortStream
+    const ctrl = new AbortController();
+    const pending = bridge.requestJson({
+      url: 'https://api.example.com/v1/models',
+      signal: ctrl.signal,
+    });
+    const sentId = (requestJson.mock.calls[0] as unknown as [{ requestId: string }])[0].requestId;
+    expect(typeof sentId).toBe('string');
+    ctrl.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(abortStream).toHaveBeenCalledWith({ requestId: sentId });
+    // 原生晚到响应不得触发未处理异常
+    resolvePending({ status: 200, ok: true, contentType: 'application/json', body: '{}' });
+  });
+
   it('Web 端降级走 ReadableStream 增量解码并处理 HTTP 错误', async () => {
     const encoder = new TextEncoder();
     const chinese = encoder.encode('data: 宫保鸡丁\n\n');

@@ -102,7 +102,7 @@ describe('移动端原生外壳：index.html 静态契约', () => {
 
   it('软键盘焦点避让覆盖全站页面与弹窗输入控件并接入原生回调', () => {
     const start = indexOfOrFail('const EDITABLE_INPUT_SELECTOR =');
-    const body = html.slice(start, start + 3600);
+    const body = html.slice(start, start + 4200);
     expect(body).toContain('window.__dafanNativeImeChanged = function');
     expect(body).toContain('window.visualViewport');
     expect(body).toContain("classList.toggle('kb-open', isOpen)");

@@ -1,4 +1,14 @@
+import { registerPlugin } from '@capacitor/core';
 import { StatusBar, Style } from '@capacitor/status-bar';
+
+interface SystemBarsNativePlugin {
+  apply(options: { theme: StatusBarTheme; backgroundColor: string }): Promise<{
+    lightNavigationBars: boolean;
+    backgroundColor: string;
+  }>;
+}
+
+const systemBarsPlugin = registerPlugin<SystemBarsNativePlugin>('SystemBars');
 
 export type StatusBarTheme = 'light' | 'dark';
 
@@ -36,6 +46,11 @@ export interface StatusBarBridge {
   setStyle(options: { style: 'DARK' | 'LIGHT' }): Promise<void>;
   setBackgroundColor?(options: { color: string }): Promise<void>;
   setOverlaysWebView?(options: { overlay: boolean }): Promise<void>;
+  setSystemBars?(options: {
+    theme: StatusBarTheme;
+    backgroundColor: string;
+    lightNavigationBars: boolean;
+  }): Promise<void>;
 }
 
 export function createStatusBarController(
@@ -77,6 +92,18 @@ export function createStatusBarController(
           }
           if (seq !== applySeq) return false;
         }
+        if (bridge.setSystemBars) {
+          try {
+            await bridge.setSystemBars({
+              theme,
+              backgroundColor: appearance.backgroundColor,
+              lightNavigationBars: theme === 'light',
+            });
+          } catch {
+            // 不阻塞后续设置。
+          }
+          if (seq !== applySeq) return false;
+        }
         await bridge.setStyle({ style: appearance.style });
         return seq === applySeq;
       } catch {
@@ -100,6 +127,12 @@ export function createCapacitorStatusBarBridge(): StatusBarBridge {
     },
     async setOverlaysWebView(options) {
       await StatusBar.setOverlaysWebView(options);
+    },
+    async setSystemBars(options) {
+      await systemBarsPlugin.apply({
+        theme: options.theme,
+        backgroundColor: options.backgroundColor,
+      });
     },
   };
 }

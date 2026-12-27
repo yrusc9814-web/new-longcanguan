@@ -239,9 +239,19 @@ export function createAiChatViewController(client: KitchenAiClient) {
     updateSendButton();
   }
 
+  function isNearBottom(list: HTMLElement | null, threshold = 72): boolean {
+    if (!list) return false;
+    return list.scrollHeight - list.scrollTop - list.clientHeight <= threshold;
+  }
+
   function scrollToBottom(): void {
     const list = el('aiMessages');
-    if (list) list.scrollTop = list.scrollHeight;
+    if (!list) return;
+    if (typeof list.scrollTo === 'function') {
+      list.scrollTo({ top: list.scrollHeight, behavior: 'instant' as ScrollBehavior });
+    } else {
+      list.scrollTop = list.scrollHeight;
+    }
   }
 
   function buildWelcomeNode(): HTMLElement {
@@ -313,6 +323,7 @@ export function createAiChatViewController(client: KitchenAiClient) {
       if (res.selection && (card.kind === 'FRIDGE_BATCH' || card.kind === 'SHOPPING_BATCH')) {
         card.committedSelection = res.selection.slice();
         card.selected = res.selection.slice();
+        if (res.committedIndices) card.committedIndices = res.committedIndices.slice();
       }
       if (res.selectedNames) card.committedItemNames = res.selectedNames.slice();
       conv.updatedAt = Date.now();
@@ -322,6 +333,21 @@ export function createAiChatViewController(client: KitchenAiClient) {
       cardEl.replaceWith(nextNode);
       showToast(res.toastMessage, 'success');
     } catch (err) {
+      const partialIndices = (err as { committedIndices?: unknown } | null)?.committedIndices;
+      if (
+        Array.isArray(partialIndices) &&
+        (card.kind === 'FRIDGE_BATCH' || card.kind === 'SHOPPING_BATCH')
+      ) {
+        card.committedIndices = partialIndices
+          .filter((i): i is number => typeof i === 'number' && Number.isInteger(i))
+          .slice();
+        conv.updatedAt = Date.now();
+        void persist();
+        const nextNode = buildCardNode(conv, card, false);
+        cardEl.replaceWith(nextNode);
+        showToast(err instanceof Error ? err.message : '部分存入失败，请重试', 'error');
+        return;
+      }
       btn.disabled = false;
       btn.textContent = prevLabel;
       showToast(err instanceof Error ? err.message : '存入失败，请重试', 'error');
@@ -422,23 +448,31 @@ export function createAiChatViewController(client: KitchenAiClient) {
             ? card.selected
             : card.items.map(() => true);
       card.selected = selection.slice();
+      const committedSet = new Set<number>(
+        Array.isArray(card.committedIndices) ? card.committedIndices : [],
+      );
       let commitBtnRef: HTMLButtonElement | null = null;
       const baseBtnLabel = card.kind === 'FRIDGE_BATCH' ? '一键存入冰箱' : '一键加入备料';
+      const resumeBtnLabel = card.kind === 'FRIDGE_BATCH' ? '继续存入剩余' : '继续加入剩余';
+      const countPendingSelected = () =>
+        (card.selected ?? selection).filter((sel, idx) => Boolean(sel) && !committedSet.has(idx))
+          .length;
 
       card.items.forEach((it, idx) => {
-        const disabled = committed || preview;
+        const itemDone = committedSet.has(idx);
+        const disabled = committed || preview || itemDone;
         const row = document.createElement('label');
         row.className = `ai-batch-row${disabled ? ' is-locked' : ''}`;
         const chk = document.createElement('input');
         chk.type = 'checkbox';
-        chk.checked = Boolean(card.selected?.[idx]);
+        chk.checked = itemDone ? true : Boolean(card.selected?.[idx]);
         chk.disabled = disabled;
         chk.addEventListener('change', () => {
           if (!card.selected) card.selected = card.items.map(() => true);
           card.selected[idx] = chk.checked;
           if (commitBtnRef) {
-            const count = card.selected.filter(Boolean).length;
-            commitBtnRef.textContent = `${baseBtnLabel} (${count})`;
+            const count = countPendingSelected();
+            commitBtnRef.textContent = `${committedSet.size > 0 ? resumeBtnLabel : baseBtnLabel} (${count})`;
           }
           if (conv) {
             conv.updatedAt = Date.now();
@@ -450,7 +484,7 @@ export function createAiChatViewController(client: KitchenAiClient) {
         nameSpan.textContent = it.name;
         const qtySpan = document.createElement('span');
         qtySpan.className = 'ai-batch-qty';
-        qtySpan.textContent = formatAmount(it);
+        qtySpan.textContent = itemDone ? '✓ 已存' : formatAmount(it);
         row.append(chk, nameSpan, qtySpan);
         listEl.append(row);
       });
@@ -474,7 +508,8 @@ export function createAiChatViewController(client: KitchenAiClient) {
           btn.disabled = true;
           btn.textContent = `✓ 已存入 (${selectedCount})`;
         } else {
-          btn.textContent = `${baseBtnLabel} (${selectedCount})`;
+          const pendingCount = countPendingSelected();
+          btn.textContent = `${committedSet.size > 0 ? resumeBtnLabel : baseBtnLabel} (${pendingCount})`;
           btn.addEventListener('click', () => {
             if (conv) void handleCommitCard(conv, card, btn, box);
           });
@@ -714,10 +749,11 @@ export function createAiChatViewController(client: KitchenAiClient) {
         signal: abortController.signal,
         onDelta: (delta) => {
           if (mySeq !== reqSeq || !live) return;
+          const shouldStick = isNearBottom(el('aiMessages'), 72);
           live.rawText += delta;
           live.parsed = client.parseStreamBuffer(live.rawText, false);
           updateLiveAssistant();
-          scrollToBottom();
+          if (shouldStick) scrollToBottom();
         },
       });
     } catch (err) {
@@ -765,9 +801,10 @@ export function createAiChatViewController(client: KitchenAiClient) {
     live = null;
     generating = false;
     abortController = null;
+    const shouldStickOnFinish = isNearBottom(el('aiMessages'), 72);
     updateSendButton();
     refreshMessages();
-    scrollToBottom();
+    if (shouldStickOnFinish) scrollToBottom();
     void persist();
   }
 

@@ -149,7 +149,7 @@ public final class AiStreamClient {
         executor.execute(() -> runStream(requestId, url, apiKey, payload, safeHeaders, readTimeout, active, listener));
     }
 
-    public boolean abortStream(String requestId) {
+    public boolean abort(String requestId) {
         if (requestId == null || requestId.trim().isEmpty()) return false;
         ActiveStream active = activeStreams.remove(requestId);
         if (active == null) return false;
@@ -157,10 +157,14 @@ public final class AiStreamClient {
         return true;
     }
 
+    public boolean abortStream(String requestId) {
+        return abort(requestId);
+    }
+
     public int abortAll() {
         int count = 0;
         for (String id : activeStreams.keySet()) {
-            if (abortStream(id)) count += 1;
+            if (abort(id)) count += 1;
         }
         return count;
     }
@@ -177,13 +181,44 @@ public final class AiStreamClient {
         Map<String, String> extraHeaders,
         int timeoutMs
     ) throws IOException {
+        return requestJson(null, rawUrl, rawMethod, apiKey, bodyJson, extraHeaders, timeoutMs);
+    }
+
+    public JsonResponse requestJson(
+        String requestId,
+        String rawUrl,
+        String rawMethod,
+        String apiKey,
+        String bodyJson,
+        Map<String, String> extraHeaders,
+        int timeoutMs
+    ) throws IOException {
         URL url = validateUrl(rawUrl);
         String method = validateJsonMethod(rawMethod);
         int readTimeout = clampTimeout(timeoutMs, DEFAULT_JSON_READ_TIMEOUT_MS, 60_000);
         Map<String, String> safeHeaders = sanitizeHeaders(extraHeaders);
 
-        HttpURLConnection conn = openConnection(url, method, apiKey, safeHeaders, "application/json", readTimeout);
+        String normalizedId = (requestId == null || requestId.trim().isEmpty()) ? null : requestId.trim();
+        ActiveStream active = null;
+        if (normalizedId != null) {
+            active = new ActiveStream();
+            if (activeStreams.putIfAbsent(normalizedId, active) != null) {
+                throw new IllegalArgumentException("requestId 正在使用中");
+            }
+        }
+
+        HttpURLConnection conn = null;
         try {
+            if (active != null && active.aborted.get()) {
+                throw new IOException("请求已取消");
+            }
+            conn = openConnection(url, method, apiKey, safeHeaders, "application/json", readTimeout);
+            if (active != null) {
+                active.connection = conn;
+                if (active.aborted.get()) {
+                    throw new IOException("请求已取消");
+                }
+            }
             if ("POST".equals(method)) {
                 byte[] bytes = (bodyJson == null ? "{}" : bodyJson).getBytes(StandardCharsets.UTF_8);
                 conn.setDoOutput(true);
@@ -192,14 +227,34 @@ public final class AiStreamClient {
                     out.write(bytes);
                 }
             }
+            if (active != null && active.aborted.get()) {
+                throw new IOException("请求已取消");
+            }
             int status = conn.getResponseCode();
             String contentType = conn.getContentType();
             InputStream stream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
             int cap = status >= 400 ? MAX_ERROR_BODY_BYTES : MAX_JSON_RESPONSE_BYTES;
             String body = readBoundedUtf8(stream, cap);
+            if (active != null && active.aborted.get()) {
+                throw new IOException("请求已取消");
+            }
             return new JsonResponse(status, contentType, body);
+        } catch (IOException ex) {
+            if (active != null && active.aborted.get()) {
+                throw new IOException("请求已取消", ex);
+            }
+            throw ex;
         } finally {
-            conn.disconnect();
+            if (normalizedId != null && active != null) {
+                activeStreams.remove(normalizedId, active);
+            }
+            if (conn != null) {
+                try {
+                    conn.disconnect();
+                } catch (RuntimeException ignored) {
+                    // Best-effort cleanup.
+                }
+            }
         }
     }
 

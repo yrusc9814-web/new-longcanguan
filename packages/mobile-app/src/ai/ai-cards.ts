@@ -539,6 +539,16 @@ export function normalizeCard(
     if (Array.isArray(obj.committedSelection) && obj.committedSelection.length === len) {
       card.committedSelection = obj.committedSelection.map(Boolean);
     }
+    if (Array.isArray(obj.committedIndices)) {
+      const valid = Array.from(
+        new Set(
+          obj.committedIndices.filter(
+            (i): i is number => typeof i === 'number' && Number.isInteger(i) && i >= 0 && i < len,
+          ),
+        ),
+      ).sort((a, b) => a - b);
+      if (valid.length) card.committedIndices = valid;
+    }
   }
   if (obj.committed === true) {
     card.committed = true;

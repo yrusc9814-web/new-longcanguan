@@ -1,3 +1,5 @@
+import type { QuantityUnit } from '@dafan/shared/types';
+import { canConvertUnit } from '../modules/units.js';
 import { cleanNotes, isFreeUnit, toBackendUnitEnum, validDishPrice } from './ai-cards.js';
 import type {
   AiActionCard,
@@ -28,6 +30,9 @@ interface RuntimeWindow {
   };
   BentoModal?: {
     open?: (name: string, payload?: unknown) => void;
+  };
+  DafanApiClient?: {
+    request?: (path: string, options?: RequestInit) => Promise<unknown>;
   };
   setOrderSegment?: (seg: string) => void;
   showToast?: (msg: string, icon?: string) => void;
@@ -164,12 +169,100 @@ export function readLiveKitchenContext(): KitchenContext {
   };
 }
 
+interface ApiHttpError extends Error {
+  status?: number;
+  code?: string;
+}
+
+export class CommitBatchPartialError extends Error {
+  readonly committedIndices: number[];
+  readonly completedCount: number;
+  readonly remainingCount: number;
+
+  constructor(
+    message: string,
+    committedIndices: number[],
+    completedCount: number,
+    remainingCount: number,
+    cause?: unknown,
+  ) {
+    super(message);
+    this.name = 'CommitBatchPartialError';
+    this.committedIndices = committedIndices;
+    this.completedCount = completedCount;
+    this.remainingCount = remainingCount;
+    if (cause !== undefined) {
+      (this as Error & { cause?: unknown }).cause = cause;
+    }
+  }
+}
+
+interface IngredientBatchRecord {
+  quantity: number;
+  unit: QuantityUnit;
+  purchaseDate?: string | null;
+  expiryDate?: string | null;
+  location?: string | null;
+  opened?: boolean;
+  consumePriority?: boolean;
+  notes?: string | null;
+  deletedAt?: string | null;
+}
+
+interface IngredientRecord {
+  id: string;
+  name: string;
+  imagePath?: string | null;
+  category?: string | null;
+  quantity: number;
+  unit: QuantityUnit;
+  purchaseDate?: string | null;
+  expiryDate?: string | null;
+  location?: string | null;
+  minStock?: number | null;
+  maxStock?: number | null;
+  opened?: boolean;
+  notes?: string | null;
+  version: number;
+  batches?: IngredientBatchRecord[];
+  inventoryBatches?: IngredientBatchRecord[];
+}
+
+function normalizeIngredientName(raw: string): string {
+  return String(raw ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+function isVersionConflictError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const rec = err as { status?: number; code?: string };
+  return rec.status === 409 || rec.code === 'VERSION_CONFLICT';
+}
+
+function createApiError(message: string, status?: number, code?: string): ApiHttpError {
+  const err = new Error(message) as ApiHttpError;
+  if (status !== undefined) err.status = status;
+  if (code !== undefined) err.code = code;
+  return err;
+}
+
 async function apiJson<T>(
-  fetchImpl: typeof fetch,
+  fetchImpl: typeof fetch | undefined,
   path: string,
   method: 'GET' | 'POST' | 'PUT',
   body?: unknown,
 ): Promise<T> {
+  const w = runtimeWin();
+  if (fetchImpl === undefined && typeof w.DafanApiClient?.request === 'function') {
+    const apiPath = path.startsWith('/api/v1') ? path.slice('/api/v1'.length) : path;
+    const init: RequestInit = { method };
+    if (body !== undefined) init.body = JSON.stringify(body);
+    return (await w.DafanApiClient.request(apiPath, init)) as T;
+  }
+
+  const fn = fetchImpl ?? globalThis.fetch.bind(globalThis);
   const headers: Record<string, string> = { Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   try {
@@ -179,22 +272,45 @@ async function apiJson<T>(
     // ignore storage errors
   }
   const url = path.startsWith('http') ? path : `/api/v1${path}`;
-  const res = await fetchImpl(url, {
+  const res = await fn(url, {
     method,
     headers,
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
   const payload = (await res.json().catch(() => null)) as {
     data?: T;
-    error?: { message?: string };
+    error?: { code?: string; message?: string };
     message?: string;
   } | null;
   if (!res.ok) {
-    throw new Error(
+    throw createApiError(
       payload?.error?.message || payload?.message || `保存失败（HTTP ${res.status}）`,
+      res.status,
+      payload?.error?.code,
     );
   }
   return (payload && 'data' in payload ? payload.data : payload) as T;
+}
+
+async function fetchAllIngredients(
+  fetchImpl: typeof fetch | undefined,
+): Promise<IngredientRecord[]> {
+  const collected: IngredientRecord[] = [];
+  const maxPages = 20;
+  for (let page = 1; page <= maxPages; page += 1) {
+    const res = await apiJson<
+      IngredientRecord[] | { items?: IngredientRecord[]; page?: number; totalPages?: number }
+    >(fetchImpl, `/ingredients?page=${page}&pageSize=100`, 'GET');
+    if (Array.isArray(res)) {
+      collected.push(...res);
+      break;
+    }
+    const items = Array.isArray(res?.items) ? res.items : [];
+    collected.push(...items);
+    const totalPages = Number(res?.totalPages ?? 1);
+    if (items.length < 100 || page >= totalPages) break;
+  }
+  return collected;
 }
 
 export interface CommitCardResult {
@@ -202,11 +318,12 @@ export interface CommitCardResult {
   toastMessage: string;
   selectedNames?: string[];
   selection?: boolean[];
+  committedIndices?: number[];
 }
 
 export async function commitActionCardToLocalApi(
   card: AiActionCard,
-  fetchImpl: typeof fetch = globalThis.fetch.bind(globalThis),
+  fetchImpl?: typeof fetch,
 ): Promise<CommitCardResult> {
   const w = runtimeWin();
 
@@ -280,93 +397,299 @@ export async function commitActionCardToLocalApi(
 
   if (card.kind === 'FRIDGE_BATCH') {
     const selection = card.items.map((_, i) => Boolean(card.selected ? card.selected[i] : true));
-    const chosen = card.items.filter((_, i) => selection[i]);
-    if (!chosen.length) throw new Error('请至少勾选一项食材');
-    for (const it of chosen) {
-      const unit = toBackendUnitEnum(it.unit) ?? 'PORTION';
-      const qty = Number(it.qty) > 0 ? Number(it.qty) : 1;
-      const expiryDate = localDateOffset(it.daysLeft);
-      await apiJson(fetchImpl, '/ingredients', 'POST', {
-        name: it.name,
-        category: it.category || '其他',
-        unit,
-        minStock: null,
-        maxStock: null,
-        notes: null,
-        batches: [
-          {
+    const targetIndices = card.items.map((_, i) => i).filter((i) => selection[i]);
+    if (!targetIndices.length) throw new Error('请至少勾选一项食材');
+
+    const doneSet = new Set<number>(
+      Array.isArray(card.committedIndices)
+        ? card.committedIndices.filter(
+            (i) => Number.isInteger(i) && i >= 0 && i < card.items.length,
+          )
+        : [],
+    );
+    const pendingIndices = targetIndices.filter((i) => !doneSet.has(i));
+    let newlyCommitted = 0;
+
+    if (pendingIndices.length > 0) {
+      const existingList = await fetchAllIngredients(fetchImpl);
+      const upsertLocalSummary = (record: IngredientRecord) => {
+        const idx = existingList.findIndex((x) => x.id === record.id);
+        if (idx >= 0) existingList[idx] = record;
+        else existingList.push(record);
+      };
+
+      const today = localDateOffset(0);
+      try {
+        for (const itemIdx of pendingIndices) {
+          const it = card.items[itemIdx]!;
+          const unit = (toBackendUnitEnum(it.unit) ?? 'PORTION') as QuantityUnit;
+          const qty = Number(it.qty) > 0 ? Number(it.qty) : 1;
+          const expiryDate = localDateOffset(it.daysLeft);
+          const newBatch = {
             quantity: qty,
             unit,
-            purchaseDate: localDateOffset(0),
+            purchaseDate: today,
             expiryDate,
             location: null,
             opened: false,
             consumePriority: false,
             notes: null,
-          },
-        ],
-      });
+          };
+
+          const normName = normalizeIngredientName(it.name);
+          const byId = it.ingredientId
+            ? existingList.find((x) => x.id === it.ingredientId)
+            : undefined;
+          const byNameCandidates = existingList.filter(
+            (x) => normalizeIngredientName(x.name) === normName,
+          );
+          const match =
+            byId ??
+            byNameCandidates.find((x) => canConvertUnit(unit, x.unit)) ??
+            byNameCandidates.find((x) => !(Number(x.quantity) > 0)) ??
+            byNameCandidates[0];
+
+          let merged = false;
+          if (match) {
+            const detail = await apiJson<IngredientRecord>(
+              fetchImpl,
+              `/ingredients/${encodeURIComponent(match.id)}`,
+              'GET',
+            );
+            const rawBatches = Array.isArray(detail.batches)
+              ? detail.batches
+              : Array.isArray(detail.inventoryBatches)
+                ? detail.inventoryBatches
+                : [];
+            const activeBatches = rawBatches.filter((b) => !b.deletedAt && Number(b.quantity) > 0);
+            const hasStock = activeBatches.length > 0 || Number(detail.quantity) > 0;
+
+            if (!hasStock) {
+              const updated = await apiJson<IngredientRecord>(
+                fetchImpl,
+                `/ingredients/${encodeURIComponent(detail.id)}`,
+                'PUT',
+                {
+                  version: detail.version,
+                  name: detail.name,
+                  imagePath: detail.imagePath ?? null,
+                  category: detail.category ?? it.category ?? '其他',
+                  unit,
+                  minStock: detail.minStock ?? null,
+                  maxStock: detail.maxStock ?? null,
+                  notes: detail.notes ?? null,
+                  batches: [newBatch],
+                },
+              );
+              upsertLocalSummary(updated);
+              merged = true;
+            } else if (
+              canConvertUnit(unit, detail.unit) &&
+              activeBatches.every((b) => canConvertUnit(b.unit, detail.unit))
+            ) {
+              const preserved = activeBatches.length
+                ? activeBatches.map((b) => ({
+                    quantity: Number(b.quantity),
+                    unit: b.unit,
+                    purchaseDate: b.purchaseDate ?? null,
+                    expiryDate: b.expiryDate ?? null,
+                    location: b.location ?? null,
+                    opened: Boolean(b.opened),
+                    consumePriority: Boolean(b.consumePriority),
+                    notes: b.notes ?? null,
+                  }))
+                : [
+                    {
+                      quantity: Number(detail.quantity),
+                      unit: detail.unit,
+                      purchaseDate: detail.purchaseDate ?? null,
+                      expiryDate: detail.expiryDate ?? null,
+                      location: detail.location ?? null,
+                      opened: Boolean(detail.opened),
+                      consumePriority: false,
+                      notes: null,
+                    },
+                  ];
+              const updated = await apiJson<IngredientRecord>(
+                fetchImpl,
+                `/ingredients/${encodeURIComponent(detail.id)}`,
+                'PUT',
+                {
+                  version: detail.version,
+                  name: detail.name,
+                  imagePath: detail.imagePath ?? null,
+                  category: detail.category ?? it.category ?? '其他',
+                  unit: detail.unit,
+                  minStock: detail.minStock ?? null,
+                  maxStock: detail.maxStock ?? null,
+                  notes: detail.notes ?? null,
+                  batches: [...preserved, newBatch],
+                },
+              );
+              upsertLocalSummary(updated);
+              merged = true;
+            }
+          }
+
+          if (!merged) {
+            const created = await apiJson<IngredientRecord>(fetchImpl, '/ingredients', 'POST', {
+              name: it.name,
+              category: it.category || '其他',
+              unit,
+              minStock: null,
+              maxStock: null,
+              notes: null,
+              batches: [newBatch],
+            });
+            upsertLocalSummary(created);
+          }
+
+          doneSet.add(itemIdx);
+          newlyCommitted += 1;
+        }
+      } catch (err) {
+        if (newlyCommitted > 0) {
+          await w.BentoService?.pantry?.reload?.().catch(() => undefined);
+        }
+        const committedIndices = [...doneSet].sort((a, b) => a - b);
+        const completedCount = targetIndices.filter((i) => doneSet.has(i)).length;
+        const remainingCount = targetIndices.length - completedCount;
+        const detailMsg = err instanceof Error ? err.message : '保存失败';
+        throw new CommitBatchPartialError(
+          `已完成 ${completedCount} 项，剩余 ${remainingCount} 项可继续存入（${detailMsg}）`,
+          committedIndices,
+          completedCount,
+          remainingCount,
+          err,
+        );
+      }
+
+      await w.BentoService?.pantry?.reload?.().catch(() => undefined);
     }
-    await w.BentoService?.pantry?.reload?.().catch(() => undefined);
+
+    const chosen = targetIndices.map((i) => card.items[i]!);
     const names = chosen.map((x) => x.name);
     return {
       summary: names.join('、'),
       toastMessage: `已存入 ${chosen.length} 项食材到冰箱`,
       selectedNames: names,
       selection,
+      committedIndices: [...doneSet].sort((a, b) => a - b),
     };
   }
 
   // SHOPPING_BATCH
   const selection = card.items.map((_, i) => Boolean(card.selected ? card.selected[i] : true));
-  const chosen = card.items.filter((_, i) => selection[i]);
-  if (!chosen.length) throw new Error('请至少勾选一项待买食材');
-  const activeLists = await apiJson<Array<{ id: string; version: number }>>(
-    fetchImpl,
-    '/shopping-lists?status=ACTIVE',
-    'GET',
-  );
-  let list =
-    Array.isArray(activeLists) && activeLists.length
-      ? activeLists[0]!
-      : await apiJson<{ id: string; version: number }>(fetchImpl, '/shopping-lists', 'POST', {
-          name: '购物补货清单',
-        });
+  const targetIndices = card.items.map((_, i) => i).filter((i) => selection[i]);
+  if (!targetIndices.length) throw new Error('请至少勾选一项待买食材');
 
-  for (const it of chosen) {
-    const free = isFreeUnit(it.unit) || isFreeUnit(it.amountText) || it.qty === null || !it.unit;
-    const backendUnit = free ? null : toBackendUnitEnum(it.unit);
-    const body: Record<string, unknown> = {
-      version: list.version,
-      ingredientName: it.name,
-      sourceType: 'MANUAL',
-      sourceId: null,
-      completed: false,
-      category: it.category || '其他',
+  const doneSet = new Set<number>(
+    Array.isArray(card.committedIndices)
+      ? card.committedIndices.filter((i) => Number.isInteger(i) && i >= 0 && i < card.items.length)
+      : [],
+  );
+  const pendingIndices = targetIndices.filter((i) => !doneSet.has(i));
+  let newlyCommitted = 0;
+
+  if (pendingIndices.length > 0) {
+    const fetchActiveList = async (): Promise<{ id: string; version: number }> => {
+      const activeLists = await apiJson<Array<{ id: string; version: number }>>(
+        fetchImpl,
+        '/shopping-lists?status=ACTIVE',
+        'GET',
+      );
+      if (Array.isArray(activeLists) && activeLists.length) return activeLists[0]!;
+      return apiJson<{ id: string; version: number }>(fetchImpl, '/shopping-lists', 'POST', {
+        name: '购物补货清单',
+      });
     };
-    if (!free && backendUnit && Number(it.qty) > 0) {
-      body.quantity = Number(it.qty);
-      body.unit = backendUnit;
-      body.amountText = null;
-    } else {
-      body.quantity = null;
-      body.unit = null;
-      body.amountText = it.amountText || '适量';
+
+    let list = await fetchActiveList();
+    try {
+      for (const itemIdx of pendingIndices) {
+        const it = card.items[itemIdx]!;
+        const free =
+          isFreeUnit(it.unit) || isFreeUnit(it.amountText) || it.qty === null || !it.unit;
+        const backendUnit = free ? null : toBackendUnitEnum(it.unit);
+        const makeBody = (version: number): Record<string, unknown> => {
+          const body: Record<string, unknown> = {
+            version,
+            ingredientName: it.name,
+            sourceType: 'MANUAL',
+            sourceId: null,
+            completed: false,
+            category: it.category || '其他',
+          };
+          if (!free && backendUnit && Number(it.qty) > 0) {
+            body.quantity = Number(it.qty);
+            body.unit = backendUnit;
+            body.amountText = null;
+          } else {
+            body.quantity = null;
+            body.unit = null;
+            body.amountText = it.amountText || '适量';
+          }
+          return body;
+        };
+
+        try {
+          list = await apiJson<{ id: string; version: number }>(
+            fetchImpl,
+            `/shopping-lists/${encodeURIComponent(list.id)}/items`,
+            'POST',
+            makeBody(list.version),
+          );
+        } catch (err) {
+          if (!isVersionConflictError(err)) throw err;
+          const refreshed = await apiJson<Array<{ id: string; version: number }>>(
+            fetchImpl,
+            '/shopping-lists?status=ACTIVE',
+            'GET',
+          );
+          const fresh = Array.isArray(refreshed)
+            ? (refreshed.find((x) => x.id === list.id) ?? refreshed[0])
+            : undefined;
+          if (!fresh) throw err;
+          list = fresh;
+          list = await apiJson<{ id: string; version: number }>(
+            fetchImpl,
+            `/shopping-lists/${encodeURIComponent(list.id)}/items`,
+            'POST',
+            makeBody(list.version),
+          );
+        }
+
+        doneSet.add(itemIdx);
+        newlyCommitted += 1;
+      }
+    } catch (err) {
+      if (newlyCommitted > 0) {
+        await w.BentoService?.shopping?.reload?.().catch(() => undefined);
+      }
+      const committedIndices = [...doneSet].sort((a, b) => a - b);
+      const completedCount = targetIndices.filter((i) => doneSet.has(i)).length;
+      const remainingCount = targetIndices.length - completedCount;
+      const detailMsg = err instanceof Error ? err.message : '保存失败';
+      throw new CommitBatchPartialError(
+        `已完成 ${completedCount} 项，剩余 ${remainingCount} 项可继续加入（${detailMsg}）`,
+        committedIndices,
+        completedCount,
+        remainingCount,
+        err,
+      );
     }
-    list = await apiJson<{ id: string; version: number }>(
-      fetchImpl,
-      `/shopping-lists/${encodeURIComponent(list.id)}/items`,
-      'POST',
-      body,
-    );
+
+    await w.BentoService?.shopping?.reload?.().catch(() => undefined);
   }
-  await w.BentoService?.shopping?.reload?.().catch(() => undefined);
+
+  const chosen = targetIndices.map((i) => card.items[i]!);
   const names = chosen.map((x) => x.name);
   return {
     summary: names.join('、'),
     toastMessage: `已将 ${chosen.length} 项加入备料清单`,
     selectedNames: names,
     selection,
+    committedIndices: [...doneSet].sort((a, b) => a - b),
   };
 }
 

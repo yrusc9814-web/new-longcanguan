@@ -5,4 +5,6 @@
     <color name="colorPrimaryDark">#D97B63</color>
     <color name="colorAccent">#F4B8A0</color>
     <color name="splash_background">#FCFAF7</color>
+    <color name="window_canvas_light">#F9F5EB</color>
+    <color name="window_canvas_dark">#141A17</color>
 </resources>

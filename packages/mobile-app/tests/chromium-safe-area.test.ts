@@ -6446,7 +6446,7 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     ).toBe(true);
     expect(drawer.itemCount, '抽屉必须精确 6 个 .drawer-item').toBe(6);
     expect(
-      drawer.footText.includes('陈饱饱饭桌 v3.0') && drawer.footText.includes('数据安全存于本机'),
+      drawer.footText.includes('陈饱饱饭桌 v3.0.1') && drawer.footText.includes('数据安全存于本机'),
       `抽屉底注文案（实际 ${drawer.footText}）`,
     ).toBe(true);
     expect(drawer.tagLight, '浅色 #drawerThemeTag').toBe('浅色');
@@ -12454,6 +12454,156 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(payloadRefresh.secondName).toBe('乙锅');
     expect(payloadRefresh.secondId).toBe('t2');
     expect(payloadRefresh.stackLen, '同顶栈切换 payload 不得重复压栈').toBe(1);
+  }, 180000);
+
+  it('T-014：软键盘多帧展开/同焦点二次唤起补滚 & 全局 Escape 顶层浮层防穿透', async () => {
+    await setDeviceMetrics(390, 844, true, 3);
+    await navigate(baseUrl);
+    await installM4RemoteStubs();
+
+    const imeScrollCheck = await chrome!.ws.evaluate<{
+      multiFrameScrollCalls: number;
+      reopenScrollCalls: number;
+      focusedIsNotAi: boolean;
+      actuallyFocused: boolean;
+    }>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      window.BentoModal.closeAll();
+      window.BentoModal.open('toolForm', null);
+      await wait(120);
+      const input = document.getElementById('formToolNotes');
+      const focusedIsNotAi = Boolean(input && input.id !== 'aiInput');
+      if (!input) return { multiFrameScrollCalls: 0, reopenScrollCalls: 0, focusedIsNotAi: false, actuallyFocused: false };
+
+      let scrollCalls = 0;
+      const origScrollIntoView = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = function (...args) {
+        if (this === input) scrollCalls += 1;
+        return origScrollIntoView.apply(this, args);
+      };
+      try {
+        // 先聚焦并完成初次展开基线
+        input.focus();
+        const actuallyFocused = document.activeElement === input;
+        await wait(280);
+        scrollCalls = 0;
+
+        // 模拟多帧递增软键盘展开 + 候选词栏增高（20 -> 120 -> 260 -> 320 -> 360）
+        for (const h of [20, 120, 260, 320, 360]) {
+          window.__dafanNativeImeChanged?.(h);
+          await wait(20);
+        }
+        await wait(160);
+        const multiFrameScrollCalls = scrollCalls;
+
+        // 模拟系统返回键收起键盘（未 blur），然后同焦点再次唤起（320 -> 0 -> 320）
+        scrollCalls = 0;
+        window.__dafanNativeImeChanged?.(0);
+        await wait(60);
+        window.__dafanNativeImeChanged?.(320);
+        await wait(200);
+        const reopenScrollCalls = scrollCalls;
+
+        input.blur();
+        window.__dafanNativeImeChanged?.(0);
+        window.BentoModal.closeAll();
+        await wait(100);
+        return { multiFrameScrollCalls, reopenScrollCalls, focusedIsNotAi, actuallyFocused };
+      } finally {
+        Element.prototype.scrollIntoView = origScrollIntoView;
+      }
+    })()`);
+
+    expect(imeScrollCheck.focusedIsNotAi, '应针对非 #aiInput 控件验证').toBe(true);
+    expect(imeScrollCheck.actuallyFocused, '非 #aiInput 输入框须真正获得焦点').toBe(true);
+    expect(
+      imeScrollCheck.multiFrameScrollCalls,
+      '多帧递增 __dafanNativeImeChanged 防抖后应至少补滚 1 次',
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      imeScrollCheck.reopenScrollCalls,
+      '同焦点关闭再开（320 -> 0 -> 320 未触发 blur/focusin）应自动补滚',
+    ).toBeGreaterThanOrEqual(1);
+
+    const escapeGuardCheck = await chrome!.ws.evaluate<{
+      afterDestructive: { stackLen: number; modalVisible: boolean };
+      afterPinUnlock: { stackLen: number; modalVisible: boolean };
+      afterSecurityModal: { stackLen: number; modalVisible: boolean };
+      afterLightbox: { lightboxHidden: boolean; stackLen: number; modalVisible: boolean };
+      afterNormalEsc: { stackLen: number; modalVisible: boolean };
+    }>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const pressEsc = () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      };
+      window.BentoModal.closeAll();
+      window.BentoModal.open('toolForm', null);
+      await wait(60);
+      const modal = document.getElementById('modalToolForm');
+
+      // 1) 破坏性确认框可见时，Escape 不得穿透关闭底层 BentoModal
+      const destructive = document.getElementById('mobileDestructiveConfirmOverlay');
+      destructive?.classList.remove('hidden');
+      pressEsc();
+      await wait(40);
+      const afterDestructive = {
+        stackLen: window.BentoModal.modalStack.length,
+        modalVisible: Boolean(modal && !modal.classList.contains('hidden')),
+      };
+      destructive?.classList.add('hidden');
+
+      // 2) PIN 解锁框可见时，Escape 不得穿透关闭底层 BentoModal
+      const pinUnlock = document.getElementById('modalPinUnlock');
+      pinUnlock?.classList.remove('hidden');
+      pressEsc();
+      await wait(40);
+      const afterPinUnlock = {
+        stackLen: window.BentoModal.modalStack.length,
+        modalVisible: Boolean(modal && !modal.classList.contains('hidden')),
+      };
+      pinUnlock?.classList.add('hidden');
+
+      // 3) 安全弹窗可见时，Escape 不得穿透关闭底层 BentoModal
+      const taboo = document.getElementById('modalTabooSettings');
+      taboo?.classList.remove('hidden');
+      pressEsc();
+      await wait(40);
+      const afterSecurityModal = {
+        stackLen: window.BentoModal.modalStack.length,
+        modalVisible: Boolean(modal && !modal.classList.contains('hidden')),
+      };
+      taboo?.classList.add('hidden');
+
+      // 4) 图片灯箱可见时，Escape 仅关闭灯箱，不穿透关闭底层 BentoModal
+      const lightbox = document.getElementById('modalImageLightbox');
+      lightbox?.classList.remove('hidden');
+      pressEsc();
+      await wait(40);
+      const afterLightbox = {
+        lightboxHidden: Boolean(lightbox && lightbox.classList.contains('hidden')),
+        stackLen: window.BentoModal.modalStack.length,
+        modalVisible: Boolean(modal && !modal.classList.contains('hidden')),
+      };
+
+      // 5) 顶层无浮层后，Escape 正常关闭底层 BentoModal
+      pressEsc();
+      await wait(40);
+      const afterNormalEsc = {
+        stackLen: window.BentoModal.modalStack.length,
+        modalVisible: Boolean(modal && !modal.classList.contains('hidden')),
+      };
+      return { afterDestructive, afterPinUnlock, afterSecurityModal, afterLightbox, afterNormalEsc };
+    })()`);
+
+    expect(escapeGuardCheck.afterDestructive).toEqual({ stackLen: 1, modalVisible: true });
+    expect(escapeGuardCheck.afterPinUnlock).toEqual({ stackLen: 1, modalVisible: true });
+    expect(escapeGuardCheck.afterSecurityModal).toEqual({ stackLen: 1, modalVisible: true });
+    expect(escapeGuardCheck.afterLightbox).toEqual({
+      lightboxHidden: true,
+      stackLen: 1,
+      modalVisible: true,
+    });
+    expect(escapeGuardCheck.afterNormalEsc).toEqual({ stackLen: 0, modalVisible: false });
   }, 180000);
 
   it('T-013：CDP 6× CPU 节流下切主题无 Tailwind 运行时样式重写且帧耗时/RecalcStyle 受控', async () => {

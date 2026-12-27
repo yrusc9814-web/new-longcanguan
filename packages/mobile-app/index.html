@@ -8977,7 +8977,7 @@
           </div>
         </div>
       </div>
-      <div class="drawer-foot">陈饱饱饭桌 v3.0 · 数据安全存于本机</div>
+      <div class="drawer-foot">陈饱饱饭桌 v3.0.1 · 数据安全存于本机</div>
     </aside>
 
     <!-- 桌面端收敛侧边栏：4 主模块 + 5 独立子页 + 主题切换 -->
@@ -22478,6 +22478,23 @@
     // 键盘监听 ESC 严格优先级闭环
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        // Level 0: 破坏性确认框、PIN 解锁框与安全/家庭弹窗打开时不穿透关闭底层弹窗
+        if (
+          isElementVisible('mobileDestructiveConfirmOverlay') ||
+          isElementVisible('modalPinUnlock') ||
+          SECURITY_MODAL_ORDER.some((entry) => isElementVisible(entry.id))
+        ) {
+          return;
+        }
+
+        // Level 0.5: 图片灯箱展开中 -> 关闭灯箱并阻止穿透
+        if (isElementVisible('modalImageLightbox')) {
+          e.stopPropagation();
+          e.preventDefault();
+          window.closeImageLightbox?.();
+          return;
+        }
+
         // Level 1: ChannelConfirmSheet 展开中 -> 关闭 Sheet
         const channelSheet = document.getElementById('sheetChannelConfirm');
         if (channelSheet && !channelSheet.classList.contains('hidden')) {
@@ -25688,7 +25705,9 @@
     const EDITABLE_INPUT_SELECTOR =
       'input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]):not([type=reset]):not([type=range]):not([type=color]):not([type=file]), textarea, select, [contenteditable="true"]';
     let nativeImeHeightDp = 0;
+    let prevImeHeightDp = 0;
     let baselineViewportHeight = window.innerHeight || 0;
+    let prevViewportHeight = window.innerHeight || 0;
     let kbScrollTimer = null;
     let kbBlurTimer = null;
 
@@ -25755,8 +25774,14 @@
 
       const root = document.documentElement;
       const wasOpen = root.classList.contains('kb-open');
+      const imeGrew = nativeImeHeightDp > prevImeHeightDp;
+      const viewportShrunkMore =
+        prevViewportHeight > 0 && currentH > 0 && prevViewportHeight - currentH > 16;
+      prevImeHeightDp = nativeImeHeightDp;
+      if (currentH > 0) prevViewportHeight = currentH;
+
       root.classList.toggle('kb-open', isOpen);
-      if (isOpen && (!wasOpen || preferredTarget)) {
+      if (isOpen && focused && (!wasOpen || preferredTarget || imeGrew || viewportShrunkMore)) {
         scheduleScrollActiveInput(preferredTarget || active, wasOpen ? 80 : 120);
       }
     }
@@ -25770,7 +25795,7 @@
       }
       syncKeyboardOpenState();
       if (nativeImeHeightDp > 0 && document.activeElement?.id === 'aiInput') {
-        scheduleScrollActiveInput(document.activeElement, 60);
+        scheduleScrollActiveInput(document.activeElement, 80);
       }
     };
 
@@ -25833,7 +25858,7 @@
       updateDockActivePill();
       scheduleDockPill();
       syncTimerCapsuleOffset();
-      console.log('[陈饱饱饭桌 v3.0] Mossy Spoon 4-Tab + 6 项底层画廊外壳初始化就绪！');
+      console.log('[陈饱饱饭桌 v3.0.1] Mossy Spoon 4-Tab + 6 项底层画廊外壳初始化就绪！');
     });
 
     window.addEventListener('resize', resizeConfetti);

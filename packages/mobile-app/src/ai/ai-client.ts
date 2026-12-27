@@ -39,6 +39,14 @@ function nowMs(): number {
     : Date.now();
 }
 
+const CLEARTEXT_ERROR_HINT =
+  'Android 端默认拦截 http:// 明文接口，请改用 https:// 地址，或为局域网服务配置 HTTPS 反向代理';
+
+function isCleartextError(err: unknown): boolean {
+  const text = err instanceof Error ? err.message : String(err ?? '');
+  return /cleartext/i.test(text);
+}
+
 function isAbortError(err: unknown, signal?: AbortSignal): boolean {
   const name = err && typeof err === 'object' ? (err as { name?: string }).name : '';
   return name === 'AbortError' || Boolean(signal?.aborted);
@@ -343,6 +351,7 @@ export function createKitchenAiClient(deps: KitchenAiClientDeps) {
       };
     } catch (err) {
       if (isAbortError(err, opts?.signal)) return fail('已取消', true);
+      if (isCleartextError(err)) return fail(CLEARTEXT_ERROR_HINT);
       return fail('获取模型失败，可直接手输模型名称');
     }
   }
@@ -382,6 +391,8 @@ export function createKitchenAiClient(deps: KitchenAiClientDeps) {
       if (status === 401 || status === 403) message = `HTTP ${status} · API Key 无效或无权限`;
       else if (status === 404) {
         message = 'HTTP 404 · 接口路径不存在，请检查 Base URL 是否已包含正确版本前缀';
+      } else if (isCleartextError(err)) {
+        message = CLEARTEXT_ERROR_HINT;
       } else if (!status) {
         message = '网络请求失败，请检查 Base URL 或网络连接';
       }
@@ -623,6 +634,7 @@ export function createKitchenAiClient(deps: KitchenAiClientDeps) {
     parseForForm,
     formatApiError(err: unknown): string {
       if (!err) return '请求失败';
+      if (isCleartextError(err)) return CLEARTEXT_ERROR_HINT;
       if (err instanceof Error) {
         if (err.name === 'AbortError') return '已停止';
         return err.message || '请求失败';

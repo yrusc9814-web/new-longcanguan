@@ -345,4 +345,44 @@ public class AiStreamClientTest {
         assertEquals(400, errStatus.get());
         assertTrue(errMsg.get().contains("stream unsupported"));
     }
+
+    @Test
+    public void abortsInFlightJsonRequestByRequestId() throws Exception {
+        CountDownLatch requestStarted = new CountDownLatch(1);
+        CountDownLatch abortedLatch = new CountDownLatch(1);
+        AtomicReference<Throwable> thrown = new AtomicReference<>();
+
+        routes.put("/v1/slow-json", (headers, out) -> {
+            requestStarted.countDown();
+            Thread.sleep(5_000);
+            byte[] body = "{\"data\":[]}".getBytes(StandardCharsets.UTF_8);
+            writeHeaders(out, 200, "application/json", body.length);
+            out.write(body);
+        });
+
+        Thread worker = new Thread(() -> {
+            try {
+                client.requestJson(
+                    "json-abort-1",
+                    baseUrl + "/v1/slow-json",
+                    "GET",
+                    "sk-test",
+                    null,
+                    Collections.emptyMap(),
+                    10_000
+                );
+            } catch (Throwable ex) {
+                thrown.set(ex);
+            } finally {
+                abortedLatch.countDown();
+            }
+        }, "test-json-abort");
+        worker.start();
+
+        assertTrue(requestStarted.await(3, TimeUnit.SECONDS));
+        assertTrue(client.abort("json-abort-1"));
+        assertTrue(abortedLatch.await(3, TimeUnit.SECONDS));
+        assertTrue("Expected IOException on abort", thrown.get() instanceof IOException);
+        assertEquals(0, client.activeCount());
+    }
 }

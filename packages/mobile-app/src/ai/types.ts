@@ -139,6 +139,7 @@ export interface AiFridgeBatchCard extends AiCardBase {
   title: string;
   items: AiFridgeItem[];
   selected?: boolean[];
+  committedIndices?: number[];
 }
 
 export interface AiShoppingBatchCard extends AiCardBase {
@@ -146,6 +147,7 @@ export interface AiShoppingBatchCard extends AiCardBase {
   title: string;
   items: AiShoppingItem[];
   selected?: boolean[];
+  committedIndices?: number[];
 }
 
 export type AiActionCard = AiRecipeCard | AiStoreCard | AiFridgeBatchCard | AiShoppingBatchCard;

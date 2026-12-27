@@ -39,7 +39,7 @@ public class MainActivity extends BridgeActivity {
 
     private static boolean webViewStarted;
     private SecurityRuntime securityRuntime;
-    private int lastImeHeightDp = 0;
+    private volatile int lastImeHeightDp = -1;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -55,7 +55,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(UploadsFilesPlugin.class);
         registerPlugin(MapNavigationPlugin.class);
         registerPlugin(AiStreamPlugin.class);
+        registerPlugin(SystemBarsPlugin.class);
         super.onCreate(savedInstanceState);
+        SystemBarsPlugin.applyToActivity(this, true, SystemBarsAppearance.LIGHT_BACKGROUND_INT);
         installImeInsetListener();
     }
 
@@ -200,6 +202,7 @@ public class MainActivity extends BridgeActivity {
      * every page load. The durable wipe/PIN flags are untouched.
      */
     private void onDocumentReload() {
+        lastImeHeightDp = -1;
         if (securityRuntime != null) securityRuntime.gateStore().lock();
     }
 
