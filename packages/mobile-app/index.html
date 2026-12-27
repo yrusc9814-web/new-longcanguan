@@ -20712,10 +20712,13 @@
         if (!drawerVisible) return;
         const topModal = window.BentoModal?.getTop?.();
         if (topModal) return;
-        const overlayOpen = ['sheetChannelConfirm', 'mobileDestructiveConfirmOverlay', 'modalImageLightbox'].some((id) => {
-          const el = document.getElementById(id);
-          return el && !el.classList.contains('hidden');
-        });
+        const overlayOpen =
+          ['sheetChannelConfirm', 'mobileDestructiveConfirmOverlay', 'modalImageLightbox'].some((id) => {
+            const el = document.getElementById(id);
+            return el && !el.classList.contains('hidden');
+          }) ||
+          isElementVisible('modalPinUnlock') ||
+          SECURITY_MODAL_ORDER.some((entry) => isElementVisible(entry.id));
         if (overlayOpen) return;
         event.preventDefault();
         event.stopPropagation();

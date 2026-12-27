@@ -444,9 +444,12 @@ export async function commitActionCardToLocalApi(
             (x) => normalizeIngredientName(x.name) === normName,
           );
           const match =
-            byId ??
+            (byId && canConvertUnit(unit, byId.unit) ? byId : undefined) ??
+            byNameCandidates.find((x) => Number(x.quantity) > 0 && canConvertUnit(unit, x.unit)) ??
             byNameCandidates.find((x) => canConvertUnit(unit, x.unit)) ??
+            (byId && !(Number(byId.quantity) > 0) ? byId : undefined) ??
             byNameCandidates.find((x) => !(Number(x.quantity) > 0)) ??
+            byId ??
             byNameCandidates[0];
 
           let merged = false;
@@ -553,6 +556,9 @@ export async function commitActionCardToLocalApi(
         }
         const committedIndices = [...doneSet].sort((a, b) => a - b);
         const completedCount = targetIndices.filter((i) => doneSet.has(i)).length;
+        if (completedCount === 0 && committedIndices.length === 0) {
+          throw err;
+        }
         const remainingCount = targetIndices.length - completedCount;
         const detailMsg = err instanceof Error ? err.message : '保存失败';
         throw new CommitBatchPartialError(
@@ -668,6 +674,9 @@ export async function commitActionCardToLocalApi(
       }
       const committedIndices = [...doneSet].sort((a, b) => a - b);
       const completedCount = targetIndices.filter((i) => doneSet.has(i)).length;
+      if (completedCount === 0 && committedIndices.length === 0) {
+        throw err;
+      }
       const remainingCount = targetIndices.length - completedCount;
       const detailMsg = err instanceof Error ? err.message : '保存失败';
       throw new CommitBatchPartialError(

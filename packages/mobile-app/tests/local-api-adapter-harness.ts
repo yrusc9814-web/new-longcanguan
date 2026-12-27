@@ -41,6 +41,7 @@ export interface AdapterHarness {
 export interface AdapterHarnessOptions {
   readonly fetch: typeof fetch;
   readonly origin?: string;
+  readonly document?: unknown;
 }
 
 export function loadGoogle2Adapter(options: AdapterHarnessOptions): AdapterHarness {
@@ -58,7 +59,7 @@ export function loadGoogle2Adapter(options: AdapterHarnessOptions): AdapterHarne
     },
   };
 
-  const documentStub = {
+  const documentStub = options.document ?? {
     readyState: 'loading',
     addEventListener: () => undefined,
     removeEventListener: () => undefined,

@@ -12526,11 +12526,19 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     ).toBeGreaterThanOrEqual(1);
 
     const escapeGuardCheck = await chrome!.ws.evaluate<{
-      afterDestructive: { stackLen: number; modalVisible: boolean };
+      afterDestructive: {
+        resolved: boolean;
+        overlayHidden: boolean;
+        stackLen: number;
+        modalVisible: boolean;
+      };
       afterPinUnlock: { stackLen: number; modalVisible: boolean };
       afterSecurityModal: { stackLen: number; modalVisible: boolean };
       afterLightbox: { lightboxHidden: boolean; stackLen: number; modalVisible: boolean };
       afterNormalEsc: { stackLen: number; modalVisible: boolean };
+      drawerAfterPinEsc: boolean;
+      drawerAfterSecurityEsc: boolean;
+      drawerAfterNormalEsc: boolean;
     }>(`(async () => {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const pressEsc = () => {
@@ -12541,16 +12549,28 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       await wait(60);
       const modal = document.getElementById('modalToolForm');
 
-      // 1) 破坏性确认框可见时，Escape 不得穿透关闭底层 BentoModal
+      // 1) 调用真实 openMobileConfirmOverlay：Escape 应取消并返回 false，且不穿透关闭底层 BentoModal
       const destructive = document.getElementById('mobileDestructiveConfirmOverlay');
-      destructive?.classList.remove('hidden');
+      let destructiveResolved = true;
+      const confirmPromise = window
+        .openMobileConfirmOverlay({
+          title: '测试删除',
+          message: '确认删除吗？',
+          onConfirm: async () => {},
+        })
+        .then((res) => {
+          destructiveResolved = res;
+        });
+      await wait(40);
       pressEsc();
+      await confirmPromise;
       await wait(40);
       const afterDestructive = {
+        resolved: destructiveResolved,
+        overlayHidden: Boolean(destructive && destructive.classList.contains('hidden')),
         stackLen: window.BentoModal.modalStack.length,
         modalVisible: Boolean(modal && !modal.classList.contains('hidden')),
       };
-      destructive?.classList.add('hidden');
 
       // 2) PIN 解锁框可见时，Escape 不得穿透关闭底层 BentoModal
       const pinUnlock = document.getElementById('modalPinUnlock');
@@ -12592,10 +12612,48 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         stackLen: window.BentoModal.modalStack.length,
         modalVisible: Boolean(modal && !modal.classList.contains('hidden')),
       };
-      return { afterDestructive, afterPinUnlock, afterSecurityModal, afterLightbox, afterNormalEsc };
+
+      // 6) P2-2：抽屉打开时，PIN 解锁框 / 安全弹窗可见按 Escape 不得穿透关闭抽屉
+      const viewport = document.getElementById('appViewport');
+      const pressDocEsc = () => {
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      };
+      window.toggleDrawer(true);
+      await wait(120);
+      pinUnlock?.classList.remove('hidden');
+      pressDocEsc();
+      await wait(40);
+      const drawerAfterPinEsc = Boolean(viewport?.classList.contains('drawer-open'));
+      pinUnlock?.classList.add('hidden');
+
+      taboo?.classList.remove('hidden');
+      pressDocEsc();
+      await wait(40);
+      const drawerAfterSecurityEsc = Boolean(viewport?.classList.contains('drawer-open'));
+      taboo?.classList.add('hidden');
+
+      pressDocEsc();
+      await wait(120);
+      const drawerAfterNormalEsc = Boolean(viewport?.classList.contains('drawer-open'));
+
+      return {
+        afterDestructive,
+        afterPinUnlock,
+        afterSecurityModal,
+        afterLightbox,
+        afterNormalEsc,
+        drawerAfterPinEsc,
+        drawerAfterSecurityEsc,
+        drawerAfterNormalEsc,
+      };
     })()`);
 
-    expect(escapeGuardCheck.afterDestructive).toEqual({ stackLen: 1, modalVisible: true });
+    expect(escapeGuardCheck.afterDestructive).toEqual({
+      resolved: false,
+      overlayHidden: true,
+      stackLen: 1,
+      modalVisible: true,
+    });
     expect(escapeGuardCheck.afterPinUnlock).toEqual({ stackLen: 1, modalVisible: true });
     expect(escapeGuardCheck.afterSecurityModal).toEqual({ stackLen: 1, modalVisible: true });
     expect(escapeGuardCheck.afterLightbox).toEqual({
@@ -12604,6 +12662,9 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       modalVisible: true,
     });
     expect(escapeGuardCheck.afterNormalEsc).toEqual({ stackLen: 0, modalVisible: false });
+    expect(escapeGuardCheck.drawerAfterPinEsc, '抽屉 + PIN 解锁框按 Esc 不得关抽屉').toBe(true);
+    expect(escapeGuardCheck.drawerAfterSecurityEsc, '抽屉 + 安全弹窗按 Esc 不得关抽屉').toBe(true);
+    expect(escapeGuardCheck.drawerAfterNormalEsc, '顶层无浮层后按 Esc 正常关抽屉').toBe(false);
   }, 180000);
 
   it('T-013：CDP 6× CPU 节流下切主题无 Tailwind 运行时样式重写且帧耗时/RecalcStyle 受控', async () => {

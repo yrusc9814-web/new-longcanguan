@@ -59,7 +59,7 @@ public final class AiStreamClient {
         }
     }
 
-    private static final class ActiveStream {
+    static final class ActiveStream {
         final AtomicBoolean aborted = new AtomicBoolean(false);
         volatile HttpURLConnection connection;
 
@@ -184,6 +184,23 @@ public final class AiStreamClient {
         return requestJson(null, rawUrl, rawMethod, apiKey, bodyJson, extraHeaders, timeoutMs);
     }
 
+    ActiveStream reserveJsonRequest(String requestId) {
+        String normalizedId = normalizeRequestId(requestId);
+        if (normalizedId == null) return null;
+        ActiveStream active = new ActiveStream();
+        if (activeStreams.putIfAbsent(normalizedId, active) != null) {
+            throw new IllegalArgumentException("requestId 正在使用中");
+        }
+        return active;
+    }
+
+    void releaseReservedRequest(String requestId, ActiveStream active) {
+        String normalizedId = normalizeRequestId(requestId);
+        if (normalizedId != null && active != null) {
+            activeStreams.remove(normalizedId, active);
+        }
+    }
+
     public JsonResponse requestJson(
         String requestId,
         String rawUrl,
@@ -193,22 +210,30 @@ public final class AiStreamClient {
         Map<String, String> extraHeaders,
         int timeoutMs
     ) throws IOException {
-        URL url = validateUrl(rawUrl);
-        String method = validateJsonMethod(rawMethod);
-        int readTimeout = clampTimeout(timeoutMs, DEFAULT_JSON_READ_TIMEOUT_MS, 60_000);
-        Map<String, String> safeHeaders = sanitizeHeaders(extraHeaders);
+        validateUrl(rawUrl);
+        validateJsonMethod(rawMethod);
+        ActiveStream active = reserveJsonRequest(requestId);
+        return executeReservedJsonRequest(requestId, active, rawUrl, rawMethod, apiKey, bodyJson, extraHeaders, timeoutMs);
+    }
 
-        String normalizedId = (requestId == null || requestId.trim().isEmpty()) ? null : requestId.trim();
-        ActiveStream active = null;
-        if (normalizedId != null) {
-            active = new ActiveStream();
-            if (activeStreams.putIfAbsent(normalizedId, active) != null) {
-                throw new IllegalArgumentException("requestId 正在使用中");
-            }
-        }
-
+    JsonResponse executeReservedJsonRequest(
+        String requestId,
+        ActiveStream active,
+        String rawUrl,
+        String rawMethod,
+        String apiKey,
+        String bodyJson,
+        Map<String, String> extraHeaders,
+        int timeoutMs
+    ) throws IOException {
+        String normalizedId = normalizeRequestId(requestId);
         HttpURLConnection conn = null;
         try {
+            URL url = validateUrl(rawUrl);
+            String method = validateJsonMethod(rawMethod);
+            int readTimeout = clampTimeout(timeoutMs, DEFAULT_JSON_READ_TIMEOUT_MS, 60_000);
+            Map<String, String> safeHeaders = sanitizeHeaders(extraHeaders);
+
             if (active != null && active.aborted.get()) {
                 throw new IOException("请求已取消");
             }
@@ -256,6 +281,12 @@ public final class AiStreamClient {
                 }
             }
         }
+    }
+
+    private static String normalizeRequestId(String requestId) {
+        if (requestId == null) return null;
+        String trimmed = requestId.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     public void shutdown() {

@@ -385,4 +385,36 @@ public class AiStreamClientTest {
         assertTrue("Expected IOException on abort", thrown.get() instanceof IOException);
         assertEquals(0, client.activeCount());
     }
+
+    @Test
+    public void abortsReservedJsonRequestBeforeWorkerExecutesWithoutHittingServer() throws Exception {
+        AtomicInteger hits = new AtomicInteger(0);
+        routes.put("/v1/never-hit", (headers, out) -> {
+            hits.incrementAndGet();
+            byte[] body = "{\"data\":[]}".getBytes(StandardCharsets.UTF_8);
+            writeHeaders(out, 200, "application/json", body.length);
+            out.write(body);
+        });
+
+        AiStreamClient.ActiveStream reserved = client.reserveJsonRequest("json-pre-abort");
+        assertTrue(client.abort("json-pre-abort"));
+
+        try {
+            client.executeReservedJsonRequest(
+                "json-pre-abort",
+                reserved,
+                baseUrl + "/v1/never-hit",
+                "GET",
+                "sk-test",
+                null,
+                Collections.emptyMap(),
+                5_000
+            );
+            fail("Expected IOException when executing an aborted reserved request");
+        } catch (IOException ex) {
+            assertEquals("请求已取消", ex.getMessage());
+        }
+        assertEquals(0, hits.get());
+        assertEquals(0, client.activeCount());
+    }
 }

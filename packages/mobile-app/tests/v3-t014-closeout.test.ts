@@ -20,6 +20,7 @@ import { createMemoryAppSecurity } from '../src/native/app-security.js';
 import { createPinSession } from '../src/native/pin-session.js';
 import { createMiniDocument, mount } from './helpers/mini-dom.js';
 import { createNodeSqliteDriver } from './helpers/node-sqlite-driver.js';
+import { loadGoogle2Adapter } from './local-api-adapter-harness.js';
 
 const EMPTY_CTX: KitchenContext = {
   inStock: [],
@@ -227,6 +228,238 @@ describe('T-014 动作卡入库：DafanApiClient 委托、防重名合并、409 
     const broccolis = rows.filter((r) => r.name === '西兰花');
     expect(broccolis).toHaveLength(1);
     expect(broccolis[0]).toMatchObject({ quantity: 250, unit: 'GRAM' });
+  });
+
+  it('P1-1 FRIDGE_BATCH 带库存上下文 normalizeCard（ingredientId 指向 BOX）仍优先合并可换算行', async () => {
+    // 场景 A：冰箱已有 牛奶 2盒 (BOX) + 牛奶 500ml (MILLILITER)
+    const boxMilk = (
+      (
+        await (
+          await apiFetch('/api/v1/ingredients', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              name: '牛奶',
+              category: '蛋奶豆制',
+              unit: 'BOX',
+              batches: [{ quantity: 2, unit: 'BOX' }],
+            }),
+          })
+        ).json()
+      ).data as { id: string }
+    ).id;
+    await apiFetch('/api/v1/ingredients', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: '牛奶',
+        category: '蛋奶豆制',
+        unit: 'MILLILITER',
+        batches: [{ quantity: 500, unit: 'MILLILITER' }],
+      }),
+    });
+
+    const cardA = normalizeCard(
+      {
+        kind: 'FRIDGE_BATCH',
+        title: '牛奶补货A',
+        items: [{ name: '牛奶', qty: 500, unit: 'ml', daysLeft: 5 }],
+      },
+      {
+        context: {
+          ingredients: [
+            { id: boxMilk, name: '牛奶', qty: 2, unit: '盒' },
+            { id: 'ml-later', name: '牛奶', qty: 500, unit: 'ml' },
+          ],
+        },
+      },
+    ) as AiFridgeBatchCard;
+    // 验证 matchStockId 确实将 ingredientId 绑到了不可换算的 BOX 行
+    expect(cardA.items[0]?.ingredientId).toBe(boxMilk);
+
+    await commitActionCardToLocalApi(cardA, apiFetch);
+    const milkRowsA = await db.query<{ unit: string; quantity: number }>(
+      'SELECT "unit", "quantity" FROM "Ingredient" WHERE "name" = \'牛奶\' AND "deletedAt" IS NULL ORDER BY "unit"',
+    );
+    expect(milkRowsA).toHaveLength(2);
+    expect(milkRowsA).toEqual([
+      { unit: 'BOX', quantity: 2 },
+      { unit: 'MILLILITER', quantity: 1000 },
+    ]);
+
+    // 场景 B：仅有 燕麦奶 2盒 (BOX)，同张卡连续存 500ml 与 1L → 两条合并为 1 行 1500ml（共 2 行）
+    const oatBox = (
+      (
+        await (
+          await apiFetch('/api/v1/ingredients', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              name: '燕麦奶',
+              category: '蛋奶豆制',
+              unit: 'BOX',
+              batches: [{ quantity: 2, unit: 'BOX' }],
+            }),
+          })
+        ).json()
+      ).data as { id: string }
+    ).id;
+    const cardB = normalizeCard(
+      {
+        kind: 'FRIDGE_BATCH',
+        title: '燕麦奶补货B',
+        items: [
+          { name: '燕麦奶', qty: 500, unit: 'ml', daysLeft: 4 },
+          { name: '燕麦奶', qty: 1, unit: 'L', daysLeft: 6 },
+        ],
+      },
+      { context: { ingredients: [{ id: oatBox, name: '燕麦奶', qty: 2, unit: '盒' }] } },
+    ) as AiFridgeBatchCard;
+    expect(cardB.items[0]?.ingredientId).toBe(oatBox);
+    expect(cardB.items[1]?.ingredientId).toBe(oatBox);
+
+    await commitActionCardToLocalApi(cardB, apiFetch);
+    const oatRows = await db.query<{ unit: string; quantity: number }>(
+      'SELECT "unit", "quantity" FROM "Ingredient" WHERE "name" = \'燕麦奶\' AND "deletedAt" IS NULL ORDER BY "unit"',
+    );
+    expect(oatRows).toHaveLength(2);
+    expect(oatRows).toEqual([
+      { unit: 'BOX', quantity: 2 },
+      { unit: 'MILLILITER', quantity: 1500 },
+    ]);
+  });
+
+  it('P2-1 FRIDGE_BATCH 与 SHOPPING_BATCH 首项即失败（0 项成功）直接重抛原错误', async () => {
+    const cancelErr = new Error('用户已取消 PIN 解锁');
+    const alwaysFailFetch: typeof fetch = async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (
+        (init?.method === 'POST' && url.endsWith('/ingredients')) ||
+        (init?.method === 'POST' && /\/shopping-lists\/[^/]+\/items$/.test(url))
+      ) {
+        throw cancelErr;
+      }
+      return apiFetch(input, init);
+    };
+
+    const fridgeCard = normalizeCard({
+      kind: 'FRIDGE_BATCH',
+      title: '首项失败冰箱',
+      items: [{ name: '白萝卜', qty: 300, unit: 'g', daysLeft: 7 }],
+    }) as AiFridgeBatchCard;
+    await expect(commitActionCardToLocalApi(fridgeCard, alwaysFailFetch)).rejects.toBe(cancelErr);
+
+    const shopCard = normalizeCard({
+      kind: 'SHOPPING_BATCH',
+      title: '首项失败备料',
+      items: [{ name: '白砂糖', qty: 1, unit: '袋' }],
+    }) as AiShoppingBatchCard;
+    await expect(commitActionCardToLocalApi(shopCard, alwaysFailFetch)).rejects.toBe(cancelErr);
+  });
+
+  it('真实 google2-adapter DafanApiClient：401 PIN 解锁重试 & 409 ApiError 版本刷新重试', async () => {
+    const pinDoc = createMiniDocument();
+    const modalRoot = mount(pinDoc, 'modalPinUnlock', 'div');
+    modalRoot.classList.add('hidden');
+    const form = mount(pinDoc, 'google2PinUnlockForm', 'form');
+    const input = mount(pinDoc, 'google2PinInput', 'input');
+    mount(pinDoc, 'google2PinError', 'div');
+    mount(pinDoc, 'google2PinSubmit', 'button');
+    mount(pinDoc, 'google2PinCancel', 'button');
+    (pinDoc as unknown as { readyState: string }).readyState = 'loading';
+    (pinDoc as unknown as { querySelector: () => null }).querySelector = () => null;
+    (pinDoc as unknown as { querySelectorAll: () => never[] }).querySelectorAll = () => [];
+    (pinDoc as unknown as { body: null }).body = null;
+    (pinDoc as unknown as { head: null }).head = null;
+    (pinDoc as unknown as { documentElement: null }).documentElement = null;
+    (input as unknown as { focus: () => void }).focus = vi.fn();
+
+    let unlocked = false;
+    let injectShopConflict = true;
+    const seenTokens: string[] = [];
+    const adapterFetch: typeof fetch = async (inputArg, init) => {
+      const url =
+        typeof inputArg === 'string'
+          ? inputArg
+          : inputArg instanceof URL
+            ? inputArg.href
+            : inputArg.url;
+      const headers = new Headers(init?.headers);
+      const token = headers.get('X-App-Pin-Token') || '';
+      if (url.endsWith('/api/v1/settings/pin/verify')) {
+        unlocked = true;
+        return new Response(
+          JSON.stringify({ success: true, data: { valid: true, token: 'pin-token-fresh-123' } }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      if (init?.method === 'POST' && url.endsWith('/api/v1/recipes')) {
+        seenTokens.push(token);
+        if (!unlocked || token !== 'pin-token-fresh-123') {
+          return new Response(
+            JSON.stringify({
+              success: false,
+              error: { code: 'UNAUTHORIZED', message: '请先解锁 PIN' },
+            }),
+            { status: 401, headers: { 'content-type': 'application/json' } },
+          );
+        }
+      }
+      if (
+        init?.method === 'POST' &&
+        /\/api\/v1\/shopping-lists\/[^/]+\/items$/.test(url) &&
+        injectShopConflict
+      ) {
+        injectShopConflict = false;
+        return new Response(
+          JSON.stringify({
+            success: false,
+            error: { code: 'VERSION_CONFLICT', message: '版本冲突' },
+          }),
+          { status: 409, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return apiFetch(url.replace(/^http:\/\/localhost/, ''), init);
+    };
+
+    const harness = loadGoogle2Adapter({ fetch: adapterFetch, document: pinDoc });
+    Object.defineProperty(globalThis, 'window', {
+      value: harness.window,
+      configurable: true,
+      writable: true,
+    });
+
+    // (a) 401 UNAUTHORIZED -> 唤起真实 #modalPinUnlock -> 提交 PIN -> 带新 token 重试成功
+    const recipeCard = normalizeCard({
+      kind: 'RECIPE',
+      name: '小搭验证菜',
+      minutes: 8,
+      ingredients: [{ name: '鸡蛋', qty: 2, unit: '个' }],
+      steps: [{ text: '煎熟', timerMinutes: 2 }],
+    })!;
+    const recipePromise = commitActionCardToLocalApi(recipeCard);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(modalRoot.classList.contains('hidden')).toBe(false);
+    input.value = '1234';
+    form.dispatch('submit');
+    const recipeResult = await recipePromise;
+    expect(recipeResult.summary).toBe('小搭验证菜');
+    expect(seenTokens).toEqual(['', 'pin-token-fresh-123']);
+    expect(modalRoot.classList.contains('hidden')).toBe(true);
+
+    // (b) SHOPPING_BATCH 委托真实 DafanApiClient 遇 409 ApiError 自动刷新 version 并重试成功
+    const shopCard = normalizeCard({
+      kind: 'SHOPPING_BATCH',
+      title: '适配器409清单',
+      items: [{ name: '小葱', qty: 1, unit: '份' }],
+    }) as AiShoppingBatchCard;
+    const shopResult = await commitActionCardToLocalApi(shopCard);
+    expect(injectShopConflict).toBe(false);
+    expect(shopResult.committedIndices).toEqual([0]);
+    const rows = await db.query<{ ingredientNameSnapshot: string }>(
+      'SELECT "ingredientNameSnapshot" FROM "ShoppingListItem"',
+    );
+    expect(rows.map((r) => r.ingredientNameSnapshot)).toEqual(['小葱']);
   });
 
   it('SHOPPING_BATCH 遇 409 VERSION_CONFLICT 自动刷新 version 并重试一次', async () => {

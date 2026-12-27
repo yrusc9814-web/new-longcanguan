@@ -125,44 +125,52 @@ public final class AiStreamPlugin extends Plugin {
         Integer timeoutMs = call.getInt("timeoutMs", AiStreamClient.DEFAULT_JSON_READ_TIMEOUT_MS);
         Map<String, String> headers = extractHeaders(call.getObject("headers"));
 
+        final AiStreamClient.ActiveStream active;
         try {
             AiStreamClient.validateUrl(url);
             AiStreamClient.validateJsonMethod(method);
+            active = client.reserveJsonRequest(requestId);
         } catch (IllegalArgumentException ex) {
             call.reject(ex.getMessage(), "INVALID_INPUT");
             return;
         }
 
-        jsonExecutor.execute(() -> {
-            try {
-                AiStreamClient.JsonResponse response = client.requestJson(
-                    requestId,
-                    url,
-                    method,
-                    apiKey,
-                    bodyJson,
-                    headers,
-                    timeoutMs == null ? AiStreamClient.DEFAULT_JSON_READ_TIMEOUT_MS : timeoutMs
-                );
-                JSObject result = new JSObject();
-                result.put("status", response.status);
-                result.put("ok", response.ok);
-                result.put("contentType", response.contentType);
-                result.put("body", response.body);
-                call.resolve(result);
-            } catch (IllegalArgumentException ex) {
-                call.reject(ex.getMessage(), "INVALID_INPUT");
-            } catch (IOException ex) {
-                String msg = ex.getMessage();
-                if ("请求已取消".equals(msg)) {
-                    call.reject(msg, "ABORTED");
-                } else {
-                    call.reject(msg == null || msg.isEmpty() ? "网络请求失败" : msg, "NETWORK_ERROR");
+        try {
+            jsonExecutor.execute(() -> {
+                try {
+                    AiStreamClient.JsonResponse response = client.executeReservedJsonRequest(
+                        requestId,
+                        active,
+                        url,
+                        method,
+                        apiKey,
+                        bodyJson,
+                        headers,
+                        timeoutMs == null ? AiStreamClient.DEFAULT_JSON_READ_TIMEOUT_MS : timeoutMs
+                    );
+                    JSObject result = new JSObject();
+                    result.put("status", response.status);
+                    result.put("ok", response.ok);
+                    result.put("contentType", response.contentType);
+                    result.put("body", response.body);
+                    call.resolve(result);
+                } catch (IllegalArgumentException ex) {
+                    call.reject(ex.getMessage(), "INVALID_INPUT");
+                } catch (IOException ex) {
+                    String msg = ex.getMessage();
+                    if ("请求已取消".equals(msg)) {
+                        call.reject(msg, "ABORTED");
+                    } else {
+                        call.reject(msg == null || msg.isEmpty() ? "网络请求失败" : msg, "NETWORK_ERROR");
+                    }
+                } catch (RuntimeException ex) {
+                    call.reject("请求执行异常", "REQUEST_ERROR");
                 }
-            } catch (RuntimeException ex) {
-                call.reject("请求执行异常", "REQUEST_ERROR");
-            }
-        });
+            });
+        } catch (RuntimeException ex) {
+            client.releaseReservedRequest(requestId, active);
+            call.reject("请求执行异常", "REQUEST_ERROR");
+        }
     }
 
     @Override
