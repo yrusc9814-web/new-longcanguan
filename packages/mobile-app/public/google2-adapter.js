@@ -189,7 +189,6 @@
     if (!/^\d{4,8}$/.test(pin)) {
       setPinDialogError('请输入 4～8 位数字 PIN');
       window.DafanPinMotion?.shake?.(root, input);
-      input?.focus();
       return;
     }
     // 本次提交只属于自己的解锁会话：取消/重开会让代次前进，过期响应一律丢弃
@@ -271,7 +270,7 @@
         cancel.dataset.pinUnlockBound = 'true';
         cancel.addEventListener('click', cancelPinUnlock);
       }
-      queueMicrotask(() => input.focus());
+      // T-015：打开 PIN 解锁框不再自动聚焦输入（避免自动弹软键盘）
     });
     return pinUnlockPromise;
   }
@@ -512,37 +511,55 @@
     调味: '🧂',
     其他: '📦',
   };
-  // 与后端 app/server/src/modules/ingredients/categories.ts 的 LEGACY_CATEGORY_MAP 保持一致
-  const LEGACY_INGREDIENT_CATEGORY = {
-    蔬菜类: '蔬菜',
-    叶菜: '蔬菜',
-    生鲜蔬菜: '蔬菜',
-    肉类: '肉禽',
-    禽类: '肉禽',
-    肉禽类: '肉禽',
-    猪牛羊肉: '肉禽',
-    海鲜: '水产',
-    水产类: '水产',
-    鱼类: '水产',
-    蛋: '蛋奶豆制',
-    蛋类: '蛋奶豆制',
-    蛋奶: '蛋奶豆制',
-    奶制品: '蛋奶豆制',
-    乳制品: '蛋奶豆制',
-    豆制品: '蛋奶豆制',
-    豆类: '蛋奶豆制',
-    烘焙: '主食粮油',
-    主食: '主食粮油',
-    粮食: '主食粮油',
-    粮油: '主食粮油',
-    米面: '主食粮油',
-    调料: '调味',
-    调味品: '调味',
-    调味料: '调味',
-    水果: '其他',
-    日常: '其他',
-    其他类: '其他',
-  };
+  // 与后端 src/modules/ingredients/categories.ts 的 LEGACY_CATEGORY_MAP 保持一致（Map 索引无原型链隐患）
+  const LEGACY_INGREDIENT_CATEGORY = new Map([
+    ['蔬菜类', '蔬菜'],
+    ['叶菜', '蔬菜'],
+    ['生鲜蔬菜', '蔬菜'],
+    ['肉类', '肉禽'],
+    ['禽类', '肉禽'],
+    ['肉禽类', '肉禽'],
+    ['猪牛羊肉', '肉禽'],
+    ['海鲜', '水产'],
+    ['水产类', '水产'],
+    ['鱼类', '水产'],
+    ['蛋', '蛋奶豆制'],
+    ['蛋类', '蛋奶豆制'],
+    ['蛋奶', '蛋奶豆制'],
+    ['奶制品', '蛋奶豆制'],
+    ['乳制品', '蛋奶豆制'],
+    ['豆制品', '蛋奶豆制'],
+    ['豆类', '蛋奶豆制'],
+    ['烘焙', '主食粮油'],
+    ['主食', '主食粮油'],
+    ['粮食', '主食粮油'],
+    ['粮油', '主食粮油'],
+    ['米面', '主食粮油'],
+    ['调料', '调味'],
+    ['调味品', '调味'],
+    ['调味料', '调味'],
+    ['日常', '其他'],
+    ['其他类', '其他'],
+  ]);
+  const RESERVED_CUSTOM_INGREDIENT_CATEGORY = new Set([
+    'all',
+    '全部',
+    '__proto__',
+    'constructor',
+    'prototype',
+  ]);
+  const CUSTOM_INGREDIENT_CATEGORY_MAX_LENGTH = 12;
+  // 控制符（C0 / DEL / C1）与零宽/行分隔等不可见控制字符
+  const DANGEROUS_INGREDIENT_CATEGORY_CONTROL =
+    // eslint-disable-next-line no-control-regex
+    /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029]/;
+  /** 合法用户自定义分类名：trim 后 1–12 字符、非保留词、不含危险控制符。 */
+  function isValidCustomIngredientCategoryName(value) {
+    const text = value == null ? '' : String(value).trim();
+    if (!text || text.length > CUSTOM_INGREDIENT_CATEGORY_MAX_LENGTH) return false;
+    if (RESERVED_CUSTOM_INGREDIENT_CATEGORY.has(text.toLowerCase())) return false;
+    return !DANGEROUS_INGREDIENT_CATEGORY_CONTROL.test(text);
+  }
   // 顺序即优先级：调味词必须排在蔬菜「椒」之前，与后端 NAME_RULES 一致
   const INGREDIENT_NAME_RULES = [
     ['其他', ['牛油果', '苹果', '香蕉', '葡萄', '橙', '柚', '水果']],
@@ -605,12 +622,14 @@
     }
     return null;
   }
-  /** 分类归一：标准 7 类原样；旧名映射；否则按名称推断，最终兜底「其他」。 */
+  /** 分类归一（与后端同一规则）：标准 7 类原样；旧名映射；合法自定义分类原样保留；其余按名称推断兜底「其他」。 */
   function normalizeIngredientCategory(value, name) {
     const text = typeof value === 'string' ? value.trim() : '';
+    if (!text) return inferIngredientCategoryByName(name) || '其他';
     if (INGREDIENT_CATEGORIES.includes(text)) return text;
-    const mapped = LEGACY_INGREDIENT_CATEGORY[text];
+    const mapped = LEGACY_INGREDIENT_CATEGORY.get(text);
     if (mapped) return mapped;
+    if (isValidCustomIngredientCategoryName(text)) return text;
     return inferIngredientCategoryByName(name) || inferIngredientCategoryByName(text) || '其他';
   }
   let ingredientEmojiPattern = null;
@@ -643,7 +662,7 @@
       );
     });
   }
-  /** 读取侧图标派生：显式合法 Emoji → 名称关键词 → 分类默认图标。 */
+  /** 读取侧图标派生：显式合法 Emoji → 名称关键词 → 分类默认图标（未知自定义分类兜底 🧺）。 */
   function deriveIngredientIcon(icon, category, name) {
     const explicit = icon == null ? '' : String(icon).trim();
     if (isIngredientEmoji(explicit)) return explicit;
@@ -651,7 +670,7 @@
     for (const [pattern, emoji] of INGREDIENT_NAME_ICONS) {
       if (pattern.test(text)) return emoji;
     }
-    return INGREDIENT_CATEGORY_ICONS[normalizeIngredientCategory(category, name)];
+    return INGREDIENT_CATEGORY_ICONS[normalizeIngredientCategory(category, name)] || '🧺';
   }
   /** 写入侧协议：Emoji 与受控 /uploads/ 路径原样写入 imagePath；其余清空。 */
   function ingredientImagePath(item) {
@@ -1907,7 +1926,6 @@
       emit('pantry:changed');
       toast('食材已删除', 'success');
     };
-    const consumePromises = new Map();
     /** 单位维度：质量 / 体积 / 计件（其余按计件）。快捷消耗按钮按它动态生成。 */
     const UNIT_DIMENSION = {
       GRAM: 'mass',
@@ -1960,9 +1978,9 @@
       const id = typeof payload === 'object' ? payload?.id : payload;
       if (!id)
         return Promise.reject(new ApiError(422, 'INGREDIENT_ID_REQUIRED', '食材缺少真实 ID'));
-      if (consumePromises.has(id)) return consumePromises.get(id);
       // 栈帧里的旧 DTO 快照可能落后于缓存（编辑保存后 version 已递增）：
       // 缓存版本不低于入参对象时一律用缓存，避免用陈旧 version 触发 409。
+      // 连续点击由 adjustStock 的按 id 串行队列统一协调，这里不再用 Promise 去重吞掉后续点击。
       const cached = service.getById(id);
       const item =
         cached &&
@@ -1998,13 +2016,8 @@
         service.data = service.data.some((x) => x.id === mapped.id)
           ? service.data.map((x) => (x.id === mapped.id ? mapped : x))
           : [mapped, ...service.data];
+        // 详情窗开着时由 pantry:changed 订阅就地刷新；列表页点「-」绝不误弹详情窗。
         emit('pantry:changed');
-        try {
-          await service.getByIdRemote(id);
-          await window.BentoModal?.open?.('ingredientDetail', id);
-        } catch {
-          toast('扣减已成功，但详情刷新失败，请稍后重试', 'warning');
-        }
         const consumedLabel =
           mode === 'ALL'
             ? '已全部消耗该食材'
@@ -2012,20 +2025,118 @@
         toast(consumedLabel, 'success');
         return mapped;
       })();
-      consumePromises.set(id, promise);
-      promise.catch(async (error) => {
-        if (error?.status === 409) {
-          try {
-            await service.getByIdRemote(id);
-            await window.BentoModal?.open?.('ingredientDetail', id);
-          } catch {
-            // Keep the original conflict visible when refresh also fails.
+      promise
+        .catch(async (error) => {
+          if (error?.status === 409) {
+            try {
+              // 真实版本冲突诊断：刷新缓存拿到最新 version/库存，原冲突错误仍继续抛出提示。
+              await service.getByIdRemote(id);
+            } catch {
+              // Keep the original conflict visible when refresh also fails.
+            }
           }
-        }
-        fail(error);
-      });
-      promise.finally(() => consumePromises.delete(id)).catch(() => undefined);
+          fail(error);
+        })
+        .catch(() => undefined);
       return promise;
+    };
+    // 冰箱步进器专用：同一食材的连续 + / - 按 id 串行排队执行，不同食材互不阻塞；
+    // 每个任务真正开始时才重新读取最新缓存并计算目标数量，绝不在入队时算死 nextVal。
+    const adjustQueues = new Map();
+    const roundPantryQty = (value) => Math.round(Number(value) * 100) / 100;
+    const pantryAdjustStep = (item) => {
+      const unitKey = toBackendUnit(item?.unitKey || item?.unit);
+      if (unitKey === 'GRAM' || unitKey === 'MILLILITER') return 50;
+      if (unitKey === 'KILOGRAM' || unitKey === 'LITER') return 0.5;
+      return 1;
+    };
+    // 保留原上传封面 / 显式 Emoji：禁用由名称或分类派生的 item.icon 覆盖原 imagePath。
+    const preservedIngredientImagePath = (item) => {
+      if (isSafeUploadedCoverUrl(item?.imagePath)) return String(item.imagePath).trim();
+      const explicit = item?.explicitIcon == null ? '' : String(item.explicitIcon).trim();
+      if (isIngredientEmoji(explicit)) return explicit;
+      const fallback = item?.imagePath == null ? '' : String(item.imagePath).trim();
+      return isIngredientEmoji(fallback) ? fallback : null;
+    };
+    const enqueuePantryAdjust = (id, task) => {
+      const previous = adjustQueues.get(id) || Promise.resolve();
+      const next = previous.then(() => task());
+      const settled = next
+        .then(
+          () => undefined,
+          () => undefined,
+        )
+        .finally(() => {
+          if (adjustQueues.get(id) === settled) adjustQueues.delete(id);
+        });
+      adjustQueues.set(id, settled);
+      return next;
+    };
+    /**
+     * 步进器专用增减（+ / -）：
+     * - 加量：PUT /ingredients/:id 仅提交受控字段与目标 quantity，严格省略 batches 及
+     *   purchaseDate/expiryDate/location/opened，让后端 synchronizeBatches 走原生增量批次，
+     *   保留全部旧批次 ID、到期日、位置与开封态；
+     * - 减量：复用 /consume 原生扣减，减至 0 走 ALL 清零；
+     * 绝不调用 BentoModal.close(true) 或误弹详情窗。
+     */
+    service.adjustStock = (id, direction) => {
+      const itemId = id == null ? '' : String(id);
+      if (!itemId)
+        return Promise.reject(new ApiError(422, 'INGREDIENT_ID_REQUIRED', '食材缺少真实 ID'));
+      const dir = Number(direction) < 0 ? -1 : 1;
+      return enqueuePantryAdjust(itemId, async () => {
+        const latest = service.getById(itemId);
+        if (!latest) return null;
+        const version = Number(latest.version);
+        if (!Number.isInteger(version) || version < 1)
+          return toast('食材版本已失效，请刷新后重试', 'error');
+        const backendUnit = toBackendUnit(latest.unitKey || latest.unit);
+        const current = Number(latest.stock) || 0;
+        const step = pantryAdjustStep(latest);
+        if (dir < 0) {
+          if (current <= 0) return latest;
+          const nextVal = roundPantryQty(Math.max(0, current - step));
+          if (nextVal <= 0) return service.consume(latest.id, 'all');
+          return service.consume(latest.id, {
+            quantity: step,
+            unit: backendUnit || latest.unitKey || latest.unit,
+          });
+        }
+        if (!backendUnit)
+          return toast('食材计量单位无法映射到后端单位，无法保存', 'error');
+        const target = roundPantryQty(current + step);
+        const body = {
+          name: latest.name,
+          category: normalizeIngredientCategory(latest.category, latest.name),
+          unit: backendUnit,
+          imagePath: preservedIngredientImagePath(latest),
+          minStock: latest.minStock ?? null,
+          maxStock: latest.maxStock ?? null,
+          notes: latest.notes ?? null,
+          version,
+          quantity: target,
+        };
+        try {
+          const dto = await ApiClient.put(`/ingredients/${encodeURIComponent(latest.id)}`, body);
+          const mapped = mapPantryItem(dto);
+          service.data = service.data.some((x) => x.id === mapped.id)
+            ? service.data.map((x) => (x.id === mapped.id ? mapped : x))
+            : [mapped, ...service.data];
+          emit('pantry:changed');
+          return mapped;
+        } catch (error) {
+          if (error?.status === 409) {
+            try {
+              // 真实版本冲突诊断：刷新缓存拿到最新 version/库存，原冲突错误仍向上抛出。
+              await service.getByIdRemote(itemId);
+            } catch {
+              // Keep the original conflict visible when refresh also fails.
+            }
+          }
+          throw error;
+        }
+      });
     };
     service.addToShopping = async (idOrItem) => {
       // 详情底栏直接透传 currentPayload（完整 DTO 对象），旧实现把对象当 id 查缓存必然落空。
@@ -5005,7 +5116,7 @@
     window.DafanPinMotion?.reset?.(dialog.root);
     if (renderPinCooldown() > 0)
       setPinSettingsError(`尝试次数过多，请 ${pinCooldownSeconds()} 秒后再试`);
-    queueMicrotask(() => (copy.current ? dialog.current : dialog.next)?.focus());
+    // T-015：打开 PIN 设置框不再自动聚焦输入（避免自动弹软键盘）
     return true;
   }
   function closePinSettings() {
@@ -5073,19 +5184,16 @@
     if (copy.current && !/^\d{4,8}$/.test(currentPin)) {
       setPinSettingsError(PIN_SAFE_ERRORS.invalidFormat);
       window.DafanPinMotion?.shake?.(dialog.root, dialog.current);
-      dialog.current?.focus();
       return false;
     }
     if (copy.next && !/^\d{4,8}$/.test(nextPin)) {
       setPinSettingsError(PIN_SAFE_ERRORS.invalidFormat);
       window.DafanPinMotion?.shake?.(dialog.root, dialog.next);
-      dialog.next?.focus();
       return false;
     }
     if (copy.next && nextPin !== confirmPin) {
       setPinSettingsError(PIN_SAFE_ERRORS.mismatch);
       window.DafanPinMotion?.shake?.(dialog.root, dialog.confirm);
-      dialog.confirm?.focus();
       return false;
     }
     const requestToken = ++pinSettingsRequestToken;
@@ -5339,7 +5447,7 @@
       }
       fillTabooDiner(selectedId);
       setTabooBusy(false);
-      document.getElementById('google2TabooText')?.focus();
+      // T-015：打开安全忌口设置不再自动聚焦文本框（避免自动弹软键盘）
     } catch (error) {
       setTabooBusy(false);
       // 读取失败时不可根据空缓存创建另一个成员；关闭后可重试。
@@ -8150,9 +8258,44 @@
           event.preventDefault();
           const read = (id) => document.getElementById(id);
           const id = read('formIngId')?.value.trim() || '';
+          const modalEl = document.getElementById('modalIngredientForm');
+          const existing = id ? window.BentoService?.pantry?.getById?.(id) || null : null;
+          const initialPurchaseDate = modalEl?.dataset?.initialPurchaseDate ?? '';
+          const initialExpireDate = modalEl?.dataset?.initialExpireDate ?? '';
+          const initialLocation = modalEl?.dataset?.initialLocation ?? '';
+          const purchaseValue = read('formIngPurchaseDate')?.value || '';
+          const expireValue = read('formIngExpireDate')?.value || '';
+          const locationValue = read('formIngLocation')?.value ?? '';
+          const purchaseTouched = !id || purchaseValue !== initialPurchaseDate;
+          const expireTouched = !id || expireValue !== initialExpireDate;
+          const locationTouched = !id || locationValue !== initialLocation;
+          const rawExpireDays = String(read('formIngExpireDays')?.value ?? '').trim();
+          let expireDaysLeft;
+          if (rawExpireDays !== '') {
+            // 0 与负数都是合法语义（今日到期 / 已过期），只有空串表示未填写
+            const days = Number(rawExpireDays);
+            if (!Number.isFinite(days))
+              throw new ApiError(422, 'INGREDIENT_EXPIRY_INVALID', '剩余天数必须是数字');
+            expireDaysLeft = days;
+          }
+          // 自定义分类：解析「＋ 自定义分类」手输值（1–12 字、非保留词、无危险控制符）
+          const categorySelect = read('formIngCategory');
+          let category = categorySelect?.value || '';
+          if (category === '__custom__') {
+            category = String(read('formIngCategoryCustom')?.value ?? '').trim();
+            if (
+              !category ||
+              category.length > 12 ||
+              /[\u0000-\u001f\u007f-\u009f]/.test(category) ||
+              category === 'all' ||
+              category === '全部'
+            ) {
+              throw new ApiError(422, 'INGREDIENT_CATEGORY_INVALID', '自定义分类名需为 1–12 个字符');
+            }
+          }
           const payload = {
             name: read('formIngName')?.value.trim() || '',
-            category: read('formIngCategory')?.value || '',
+            category,
             // 未改图标时保留上传封面；用户选择新图标时才替换。
             icon: (() => {
               const field = read('formIngIcon');
@@ -8163,7 +8306,6 @@
                 ? original
                 : field?.value || '';
             })(),
-            storageLocation: read('formIngLocation')?.value ?? '',
             stock: (() => {
               const raw = String(read('formIngStockNum')?.value ?? '').trim();
               return raw === '' ? null : Number(raw);
@@ -8181,23 +8323,23 @@
                 );
               return value;
             })(),
-            purchaseDate: read('formIngPurchaseDate')?.value || null,
-            // 只有页面确实存在到期日期控件时才传该字段；缺失控件的旧 fixture 走「剩余天数」
-            ...(read('formIngExpireDate')
-              ? { expireDate: read('formIngExpireDate').value || null }
-              : {}),
-            expireDaysLeft: (() => {
-              const raw = String(read('formIngExpireDays')?.value ?? '').trim();
-              // 0 与负数都是合法语义（今日到期 / 已过期），只有空串表示未填写
-              if (raw === '') return null;
-              const days = Number(raw);
-              if (!Number.isFinite(days))
-                throw new ApiError(422, 'INGREDIENT_EXPIRY_INVALID', '剩余天数必须是数字');
-              return days;
-            })(),
           };
+          // 编辑态：表单未提供编辑入口的字段沿用缓存原值，绝不把 maxStock/notes/封面洗成 null。
+          if (existing) {
+            payload.maxStock = existing.maxStock ?? null;
+            payload.notes = existing.notes ?? null;
+            if (existing.imagePath != null) payload.imagePath = existing.imagePath;
+          }
+          // 仅当用户实际修改了批次元数据时才提交对应字段，避免无谓触发后端海量批次同步。
+          if (locationTouched) payload.storageLocation = locationValue;
+          if (purchaseTouched) payload.purchaseDate = purchaseValue || null;
+          if (expireTouched && read('formIngExpireDate')) payload.expireDate = expireValue || null;
+          if (expireDaysLeft !== undefined) payload.expireDaysLeft = expireDaysLeft;
+          if (!id && expireDaysLeft === undefined) payload.expireDaysLeft = null;
           if (id) payload.id = id;
           const savedIng = await window.BentoService.pantry.save(payload);
+          if (typeof window.rememberCustomIngredientCategory === 'function')
+            window.rememberCustomIngredientCategory(category);
           const ingDraftKey = document.getElementById('modalIngredientForm')?.dataset.draftKey;
           if (ingDraftKey) window.DafanFormDrafts?.clear?.(ingDraftKey);
           window.syncUtensilsDraftDot?.();
@@ -8209,11 +8351,33 @@
           event.preventDefault();
           const id = document.getElementById('formShopId')?.value.trim() || '';
           const name = document.getElementById('formShopName')?.value.trim() || '';
-          const category = document.getElementById('formShopCategory')?.value || '';
+          if (!name) throw new ApiError(422, 'SHOPPING_ITEM_INVALID', '采购物品名称不能为空');
+          // 分类解析：肉禽蛋奶快捷胶囊按品名合理区分（牛奶/鸡蛋归蛋奶豆制），并支持自定义分类
+          const categorySelect = document.getElementById('formShopCategory');
+          let category = categorySelect?.value || '';
+          if (
+            !id &&
+            categorySelect?.dataset?.quickGroup === '肉禽蛋奶' &&
+            categorySelect.dataset.userTouched !== 'true'
+          ) {
+            const guessed = inferIngredientCategoryByName(name);
+            if (guessed && ['肉禽', '蛋奶豆制', '水产'].includes(guessed)) category = guessed;
+          }
+          if (category === '__custom__') {
+            category = String(document.getElementById('formShopCategoryCustom')?.value ?? '').trim();
+            if (
+              !category ||
+              category.length > 12 ||
+              /[\u0000-\u001f\u007f-\u009f]/.test(category) ||
+              category.toLowerCase() === 'all' ||
+              category === '全部'
+            ) {
+              throw new ApiError(422, 'SHOPPING_CATEGORY_INVALID', '自定义分类名需为 1–12 个字符');
+            }
+          }
           const qtyEl = document.getElementById('formShopQty');
           const unitEl = document.getElementById('formShopUnit');
           const rawAmount = document.getElementById('formShopAmount')?.value.trim() || '';
-          if (!name) throw new ApiError(422, 'SHOPPING_ITEM_INVALID', '采购物品名称不能为空');
           let structured = null;
           let freeText = '';
           if (qtyEl && unitEl) {
@@ -8236,7 +8400,7 @@
           }
           // 编辑：真实 PUT 更新（名称/分类/规格），后端自动写入 userOverride = true 锁定手改行
           if (id) {
-            return window.BentoService.shopping.updateItem(
+            const updated = await window.BentoService.shopping.updateItem(
               id,
               structured
                 ? {
@@ -8247,6 +8411,9 @@
                   }
                 : { ingredientName: name, category, quantity: null, unit: null, amountText: freeText || null },
             );
+            if (typeof window.rememberCustomIngredientCategory === 'function')
+              window.rememberCustomIngredientCategory(category);
+            return updated;
           }
           const amountDisplay = structured
             ? `${structured.quantity}${UNIT_LABELS[structured.unit] || ''}`
@@ -8260,6 +8427,8 @@
           });
           const addedItem = (window.BentoService.shopping.data || []).find((x) => x && x.name === name);
           if (addedItem?.id) window.__v3LastAddedShopId = addedItem.id;
+          if (typeof window.rememberCustomIngredientCategory === 'function')
+            window.rememberCustomIngredientCategory(category);
           window.DafanFormDrafts?.clear?.('shop_new');
           window.syncPrepDraftDot?.();
           return result;
@@ -8495,10 +8664,39 @@
         withSubmitGuard(event, async () => {
           event.preventDefault();
           const id = document.getElementById('formToolId')?.value.trim() || '';
+          // 自定义图标/分类：前端统一限制图标 <= 16 字符（与 isCleanIconText 对齐，兼容后端 <= 20）
+          const iconSelect = document.getElementById('formToolIcon');
+          const iconIsCustom = Boolean(iconSelect && iconSelect.value === '__custom__');
+          let icon = iconIsCustom
+            ? String(document.getElementById('formToolIconInput')?.value || '').trim()
+            : String(iconSelect?.value || '').trim();
+          if (iconIsCustom) {
+            if (!icon || icon.length > 16 || /[\s<>"'`&]/.test(icon)) {
+              throw new ApiError(
+                422,
+                'TOOL_ICON_INVALID',
+                '自定义图标需为 1–16 个字符，且不含空格或特殊字符',
+              );
+            }
+          }
+          if (!icon) icon = '🍲';
+          const categorySelect = document.getElementById('formToolCategory');
+          const categoryIsCustom = Boolean(
+            categorySelect && categorySelect.value === '__custom__',
+          );
+          let category = categoryIsCustom
+            ? String(document.getElementById('formToolCategoryInput')?.value || '').trim()
+            : String(categorySelect?.value || '').trim();
+          if (categoryIsCustom) {
+            if (!category || category.length > 12 || /[\u0000-\u001f\u007f]/.test(category)) {
+              throw new ApiError(422, 'TOOL_CATEGORY_INVALID', '自定义分类名需为 1–12 个字符');
+            }
+          }
+          if (!category) category = '慢炖';
           const payload = {
             name: document.getElementById('formToolName')?.value.trim() || '',
-            icon: document.getElementById('formToolIcon')?.value || '',
-            category: document.getElementById('formToolCategory')?.value || '',
+            icon,
+            category,
             status: document.getElementById('formToolStatus')?.value || '',
             notes: document.getElementById('formToolNotes')?.value.trim() || '',
           };

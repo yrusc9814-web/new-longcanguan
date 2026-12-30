@@ -1085,6 +1085,7 @@
     }
 
     .ai-chat-root {
+      position: relative;
       flex: 1;
       min-height: 0;
       display: flex;
@@ -1118,6 +1119,255 @@
       width: 34px;
       height: 34px;
       min-width: 34px;
+    }
+    /* T-015 窄屏四按钮单行不挤压（时钟历史 / 钥匙 / 新对话 / 抽屉） */
+    @media (max-width: 360px) {
+      .ai-topbar {
+        padding-left: 10px;
+        padding-right: 10px;
+        gap: 4px;
+      }
+      .ai-topbar-left {
+        gap: 4px;
+      }
+      .ai-topbar-actions {
+        gap: 4px;
+      }
+      .ai-topbar .icon-disc {
+        width: 32px;
+        height: 32px;
+        min-width: 32px;
+      }
+      .ai-top-btn {
+        padding: 0 7px;
+        font-size: 10.5px;
+      }
+    }
+    /* T-015 轻量 Markdown 排版（流式与历史共用，Mossy Spoon 浅/深色自适应） */
+    .ai-markdown { white-space: normal; }
+    .ai-markdown .ai-md-p {
+      margin: 0 0 7px;
+      line-height: 1.55;
+    }
+    .ai-markdown .ai-md-p:last-child { margin-bottom: 0; }
+    .ai-markdown .ai-md-heading {
+      margin: 6px 0 5px;
+      font-weight: 700;
+      line-height: 1.35;
+      color: var(--color-forest);
+    }
+    .ai-markdown .ai-md-heading:first-child { margin-top: 0; }
+    .ai-markdown .ai-md-h1,
+    .ai-markdown .ai-md-h2,
+    .ai-markdown .ai-md-h3 { font-size: 14.5px; }
+    .ai-markdown .ai-md-h4 { font-size: 13.5px; }
+    .ai-markdown .ai-md-list {
+      margin: 4px 0 7px;
+      padding-left: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .ai-markdown .ai-md-li { line-height: 1.5; }
+    .ai-markdown .ai-md-rule {
+      border: none;
+      border-top: 1.5px solid var(--color-border-lip);
+      margin: 8px 0;
+    }
+    .ai-markdown .ai-md-code {
+      padding: 1px 5px;
+      border-radius: 6px;
+      background: var(--color-track);
+      color: var(--color-ink);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.92em;
+    }
+    .ai-markdown strong { font-weight: 700; color: var(--color-ink); }
+    .ai-markdown em { font-style: italic; }
+    /* 推理折叠区（仅本次请求存在 reasoning 时显示，绝不混入正文） */
+    .ai-reasoning {
+      margin-bottom: 7px;
+      border: 1.5px solid var(--color-border-lip);
+      border-radius: 12px;
+      background: var(--color-canvas);
+      overflow: hidden;
+    }
+    .ai-reasoning-toggle {
+      width: 100%;
+      border: none;
+      background: transparent;
+      padding: 6px 10px;
+      text-align: left;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--color-ink-secondary);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .ai-reasoning-toggle::after {
+      content: "▾";
+      font-size: 10px;
+      color: var(--color-ink-tertiary);
+    }
+    .ai-reasoning.is-open .ai-reasoning-toggle::after { content: "▴"; }
+    .ai-reasoning-body {
+      padding: 0 10px 7px;
+      font-size: 11px;
+      line-height: 1.5;
+      color: var(--color-ink-tertiary);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    /* 未配置 AI 接口引导卡 */
+    .ai-config-guide {
+      flex-shrink: 0;
+      margin: 6px 14px 0;
+      padding: 8px 10px;
+      border-radius: 14px;
+      border: 1.5px solid var(--color-apricot);
+      background: var(--color-apricot-soft);
+      color: var(--color-apricot-ink);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1.4;
+    }
+    .ai-config-guide-icon {
+      display: inline-grid;
+      place-items: center;
+      flex-shrink: 0;
+      color: var(--color-apricot-ink);
+    }
+    .ai-config-guide-text { flex: 1; min-width: 0; }
+    .ai-config-guide-btn {
+      flex-shrink: 0;
+      min-height: 30px;
+      padding: 0 10px;
+      border-radius: 999px;
+      border: 1.5px solid var(--color-apricot);
+      background: var(--color-card);
+      color: var(--color-forest);
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    /* 历史会话抽屉 */
+    .ai-history-panel {
+      position: absolute;
+      inset: 0;
+      z-index: 40;
+      display: flex;
+    }
+    .ai-history-backdrop {
+      position: absolute;
+      inset: 0;
+      background: rgba(20, 28, 22, 0.34);
+    }
+    .ai-history-sheet {
+      position: relative;
+      margin-left: auto;
+      width: min(86%, 320px);
+      height: 100%;
+      box-sizing: border-box;
+      background: var(--color-canvas);
+      border-left: 1.5px solid var(--color-border-lip);
+      display: flex;
+      flex-direction: column;
+      padding: calc(12px + env(safe-area-inset-top, 0px)) 12px
+        calc(12px + env(safe-area-inset-bottom, 0px));
+      gap: 8px;
+    }
+    .ai-history-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ai-history-title {
+      margin: 0;
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--color-forest);
+    }
+    .ai-history-notice {
+      padding: 6px 8px;
+      border-radius: 10px;
+      background: var(--color-sage-soft);
+      border: 1px solid var(--color-border);
+      font-size: 11px;
+      color: var(--color-ink-secondary);
+      line-height: 1.4;
+    }
+    .ai-history-list {
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .ai-history-item {
+      display: flex;
+      align-items: stretch;
+      gap: 6px;
+      padding: 8px;
+      border-radius: 14px;
+      border: 1.5px solid var(--color-border);
+      background: var(--color-card);
+      box-shadow: 0 2px 0 var(--color-lip);
+    }
+    .ai-history-item.is-active {
+      border-color: var(--color-forest);
+      background: var(--color-sage-soft);
+    }
+    .ai-history-main {
+      flex: 1;
+      min-width: 0;
+      border: none;
+      background: transparent;
+      padding: 0;
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      cursor: pointer;
+      color: var(--color-ink);
+    }
+    .ai-history-item-title {
+      font-size: 12.5px;
+      font-weight: 700;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ai-history-item-meta {
+      font-size: 10.5px;
+      color: var(--color-ink-tertiary);
+    }
+    .ai-history-delete {
+      flex-shrink: 0;
+      align-self: center;
+      min-height: 30px;
+      padding: 0 8px;
+      border-radius: 999px;
+      border: 1.5px solid var(--color-border);
+      background: var(--color-canvas);
+      color: var(--color-danger);
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .ai-history-empty {
+      padding: 24px 8px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--color-ink-tertiary);
     }
     .ai-key-btn {
       position: relative;
@@ -1173,7 +1423,6 @@
       display: flex;
       flex-direction: column;
       gap: 12px;
-      scroll-behavior: smooth;
       scrollbar-width: none;
     }
     .ai-messages::-webkit-scrollbar { width: 0; height: 0; }
@@ -2167,8 +2416,8 @@
     }
     #modalWheelWinner .wl-winner-actions .lip-btn-primary,
     #modalWheelWinner .wl-winner-actions .lip-btn-secondary {
-      min-height: 52px;
-      font-size: 15px;
+      min-height: 44px;
+      font-size: 14px;
       border-radius: var(--radius-card);
     }
     #modalWheelWinner .wl-winner-aux {
@@ -4640,7 +4889,26 @@
       font-weight: 700 !important;
     }
 
-    /* 主题瞬切：跳过过渡动画，避免整页重绘风暴（已移除整屏掀页快照转场）。 */
+    /* 动效 #5：Mossy Spoon 斜角掀页昼夜切换（纯根快照 260ms，不引入逐元素颜色/阴影过渡） */
+    ::view-transition-old(root),
+    ::view-transition-new(root) {
+      animation: none;
+      mix-blend-mode: normal;
+    }
+    ::view-transition-new(root) {
+      animation: pagePeelReveal 260ms cubic-bezier(0.4, 0, 0.2, 1) both;
+    }
+    @keyframes pagePeelReveal {
+      from { clip-path: polygon(0 0, 0 0, 0 0); }
+      50%  { clip-path: polygon(0 0, 145% 0, 0 145%); }
+      to   { clip-path: polygon(0 0, 220% 0, 0 220%); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      ::view-transition-old(root),
+      ::view-transition-new(root) {
+        animation: none !important;
+      }
+    }
 
     /* =========================================================================
        M2（VAN-263）App Shell 外壳：冲突条 / 抽屉 / 顶栏 / Dock 弹簧片
@@ -5116,18 +5384,23 @@
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 8px;
     }
-    .m4-foot .lip-btn-primary,
+    /* T-015 按钮字号回调：主按钮 14px / 次按钮与危险按钮 13.5px，高度 44px；详情底栏 46px / 14px */
+    .m4-foot .lip-btn-primary {
+      min-height: 44px;
+      font-size: 14px;
+      padding: 0 12px;
+    }
     .m4-foot .lip-btn-secondary,
     .m4-foot .lip-btn-danger {
-      min-height: 52px;
-      font-size: 15px;
+      min-height: 44px;
+      font-size: 13.5px;
       padding: 0 12px;
     }
     .m4-detail-foot .lip-btn-primary,
     .m4-detail-foot .lip-btn-secondary,
     .m4-detail-foot .lip-btn-danger {
-      min-height: 54px;
-      font-size: 16px;
+      min-height: 46px;
+      font-size: 14px;
     }
     .m4-section {
       display: flex;
@@ -7854,6 +8127,38 @@
     .tool-tile .m5-state-chip { border-color: transparent; }
     .tool-tile .m5-state-chip.tone-good { background: var(--color-card); color: var(--color-forest); }
     .tool-tile .m5-state-chip.tone-muted { background: var(--color-canvas); color: var(--color-ink-tertiary); }
+    /* T-015 厨具墙末尾虚线「+ 添加厨房工具」卡片（Mossy Spoon 虚线） */
+    .tool-add-tile {
+      aspect-ratio: 1 / 0.88;
+      padding: 13px;
+      border-radius: 18px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      text-align: center;
+      background: var(--color-card);
+      border: var(--border-w) dashed var(--color-border);
+      box-shadow: none;
+      color: var(--color-ink-secondary);
+      cursor: pointer;
+    }
+    .tool-add-tile:active {
+      transform: translateY(1px);
+      box-shadow: none;
+    }
+    .tool-add-plus {
+      font-size: 22px;
+      line-height: 1;
+      font-weight: 700;
+      color: var(--color-forest);
+    }
+    .tool-add-label {
+      font-size: 11.5px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
     .tool-edit-btn {
       position: absolute;
       top: 7px;
@@ -8977,7 +9282,7 @@
           </div>
         </div>
       </div>
-      <div class="drawer-foot">陈饱饱饭桌 v3.0.1 · 数据安全存于本机</div>
+      <div class="drawer-foot">陈饱饱饭桌 v3.0.2 · 数据安全存于本机</div>
     </aside>
 
     <!-- 桌面端收敛侧边栏：4 主模块 + 5 独立子页 + 主题切换 -->
@@ -9366,6 +9671,9 @@
               <h1 class="ai-title">厨房小搭</h1>
             </div>
             <div class="ai-topbar-actions">
+              <button type="button" class="icon-disc" id="aiHistoryBtn" aria-label="历史会话">
+                <span data-dafan-icon="clock" data-dafan-icon-size="17" aria-hidden="true"></span>
+              </button>
               <button type="button" class="icon-disc ai-key-btn" id="aiKeyBtn" aria-label="模型与密钥设置">
                 <span data-dafan-icon="key" data-dafan-icon-size="17" aria-hidden="true"></span>
                 <span class="ai-key-dot hidden" id="aiKeyDot" aria-hidden="true"></span>
@@ -9376,6 +9684,11 @@
               </button>
             </div>
           </header>
+          <div id="aiConfigGuide" class="ai-config-guide hidden" role="status">
+            <span class="ai-config-guide-icon" data-dafan-icon="key" data-dafan-icon-size="15" aria-hidden="true"></span>
+            <span class="ai-config-guide-text">还没配置 AI 接口，请先点右上角钥匙填写密钥和模型</span>
+            <button type="button" id="aiConfigGuideBtn" class="ai-config-guide-btn">去配置 AI 接口</button>
+          </div>
           <div class="ai-messages" id="aiMessages"></div>
           <div class="ai-input-dock" id="aiInputDock">
             <div class="ai-pending-row hidden" id="aiPendingRow"></div>
@@ -9386,6 +9699,19 @@
               <input type="file" id="aiImageInput" accept="image/jpeg,image/png,image/webp" class="hidden" />
               <textarea id="aiInput" class="ai-textarea" rows="1" placeholder="问问小搭，或粘贴菜谱、好店…"></textarea>
               <button type="button" class="ai-send-btn" id="aiSendBtn" aria-label="发送">↑</button>
+            </div>
+          </div>
+          <div id="aiHistoryPanel" class="ai-history-panel hidden" role="dialog" aria-label="历史会话">
+            <div class="ai-history-backdrop" id="aiHistoryBackdrop"></div>
+            <div class="ai-history-sheet">
+              <div class="ai-history-head">
+                <h2 class="ai-history-title">历史会话</h2>
+                <button type="button" class="lip-icon-btn" id="aiHistoryCloseBtn" aria-label="关闭历史会话">
+                  <span data-dafan-icon="close" data-dafan-icon-size="16" aria-hidden="true"></span>
+                </button>
+              </div>
+              <div id="aiHistoryNotice" class="ai-history-notice hidden" role="status"></div>
+              <div id="aiHistoryList" class="ai-history-list"></div>
             </div>
           </div>
         </div>
@@ -10031,7 +10357,7 @@
             <div class="m4-grid-2">
               <div class="m4-field">
                 <label class="m4-label" for="formToolIcon">设备图标</label>
-                <select id="formToolIcon" class="m4-select">
+                <select id="formToolIcon" class="m4-select" onchange="syncToolFormCustomInputs()">
                   <option value="🍲">🍲 炖锅 / 砂锅</option>
                   <option value="🍳">🍳 平底煎锅 / 炒锅</option>
                   <option value="♨">♨ 电烤箱 / 空气炸锅</option>
@@ -10039,17 +10365,31 @@
                   <option value="🍚">🍚 智能电饭煲</option>
                   <option value="🥟">🥟 多层蒸锅 / 蒸箱</option>
                   <option value="🥣">🥣 搅拌碗 / 打蛋器</option>
+                  <option value="📻">📻 微波炉</option>
+                  <option value="🫕">🫕 高压锅</option>
+                  <option value="🫖">🫖 养生壶 / 电水壶</option>
+                  <option value="🥛">🥛 豆浆机</option>
+                  <option value="☕">☕ 咖啡机</option>
+                  <option value="🔌">🔌 电磁炉</option>
+                  <option value="🔥">🔥 烤箱</option>
+                  <option value="🧋">🧋 料理棒</option>
+                  <option value="__custom__">✏️ 自定义图标…</option>
                 </select>
+                <input type="text" id="formToolIconInput" maxlength="16" placeholder="手输图标/符号（最多16字，不含空格）" class="m4-input hidden mt-1.5" />
               </div>
               <div class="m4-field">
                 <label class="m4-label" for="formToolCategory">功能分类</label>
-                <select id="formToolCategory" class="m4-select">
+                <select id="formToolCategory" class="m4-select" onchange="syncToolFormCustomInputs()">
                   <option value="慢炖">慢炖类</option>
                   <option value="快炒">快炒类</option>
                   <option value="烘烤">烘烤类</option>
                   <option value="蒸制">蒸制类</option>
                   <option value="料理">料理调配</option>
+                  <option value="加热">加热类</option>
+                  <option value="饮品">饮品小家电</option>
+                  <option value="__custom__">✏️ 自定义分类…</option>
                 </select>
+                <input type="text" id="formToolCategoryInput" maxlength="12" placeholder="手输分类名（最多12字）" class="m4-input hidden mt-1.5" />
               </div>
             </div>
             <div class="m4-field">
@@ -10725,7 +11065,10 @@
                 <option value="主食粮油">主食粮油</option>
                 <option value="调味">调味</option>
                 <option value="其他">其他</option>
+                <option value="__custom__">＋ 自定义分类…</option>
               </select>
+              <input type="text" id="formIngCategoryCustom" maxlength="12" list="ingredientCustomCategoryList" placeholder="输入自定义分类名（1–12字）" class="m4-input hidden mt-1.5" />
+              <datalist id="ingredientCustomCategoryList"></datalist>
             </div>
             <div class="m4-field">
               <label class="m4-label" for="formIngIcon">食材图标</label>
@@ -11036,11 +11379,11 @@
             <label class="m4-label" for="formShopCategory">分类</label>
             <div id="shopCategoryPills" class="flex flex-wrap gap-1.5 mb-1.5">
               <button type="button" class="pill-btn active py-1 px-2.5 text-[11px]" data-shop-cat="蔬菜" onclick="selectShopCategoryPill(this, '蔬菜')">鲜蔬菌菇</button>
-              <button type="button" class="pill-btn py-1 px-2.5 text-[11px]" data-shop-cat="肉禽" onclick="selectShopCategoryPill(this, '肉禽')">肉禽蛋奶</button>
+              <button type="button" class="pill-btn py-1 px-2.5 text-[11px]" data-shop-cat="肉禽" onclick="selectShopCategoryPill(this, '肉禽', '肉禽蛋奶')">肉禽蛋奶</button>
               <button type="button" class="pill-btn py-1 px-2.5 text-[11px]" data-shop-cat="主食粮油" onclick="selectShopCategoryPill(this, '主食粮油')">粮油调味</button>
               <button type="button" class="pill-btn py-1 px-2.5 text-[11px]" data-shop-cat="其他" onclick="selectShopCategoryPill(this, '其他')">日常补货</button>
             </div>
-            <select id="formShopCategory" class="m4-select" onchange="syncShopCategoryPillsFromSelect()">
+            <select id="formShopCategory" class="m4-select" onchange="BentoModal.onShoppingCategoryChange(this)">
               <option value="蔬菜">蔬菜</option>
               <option value="肉禽">肉禽</option>
               <option value="水产">水产</option>
@@ -11048,7 +11391,10 @@
               <option value="主食粮油">主食粮油</option>
               <option value="调味">调味</option>
               <option value="其他">其他</option>
+              <option value="__custom__">＋ 自定义分类…</option>
             </select>
+            <input type="text" id="formShopCategoryCustom" maxlength="12" list="shoppingCustomCategoryList" placeholder="输入自定义分类名（1–12字）" class="m4-input hidden mt-1.5" />
+            <datalist id="shoppingCustomCategoryList"></datalist>
           </div>
           </div>
           <div class="m4-foot">
@@ -13184,6 +13530,12 @@
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
         const active = document.activeElement;
+        // T-015：焦点落在弹窗容器（tabindex=-1）时，Tab 进入首个控件、Shift+Tab 跳到末个控件
+        if (active === modalEl) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+          return;
+        }
         if (!modalEl.contains(active)) {
           event.preventDefault();
           (event.shiftKey ? last : first).focus();
@@ -13388,6 +13740,8 @@
         if (modalEl) {
           const baseZ = 130 + (this.modalStack.length * 10);
           modalEl.style.zIndex = baseZ;
+          // 弹窗主体可编程聚焦（无键盘弹出）：把无障碍焦点落在容器而非首个输入框
+          modalEl.setAttribute('tabindex', '-1');
           // 每次重新打开详情都重置入场动画状态：
           // 有形变源 → is-morphing（压掉 CSS modalPop，交给 WAAPI）；
           // 无形变源/原地刷新 → 清掉两个类，让 CSS modalPop 正常接管。
@@ -13481,9 +13835,10 @@
           this.playModalOpenAnimation(modalEl, morphOrigin);
         }
 
-        // 聚焦首个输入控件，提升无障碍与键盘体验。
-        // 50ms 内用户可能已关闭弹窗/又叠开了别的弹窗或独立浮层：必须重新校验可见性与栈顶，
-        // 否则焦点会被抢进已隐藏的容器或被下层弹窗吞掉。
+        // T-015 取消打开弹窗自动聚焦首个输入（避免自动弹软键盘）：
+        // 无障碍焦点落到弹窗容器（preventScroll: true），Tab 由 trapFocus 从容器进入首个可聚焦控件。
+        // 50ms 内用户可能已关闭弹窗/叠开别的弹窗/已主动点击某个输入框：重新校验可见性与栈顶，
+        // 若用户已主动聚焦弹窗内控件，绝不把焦点抢回容器。
         setTimeout(() => {
           if (!modalEl || modalEl.classList.contains('hidden')) return;
           if (this.getTop()?.name !== modalName) return;
@@ -13495,21 +13850,24 @@
             const overlay = document.getElementById(overlayId);
             if (overlay && !overlay.classList.contains('hidden')) return;
           }
-          // 必须用 focusableElementsIn 过滤掉 .hidden / inert / aria-hidden 容器内的控件：
-          // 例如 recipeForm 里隐藏的 AI 快填面板 textarea 在 DOM 顺序上早于可见输入框，
-          // 直接 querySelector 会命中隐藏控件导致 focusIfVisible 静默失败、焦点留在弹窗外。
-          const focusables = this.focusableElementsIn(modalEl);
-          const firstInteractive =
-            focusables.find((el) => el.matches('input:not([type="hidden"]), select, textarea')) ||
-            focusables.find(
-              (el) =>
-                el.matches('button:not([disabled])') &&
-                el.getAttribute('title') !== '10分钟后再提醒' &&
-                el.getAttribute('title') !== '关闭' &&
-                el.getAttribute('aria-label') !== '关闭'
-            ) ||
-            focusables[0];
-          focusIfVisible(firstInteractive);
+          const active = document.activeElement;
+          if (
+            active &&
+            active !== modalEl &&
+            modalEl.contains(active) &&
+            active.matches?.(
+              'input:not([type="hidden"]), textarea, select, button, a[href], [contenteditable="true"], [tabindex]:not([tabindex="-1"])'
+            )
+          ) {
+            return;
+          }
+          try {
+            modalEl.focus?.({ preventScroll: true });
+          } catch (e) {
+            try {
+              modalEl.focus?.();
+            } catch (e2) {}
+          }
         }, 50);
 
         return true;
@@ -15621,10 +15979,29 @@
       setupShoppingForm(payload) {
         const form = document.querySelector('#modalShoppingForm form');
         if (form) form.reset();
+        const shopCategorySelect = document.getElementById('formShopCategory');
+        if (shopCategorySelect) {
+          Array.from(shopCategorySelect.options)
+            .filter((option) => option.dataset && option.dataset.storedValue === 'true')
+            .forEach((option) => option.remove());
+          shopCategorySelect.dataset.quickGroup = '';
+          shopCategorySelect.dataset.userTouched = 'false';
+        }
+        const shopCustomInput = document.getElementById('formShopCategoryCustom');
+        if (shopCustomInput) {
+          shopCustomInput.value = '';
+          shopCustomInput.classList.add('hidden');
+        }
         const item =
           typeof payload === 'string'
             ? BentoService.shopping.getById(payload)
             : (payload && payload.id ? payload : null);
+        fillCustomCategoryDatalist(
+          'shoppingCustomCategoryList',
+          collectCustomIngredientCategoryCandidates(
+            item && item.category ? [item.category] : []
+          )
+        );
         const idField = document.getElementById('formShopId');
         const titleEl = document.querySelector('#modalShoppingForm h3');
         const submitBtn = document.querySelector('#modalShoppingForm button[type="submit"]');
@@ -15661,8 +16038,15 @@
           if (titleEl) titleEl.innerText = '编辑待买清单项';
           if (submitBtn) submitBtn.innerText = '保存修改';
           document.getElementById('formShopName').value = item.name || '';
-          const category = String(item.category || '其他').trim();
-          document.getElementById('formShopCategory').value = INGREDIENT_CATEGORIES.includes(category) ? category : '其他';
+          const category = String(item.category || '其他').trim() || '其他';
+          if (shopCategorySelect) {
+            if (!INGREDIENT_CATEGORIES.includes(category)) {
+              ensureCustomSelectOption(shopCategorySelect, category);
+            }
+            shopCategorySelect.value = category;
+            shopCategorySelect.dataset.quickGroup = '';
+            shopCategorySelect.dataset.userTouched = 'true';
+          }
           const amtText = String(item.amount || '').trim();
           if (item.quantity != null && item.unit) {
             if (qtyEl) qtyEl.value = String(item.quantity);
@@ -15686,7 +16070,11 @@
           if (idField) idField.value = '';
           if (titleEl) titleEl.innerText = '添加待买食材';
           if (submitBtn) submitBtn.innerText = '加入清单';
-          document.getElementById('formShopCategory').value = '蔬菜';
+          if (shopCategorySelect) {
+            shopCategorySelect.value = '蔬菜';
+            shopCategorySelect.dataset.quickGroup = '';
+            shopCategorySelect.dataset.userTouched = 'false';
+          }
           if (qtyEl) qtyEl.value = '1';
           if (unitEl) unitEl.value = 'PORTION';
           document.getElementById('formShopAmount').value = '1份';
@@ -15695,7 +16083,15 @@
             if (savedDraft.name != null) document.getElementById('formShopName').value = savedDraft.name;
             if (savedDraft.qty != null && qtyEl) qtyEl.value = savedDraft.qty;
             if (savedDraft.unit != null && unitEl) unitEl.value = savedDraft.unit;
-            if (savedDraft.category != null) document.getElementById('formShopCategory').value = savedDraft.category;
+            if (savedDraft.category != null && shopCategorySelect) {
+              const draftCategory = String(savedDraft.category || '').trim();
+              if (draftCategory) {
+                if (!INGREDIENT_CATEGORIES.includes(draftCategory)) {
+                  ensureCustomSelectOption(shopCategorySelect, draftCategory);
+                }
+                shopCategorySelect.value = draftCategory;
+              }
+            }
             if (banner) banner.classList.remove('hidden');
           }
           window.__skipNextShopDraftRestore = false;
@@ -15705,10 +16101,28 @@
         bindShopDraftListeners();
       },
 
-      // 11. 🍳 厨房工具表单装配（含编辑态内联二段删）
+      // 11. 🍳 厨房工具表单装配（含编辑态内联二段删 + 自定义图标/分类回填与复位）
       setupToolForm(payload) {
         const form = document.querySelector('#modalToolForm form');
         if (form) form.reset();
+        // 清理上一轮动态补齐的临时 option，保证新建/编辑切换时干净复位
+        ['formToolIcon', 'formToolCategory', 'formToolStatus'].forEach((selectId) => {
+          const select = document.getElementById(selectId);
+          if (!select) return;
+          Array.from(select.options)
+            .filter((option) => option.dataset && option.dataset.storedValue === 'true')
+            .forEach((option) => option.remove());
+        });
+        const iconInput = document.getElementById('formToolIconInput');
+        if (iconInput) {
+          iconInput.value = '';
+          iconInput.classList.add('hidden');
+        }
+        const categoryInput = document.getElementById('formToolCategoryInput');
+        if (categoryInput) {
+          categoryInput.value = '';
+          categoryInput.classList.add('hidden');
+        }
         const tool =
           typeof payload === 'string'
             ? BentoService.tools.getById(payload)
@@ -15728,8 +16142,27 @@
           if (submitBtn) submitBtn.innerText = '保存修改';
           document.getElementById('formToolName').value = tool.name || '';
           const iconValue = sanitizeIconText(tool.icon, DEFAULT_TOOL_ICON);
-          selectStoredValue('formToolIcon', iconValue);
-          selectStoredValue('formToolCategory', tool.category);
+          const iconSelect = document.getElementById('formToolIcon');
+          if (iconSelect) {
+            const isPresetIcon = Array.from(iconSelect.options).some(
+              (option) => option.value !== '__custom__' && option.value === iconValue
+            );
+            if (!isPresetIcon) ensureSelectOption(iconSelect, iconValue, `✏️ ${iconValue}`);
+            iconSelect.value = iconValue;
+          }
+          const categoryValue = String(tool.category == null ? '' : tool.category).trim();
+          const categorySelect = document.getElementById('formToolCategory');
+          if (categorySelect) {
+            if (!categoryValue) {
+              categorySelect.value = '慢炖';
+            } else {
+              const isPresetCategory = Array.from(categorySelect.options).some(
+                (option) => option.value !== '__custom__' && option.value === categoryValue
+              );
+              if (!isPresetCategory) ensureSelectOption(categorySelect, categoryValue, categoryValue);
+              categorySelect.value = categoryValue;
+            }
+          }
           selectStoredValue('formToolStatus', tool.status);
           document.getElementById('formToolNotes').value = tool.notes || '';
         } else {
@@ -15739,6 +16172,7 @@
           document.getElementById('formToolIcon').value = DEFAULT_TOOL_ICON;
           document.getElementById('formToolCategory').value = '慢炖';
           document.getElementById('formToolStatus').value = '状态良好';
+          document.getElementById('formToolNotes').value = '';
         }
       },
 
@@ -16113,7 +16547,22 @@
       setupIngredientForm(payload) {
         const form = document.querySelector('#modalIngredientForm form');
         if (form) form.reset();
+        const ingCategorySelect = document.getElementById('formIngCategory');
+        if (ingCategorySelect) {
+          Array.from(ingCategorySelect.options)
+            .filter((option) => option.dataset && option.dataset.storedValue === 'true')
+            .forEach((option) => option.remove());
+        }
+        const ingCustomCategoryInput = document.getElementById('formIngCategoryCustom');
+        if (ingCustomCategoryInput) {
+          ingCustomCategoryInput.value = '';
+          ingCustomCategoryInput.classList.add('hidden');
+        }
         const item = typeof payload === 'string' ? BentoService.pantry.getById(payload) : (payload && payload.id ? payload : null);
+        fillCustomCategoryDatalist(
+          'ingredientCustomCategoryList',
+          collectCustomIngredientCategoryCandidates(item && item.category ? [item.category] : [])
+        );
         const idField = document.getElementById('formIngId');
         const titleEl = document.querySelector('#modalIngredientForm h3');
         const submitBtn = document.getElementById('formIngSubmitBtn');
@@ -16136,13 +16585,19 @@
           if (titleEl) titleEl.innerText = '编辑冰箱食材档案';
           if (submitBtn) submitBtn.innerText = '保存修改';
           document.getElementById('formIngName').value = item.name || '';
-          const category = String(item.category || '其他').trim();
-          document.getElementById('formIngCategory').value = INGREDIENT_CATEGORIES.includes(category) ? category : '其他';
+          const category = String(item.category || '其他').trim() || '其他';
+          if (ingCategorySelect) {
+            if (!INGREDIENT_CATEGORIES.includes(category)) {
+              ensureCustomSelectOption(ingCategorySelect, category);
+            }
+            ingCategorySelect.value = category;
+          }
+          const selectedCategory = ingCategorySelect ? ingCategorySelect.value : category;
           const iconField = document.getElementById('formIngIcon');
           iconField.dataset.manual = 'true';
           const iconValue = sanitizeIconText(
             item.explicitIcon || item.icon,
-            INGREDIENT_DEFAULT_ICONS[document.getElementById('formIngCategory').value]
+            INGREDIENT_DEFAULT_ICONS[selectedCategory] || '🧺'
           );
           if (!Array.from(iconField.options).some((option) => option.value === iconValue)) {
             const option = document.createElement('option');
@@ -16160,6 +16615,12 @@
           document.getElementById('formIngPurchaseDate').value = item.purchaseDate || '';
           document.getElementById('formIngExpireDate').value = item.expireDate || '';
           document.getElementById('formIngExpireDays').value = '';
+          if (modalEl) {
+            // T-015 编辑提交按初始值比对：只有用户实际修改才提交批次元数据字段
+            modalEl.dataset.initialLocation = String(item.storageLocation ?? '');
+            modalEl.dataset.initialPurchaseDate = String(item.purchaseDate ?? '');
+            modalEl.dataset.initialExpireDate = String(item.expireDate ?? '');
+          }
         } else {
           if (idField) idField.value = '';
           if (titleEl) titleEl.innerText = '录入生鲜食材到冰箱';
@@ -16167,6 +16628,11 @@
           document.getElementById('formIngStockNum').value = '500';
           document.getElementById('formIngStockUnit').value = 'g';
           document.getElementById('formIngExpireDays').value = '';
+          if (modalEl) {
+            modalEl.dataset.initialLocation = '';
+            modalEl.dataset.initialPurchaseDate = '';
+            modalEl.dataset.initialExpireDate = '';
+          }
           const iconField = document.getElementById('formIngIcon');
           iconField.dataset.manual = '';
           iconField.dataset.initialIcon = '';
@@ -16176,7 +16642,15 @@
           const savedDraft = window.DafanFormDrafts?.get?.(draftKey);
           if (savedDraft && typeof savedDraft === 'object' && Object.keys(savedDraft).length > 0 && !window.__skipNextIngDraftRestore) {
             if (savedDraft.name != null) document.getElementById('formIngName').value = savedDraft.name;
-            if (savedDraft.category != null) document.getElementById('formIngCategory').value = savedDraft.category;
+            if (savedDraft.category != null && ingCategorySelect) {
+              const draftCategory = String(savedDraft.category || '').trim();
+              if (draftCategory) {
+                if (!INGREDIENT_CATEGORIES.includes(draftCategory)) {
+                  ensureCustomSelectOption(ingCategorySelect, draftCategory);
+                }
+                ingCategorySelect.value = draftCategory;
+              }
+            }
             if (savedDraft.stock != null) document.getElementById('formIngStockNum').value = savedDraft.stock;
             if (savedDraft.unit != null) document.getElementById('formIngStockUnit').value = savedDraft.unit;
             if (savedDraft.expireDays != null) document.getElementById('formIngExpireDays').value = savedDraft.expireDays;
@@ -16187,11 +16661,43 @@
         bindIngDraftListeners();
       },
 
-      /** 分类切换：仅当用户未手动改过图标时联动该分类默认图标 */
+      /** 分类切换：支持自定义分类输入；仅当用户未手动改过图标时联动该分类默认图标 */
       onIngredientCategoryChange(category) {
+        const customInput = document.getElementById('formIngCategoryCustom');
+        if (customInput) {
+          const isCustom = category === '__custom__';
+          customInput.classList.toggle('hidden', !isCustom);
+          if (!isCustom) {
+            customInput.value = '';
+          } else {
+            fillCustomCategoryDatalist(
+              'ingredientCustomCategoryList',
+              collectCustomIngredientCategoryCandidates()
+            );
+          }
+        }
         const iconField = document.getElementById('formIngIcon');
         if (!iconField || iconField.dataset.manual === 'true') return;
-        iconField.value = INGREDIENT_DEFAULT_ICONS[category] || INGREDIENT_DEFAULT_ICONS['其他'];
+        iconField.value = INGREDIENT_DEFAULT_ICONS[category] || '🧺';
+      },
+
+      /** 待买分类下拉：手动改选后标记 userTouched，展示/清理自定义分类输入 */
+      onShoppingCategoryChange(select) {
+        if (select) select.dataset.userTouched = 'true';
+        const customInput = document.getElementById('formShopCategoryCustom');
+        const isCustom = Boolean(select && select.value === '__custom__');
+        if (customInput) {
+          customInput.classList.toggle('hidden', !isCustom);
+          if (!isCustom) {
+            customInput.value = '';
+          } else {
+            fillCustomCategoryDatalist(
+              'shoppingCustomCategoryList',
+              collectCustomIngredientCategoryCandidates()
+            );
+          }
+        }
+        syncShopCategoryPillsFromSelect();
       },
 
       // 真实提交由 adapter 接管（handleIngredientFormSubmit）；这里保留同名方法作为
@@ -16199,7 +16705,12 @@
       handleIngredientFormSubmit(e) {
         e.preventDefault();
         const name = document.getElementById('formIngName').value.trim();
-        const category = document.getElementById('formIngCategory').value;
+        const categoryResolved = resolveIngredientCategoryForSubmit();
+        if (categoryResolved.error) {
+          showToast(categoryResolved.error, 'warning');
+          return;
+        }
+        const category = categoryResolved.category;
         const storageLocation = document.getElementById('formIngLocation').value;
         const stockNum = Number(document.getElementById('formIngStockNum').value);
         const unit = document.getElementById('formIngStockUnit').value || '份';
@@ -16224,6 +16735,7 @@
         if (id) payload.id = id;
         Promise.resolve(BentoService.pantry.save(payload))
           .then(() => {
+            rememberCustomIngredientCategory(category);
             const dk = document.getElementById('modalIngredientForm')?.dataset.draftKey;
             if (dk) window.DafanFormDrafts?.clear?.(dk);
             syncUtensilsDraftDot();
@@ -16298,7 +16810,12 @@
         e.preventDefault();
         const id = document.getElementById('formShopId')?.value.trim() || '';
         const name = document.getElementById('formShopName').value.trim();
-        const category = document.getElementById('formShopCategory').value;
+        const categoryResolved = resolveShopCategoryForSubmit(name, Boolean(id));
+        if (categoryResolved.error) {
+          showToast(categoryResolved.error, 'warning');
+          return;
+        }
+        const category = categoryResolved.category;
         const amount = document.getElementById('formShopAmount').value.trim() || '1份';
         // 规格能无损解析为「数量 + 标准单位」时写结构化字段，否则整段保留自由规格原文
         const parseAmount = (text) => {
@@ -16334,6 +16851,7 @@
           : BentoService.shopping.add({ name, amount, category, isChecked: false, source: '手动备忘', sourceType: 'MANUAL' });
         Promise.resolve(save)
           .then((created) => {
+            rememberCustomIngredientCategory(category);
             const dk = document.getElementById('modalShoppingForm')?.dataset.draftKey;
             if (dk) window.DafanFormDrafts?.clear?.(dk);
             if (!id && created && created.id) window.__v3LastAddedShopId = created.id;
@@ -16381,6 +16899,125 @@
       调味: '🧂',
       其他: '📦'
     };
+    // T-015 名称推断（与后端 NAME_RULES 同序）：肉禽蛋奶快捷胶囊按品名合理区分（牛奶/鸡蛋不硬写肉禽）
+    const INGREDIENT_NAME_INFER_RULES = [
+      ['其他', ['牛油果', '苹果', '香蕉', '葡萄', '橙', '柚', '水果']],
+      ['调味', ['盐', '糖', '酱', '醋', '料酒', '蚝油', '胡椒', '花椒', '味精', '鸡精', '香料', '调味', '葱', '姜', '蒜']],
+      ['蔬菜', ['土豆', '玉米', '毛豆', '豌豆', '豆角', '四季豆', '黄豆芽', '绿豆芽']],
+      ['蛋奶豆制', ['蛋', '奶', '乳', '豆腐', '豆浆', '豆干', '腐竹', '奶酪', '黄油', '酸奶', '豆']],
+      ['水产', ['虾', '蟹', '鱼', '贝', '蛤', '鱿', '鲍', '海参', '海带', '紫菜', '花甲']],
+      ['肉禽', ['排骨', '猪', '牛', '羊', '鸡', '鸭', '鹅', '火腿', '香肠', '培根', '肉']],
+      ['主食粮油', ['大米', '糯米', '米', '面', '粉', '馒头', '燕麦', '杂粮', '挂面', '面包', '食用油', '淀粉']],
+      ['蔬菜', ['菜', '瓜', '茄', '菇', '菌', '笋', '萝卜', '椒', '番茄', '西红柿']]
+    ];
+    function inferIngredientCategoryByName(name) {
+      const text = name == null ? '' : String(name).trim();
+      if (!text) return null;
+      for (const [category, keywords] of INGREDIENT_NAME_INFER_RULES) {
+        if (keywords.some((keyword) => text.includes(keyword))) return category;
+      }
+      return null;
+    }
+    function ensureCustomSelectOption(select, value) {
+      if (!select) return;
+      const raw = value == null ? '' : String(value).trim();
+      if (!raw) return;
+      if (Array.from(select.options).some((option) => option.value === raw)) return;
+      ensureSelectOption(select, raw, raw);
+    }
+    // 自定义分类输入候选：以现有业务记录（冰箱/待买）派生为主，localStorage 仅作历史输入补充
+    const CUSTOM_INGREDIENT_CATEGORY_STORAGE_KEY = 'dafan_custom_ingredient_categories_v1';
+    function readCustomIngredientCategoryMemory() {
+      try {
+        const raw = localStorage.getItem(CUSTOM_INGREDIENT_CATEGORY_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed)
+          ? parsed.map((x) => String(x == null ? '' : x).trim()).filter(Boolean)
+          : [];
+      } catch (e) {
+        return [];
+      }
+    }
+    function rememberCustomIngredientCategory(name) {
+      const text = String(name == null ? '' : name).trim();
+      if (!text || INGREDIENT_CATEGORIES.includes(text)) return;
+      try {
+        const list = Array.from(new Set([text, ...readCustomIngredientCategoryMemory()])).slice(0, 30);
+        localStorage.setItem(CUSTOM_INGREDIENT_CATEGORY_STORAGE_KEY, JSON.stringify(list));
+      } catch (e) {}
+    }
+    function collectCustomIngredientCategoryCandidates(extra) {
+      const merged = [];
+      const push = (value) => {
+        const cat = String(value == null ? '' : value).trim();
+        if (cat && !INGREDIENT_CATEGORIES.includes(cat) && !merged.includes(cat)) merged.push(cat);
+      };
+      (BentoService.pantry.getAll ? BentoService.pantry.getAll() || [] : []).forEach((p) => push(p && p.category));
+      const shoppingItems =
+        BentoService.shopping && typeof BentoService.shopping.getAll === 'function'
+          ? BentoService.shopping.getAll() || []
+          : [];
+      shoppingItems.forEach((s) => push(s && s.category));
+      readCustomIngredientCategoryMemory().forEach(push);
+      (extra || []).forEach(push);
+      return merged;
+    }
+    function fillCustomCategoryDatalist(datalistId, candidates) {
+      const list = document.getElementById(datalistId);
+      if (!list) return;
+      const frag = document.createDocumentFragment();
+      (candidates || []).forEach((cat) => {
+        const option = document.createElement('option');
+        option.value = cat;
+        frag.append(option);
+      });
+      list.replaceChildren(frag);
+    }
+    window.rememberCustomIngredientCategory = rememberCustomIngredientCategory;
+    window.inferIngredientCategoryByName = inferIngredientCategoryByName;
+    /** 提交食材/待买表单前归一分类：解析「＋ 自定义分类」手输值并做 1–12 字安全校验。 */
+    function resolveCustomCategoryValue(rawValue) {
+      const raw = String(rawValue == null ? '' : rawValue).trim();
+      if (!raw || raw.length > 12) return '';
+      if (/[\u0000-\u001f\u007f-\u009f]/.test(raw)) return '';
+      if (raw === 'all' || raw === '全部') return '';
+      return raw;
+    }
+    function resolveIngredientCategoryForSubmit() {
+      const select = document.getElementById('formIngCategory');
+      let category = select ? select.value : '';
+      if (category === '__custom__') {
+        const custom = resolveCustomCategoryValue(
+          document.getElementById('formIngCategoryCustom')?.value || ''
+        );
+        if (!custom) return { error: '自定义分类名需为 1–12 个字符' };
+        category = custom;
+      }
+      return { category };
+    }
+    function resolveShopCategoryForSubmit(name, isEdit) {
+      const select = document.getElementById('formShopCategory');
+      let category = select ? select.value : '其他';
+      if (
+        !isEdit &&
+        select &&
+        select.dataset.quickGroup === '肉禽蛋奶' &&
+        select.dataset.userTouched !== 'true'
+      ) {
+        const guessed = inferIngredientCategoryByName(name);
+        if (guessed && ['肉禽', '蛋奶豆制', '水产'].includes(guessed)) category = guessed;
+      }
+      if (category === '__custom__') {
+        const custom = resolveCustomCategoryValue(
+          document.getElementById('formShopCategoryCustom')?.value || ''
+        );
+        if (!custom) return { error: '自定义分类名需为 1–12 个字符' };
+        category = custom;
+      }
+      return { category };
+    }
+    window.resolveIngredientCategoryForSubmit = resolveIngredientCategoryForSubmit;
+    window.resolveShopCategoryForSubmit = resolveShopCategoryForSubmit;
 
     // -------------------------------------------------------------------------
     // 【M5-2 通用 DOM 构建器：菜谱 / 店铺卡片共用】
@@ -17035,23 +17672,12 @@
     function adjustInventoryStock(itemId, direction) {
       const item = BentoService.pantry.getById(itemId);
       if (!item) return;
-      const uKey = v3UnitKey(item.unitKey || item.unit);
-      const step = uKey === 'GRAM' || uKey === 'MILLILITER' ? 50 : (uKey === 'KILOGRAM' || uKey === 'LITER' ? 0.5 : 1);
-      const current = Number(item.stock) || 0;
-      if (direction < 0) {
-        if (current <= 0) return;
-        const nextVal = v3RoundQty(Math.max(0, current - step));
-        if (nextVal <= 0) {
-          Promise.resolve(BentoService.pantry.consume(item.id, 'all')).catch((e) => showToast(e?.message || '扣减失败', 'error'));
-        } else {
-          Promise.resolve(BentoService.pantry.consume(item.id, { quantity: step, unit: uKey || item.unitKey || item.unit }))
-            .catch((e) => showToast(e?.message || '扣减失败', 'error'));
-        }
-      } else {
-        const nextVal = v3RoundQty(current + step);
-        Promise.resolve(BentoService.pantry.save({ ...item, stock: nextVal }))
-          .catch((e) => showToast(e?.message || '增加库存失败', 'error'));
-      }
+      // T-015：统一走 adapter 的按 id 串行队列（+ 走原生目标数量增量 PUT，- 走 consume），
+      // 入队不提前算死 nextVal；队列内重新读取最新缓存，保留真实 409 版本冲突诊断。
+      if (typeof BentoService.pantry.adjustStock !== 'function') return;
+      Promise.resolve(BentoService.pantry.adjustStock(item.id, direction)).catch((e) =>
+        showToast(e?.message || (direction < 0 ? '扣减失败' : '增加库存失败'), 'error')
+      );
     }
     window.adjustInventoryStock = adjustInventoryStock;
 
@@ -17170,6 +17796,54 @@
         const count = category === 'all' ? pantry.length : pantry.filter((p) => p.category === category).length;
         btn.classList.toggle('is-zero', count === 0);
       });
+
+      // T-015 自定义分类：静态 HTML 仅保留「全部 + 内置 7 类」8 枚胶囊；
+      // 运行时用 DOM API 在其后动态追加当前库存出现的自定义分类胶囊与实时计数。
+      const filterGroup = document.getElementById('inventoryFilterGroup');
+      if (filterGroup) {
+        filterGroup.querySelectorAll('button[data-dynamic-category="1"]').forEach((btn) => btn.remove());
+        const builtinCategorySet = new Set(INGREDIENT_CATEGORIES);
+        const customCategories = Array.from(
+          new Set(
+            pantry
+              .map((p) => (p && typeof p.category === 'string' ? p.category.trim() : ''))
+              .filter((cat) => cat && !builtinCategorySet.has(cat))
+          )
+        );
+        if (
+          currentInventoryFilter !== 'all' &&
+          !builtinCategorySet.has(currentInventoryFilter) &&
+          !customCategories.includes(currentInventoryFilter)
+        ) {
+          // 删除最后一条自定义分类食材后，当前正筛中的该分类平滑回退到「全部」
+          currentInventoryFilter = 'all';
+        }
+        if (currentInventoryFilter === 'all') {
+          document.querySelectorAll('#inventoryFilterGroup button[data-category]').forEach((btn) => {
+            const active = btn.dataset.category === 'all';
+            btn.classList.toggle('is-active', active);
+            btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+          });
+        }
+        customCategories.forEach((cat, index) => {
+          const count = pantry.filter((p) => p && p.category === cat).length;
+          const chip = createDomElement('button', 'lip-chip m5-chip');
+          chip.type = 'button';
+          chip.id = `tabInv-custom-${index}`;
+          chip.dataset.category = cat;
+          chip.dataset.dynamicCategory = '1';
+          const active = currentInventoryFilter === cat;
+          chip.classList.toggle('is-active', active);
+          chip.classList.toggle('is-zero', count === 0);
+          chip.setAttribute('aria-pressed', active ? 'true' : 'false');
+          chip.append(
+            createDomElement('span', 'm5-chip-label', cat),
+            createDomElement('span', 'm5-chip-count', String(count))
+          );
+          chip.addEventListener('click', () => setInventoryFilter(cat));
+          filterGroup.append(chip);
+        });
+      }
 
       if (!container) return;
 
@@ -23288,7 +23962,11 @@
         const key = document.getElementById('modalIngredientForm')?.dataset.draftKey;
         if (!key || key !== 'ing_new' || !window.DafanFormDrafts) return;
         const name = document.getElementById('formIngName')?.value || '';
-        const category = document.getElementById('formIngCategory')?.value || '';
+        const categorySelect = document.getElementById('formIngCategory');
+        const category =
+          categorySelect && categorySelect.value === '__custom__'
+            ? String(document.getElementById('formIngCategoryCustom')?.value || '').trim()
+            : categorySelect?.value || '';
         const stock = document.getElementById('formIngStockNum')?.value || '';
         const unit = document.getElementById('formIngStockUnit')?.value || '';
         const expireDays = document.getElementById('formIngExpireDays')?.value || '';
@@ -23378,9 +24056,25 @@
         hiddenEl.value = q ? `${q}${v3UnitLabel(uVal)}` : `1${v3UnitLabel(uVal)}`;
       }
     }
-    function selectShopCategoryPill(btn, cat) {
+    function selectShopCategoryPill(btn, cat, group) {
       const select = document.getElementById('formShopCategory');
-      if (select) select.value = cat;
+      if (select) {
+        // 记录快捷胶囊来源：肉禽蛋奶胶囊在提交前按品名自动区分（牛奶/鸡蛋不硬写成肉禽）
+        select.dataset.quickGroup = group || cat;
+        select.dataset.userTouched = 'false';
+        let nextCat = cat;
+        if (group === '肉禽蛋奶') {
+          const name = document.getElementById('formShopName')?.value.trim() || '';
+          const guessed = inferIngredientCategoryByName(name);
+          if (guessed && ['肉禽', '蛋奶豆制', '水产'].includes(guessed)) nextCat = guessed;
+        }
+        select.value = nextCat;
+        const customInput = document.getElementById('formShopCategoryCustom');
+        if (customInput) {
+          customInput.value = '';
+          customInput.classList.add('hidden');
+        }
+      }
       document.querySelectorAll('#shopCategoryPills button').forEach((b) => {
         b.classList.toggle('active', b === btn);
       });
@@ -23407,7 +24101,11 @@
         const name = document.getElementById('formShopName')?.value || '';
         const qty = document.getElementById('formShopQty')?.value || '';
         const unit = document.getElementById('formShopUnit')?.value || 'PORTION';
-        const category = document.getElementById('formShopCategory')?.value || '蔬菜';
+        const categorySelect = document.getElementById('formShopCategory');
+        const category =
+          categorySelect && categorySelect.value === '__custom__'
+            ? String(document.getElementById('formShopCategoryCustom')?.value || '').trim()
+            : categorySelect?.value || '蔬菜';
         if (name.trim()) window.DafanFormDrafts.save(key, { name, qty, unit, category });
         else window.DafanFormDrafts.clear(key);
         syncPrepDraftDot();
@@ -24223,6 +24921,16 @@
         tile.append(editButton, iconDisc, titleEl, statusEl);
         fragment.append(tile);
       });
+      // T-015：有工具数据时末尾始终渲染虚线「+ 添加厨房工具」卡片（与顶栏 + 双入口）
+      const addTile = createDomElement('button', 'lip-card tool-add-tile');
+      addTile.type = 'button';
+      addTile.setAttribute('aria-label', '添加厨房工具');
+      addTile.append(
+        createDomElement('span', 'tool-add-plus', '+'),
+        createDomElement('span', 'tool-add-label', '添加厨房工具')
+      );
+      addTile.addEventListener('click', () => BentoModal.open('toolForm'));
+      fragment.append(addTile);
       grid.replaceChildren(fragment);
       applyM5Stagger(Array.from(grid.children));
       window.DafanIcons?.mount?.(grid);
@@ -24233,10 +24941,28 @@
     function handleToolFormSubmit(e) {
       e.preventDefault();
       const id = document.getElementById('formToolId')?.value.trim() || '';
+      const iconSelect = document.getElementById('formToolIcon');
+      const customIcon = iconSelect && iconSelect.value === '__custom__';
+      const iconRaw = customIcon
+        ? String(document.getElementById('formToolIconInput')?.value || '').trim()
+        : iconSelect?.value || '';
+      if (customIcon && !isCleanIconText(iconRaw)) {
+        showToast('自定义图标需为 1–16 个字符，且不含空格或特殊字符', 'warning');
+        return;
+      }
+      const categorySelect = document.getElementById('formToolCategory');
+      const customCategory = categorySelect && categorySelect.value === '__custom__';
+      const categoryRaw = customCategory
+        ? String(document.getElementById('formToolCategoryInput')?.value || '').trim()
+        : categorySelect?.value || '';
+      if (customCategory && (!categoryRaw || categoryRaw.length > 12)) {
+        showToast('自定义分类名需为 1–12 个字符', 'warning');
+        return;
+      }
       const payload = {
         name: document.getElementById('formToolName').value.trim(),
-        icon: document.getElementById('formToolIcon').value || DEFAULT_TOOL_ICON,
-        category: document.getElementById('formToolCategory').value || '慢炖',
+        icon: iconRaw || DEFAULT_TOOL_ICON,
+        category: categoryRaw || '慢炖',
         status: document.getElementById('formToolStatus').value || '状态良好',
         notes: document.getElementById('formToolNotes').value.trim()
       };
@@ -24633,6 +25359,41 @@
       select.value = stored;
     }
 
+    /** T-015：动态补齐 select 选项（排在「＋ 自定义」入口之前），用于既有自定义图标/分类回填。 */
+    function ensureSelectOption(select, value, label) {
+      if (!select) return;
+      const raw = value == null ? '' : String(value);
+      if (!raw) return;
+      if (Array.from(select.options).some((option) => option.value === raw)) return;
+      const option = document.createElement('option');
+      option.dataset.storedValue = 'true';
+      option.value = raw;
+      option.textContent = label || raw;
+      const customEntry = Array.from(select.options).find((item) => item.value === '__custom__');
+      if (customEntry && customEntry.parentNode === select) select.insertBefore(option, customEntry);
+      else select.append(option);
+    }
+    window.ensureSelectOption = ensureSelectOption;
+
+    /** 厨房工具表单：选择「自定义图标/分类」时展示对应手输输入框并清空非自定义态残留。 */
+    function syncToolFormCustomInputs() {
+      const iconSelect = document.getElementById('formToolIcon');
+      const iconInput = document.getElementById('formToolIconInput');
+      const customIcon = Boolean(iconSelect && iconSelect.value === '__custom__');
+      if (iconInput) {
+        iconInput.classList.toggle('hidden', !customIcon);
+        if (!customIcon) iconInput.value = '';
+      }
+      const categorySelect = document.getElementById('formToolCategory');
+      const categoryInput = document.getElementById('formToolCategoryInput');
+      const customCategory = Boolean(categorySelect && categorySelect.value === '__custom__');
+      if (categoryInput) {
+        categoryInput.classList.toggle('hidden', !customCategory);
+        if (!customCategory) categoryInput.value = '';
+      }
+    }
+    window.syncToolFormCustomInputs = syncToolFormCustomInputs;
+
     // 回填 select 的正式选项：优先精确匹配，其次按选项文本前缀匹配（如选项「下午茶/夜宵」对应后端「下午茶」）。
     // 完全表达不了的值保持「未选择」并记录 unrepresentable，由提交端省略该字段以保留后端原值。
     function selectOptionByLabelOrPrefix(select, label) {
@@ -24870,13 +25631,57 @@
      * 否则旧回调会把页面重新写成深色。
      */
     let themeRequestSeq = 0;
+    let themeTransitionSeq = 0;
+    let activeViewTransition = null;
+    let themeBootDone = false;
     let statusBarRafId = 0;
 
     function transitionThemeMode(nextMode) {
       const mode = nextMode === 'dark' ? 'dark' : 'light';
       themeRequestSeq += 1;
-      // 已清理全站主题属性过渡，直接同步切主题即可（零额外 * 全量 RecalcStyle）
-      applyThemeClass(mode);
+      themeTransitionSeq += 1;
+      const seq = themeTransitionSeq;
+      // 先安全中止上一次尚未完成的斜角掀页快照；任何异常都不得阻断主题生效
+      try {
+        activeViewTransition?.skipTransition?.();
+      } catch (e) {}
+      activeViewTransition = null;
+
+      const currentDomMode = activeThemeMode();
+      const imeOpen =
+        (typeof nativeImeHeightDp === 'number' && nativeImeHeightDp > 0) ||
+        Boolean(document.body && document.body.classList.contains('ime-open'));
+      const canViewTransition =
+        themeBootDone &&
+        mode !== currentDomMode &&
+        !prefersReducedMotion() &&
+        typeof document.startViewTransition === 'function' &&
+        !imeOpen;
+      if (!canViewTransition) {
+        // 首屏初始化 / 同态 / reduce / 不支持 / 软键盘展开：同步瞬切，零额外全量 RecalcStyle
+        applyThemeClass(mode);
+        return;
+      }
+
+      try {
+        const vt = document.startViewTransition(() => {
+          // 期间又发生了更新一次切换：旧回调必须整体作废，绝不覆盖用户最新选择
+          if (seq !== themeTransitionSeq) return;
+          applyThemeClass(mode);
+        });
+        activeViewTransition = vt;
+        // 中止/跳过可能让 finished/ready/updateCallbackDone reject：全部吞掉，严禁未捕获 Promise 拒绝
+        vt.finished
+          ?.catch?.(() => {})
+          .finally?.(() => {
+            if (activeViewTransition === vt) activeViewTransition = null;
+          });
+        vt.ready?.catch?.(() => {});
+        vt.updateCallbackDone?.catch?.(() => {});
+      } catch (e) {
+        activeViewTransition = null;
+        applyThemeClass(mode);
+      }
     }
 
     function normalizeAppTheme(rawTheme) {
@@ -24941,6 +25746,7 @@
         saved = 'light';
       }
       setAppTheme(saved);
+      themeBootDone = true;
 
       if (window.matchMedia) {
         window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', (e) => {
@@ -24997,7 +25803,6 @@
     window.openRecordFormModal = (target) => BentoModal.open('recordForm', target);
     window.openShoppingFormModal = () => BentoModal.open('shoppingForm');
     window.openStoreFormModal = () => BentoModal.open('storeForm');
-    window.openToolFormModal = () => showToast('💡 厨房设备管理：已支持铸铁炖锅、平底煎锅、空气炸锅等设备与菜谱制作条件智能联动！', '🍲');
     window.toggleStoreForm = (show) => {
       if (show) BentoModal.open('storeForm');
       else BentoModal.close();
@@ -25861,7 +26666,7 @@
       updateDockActivePill();
       scheduleDockPill();
       syncTimerCapsuleOffset();
-      console.log('[陈饱饱饭桌 v3.0.1] Mossy Spoon 4-Tab + 6 项底层画廊外壳初始化就绪！');
+      console.log('[陈饱饱饭桌 v3.0.2] Mossy Spoon 4-Tab + 6 项底层画廊外壳初始化就绪！');
     });
 
     window.addEventListener('resize', resizeConfetti);

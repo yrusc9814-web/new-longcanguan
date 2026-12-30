@@ -6,7 +6,6 @@ import {
   safeParseJsonLoose,
   type CardNormalizeContext,
 } from './ai-cards.js';
-import { localChat } from './ai-local-engine.js';
 import { localParseForForm } from './ai-text-parser.js';
 import {
   DEFAULT_BASE_URL,
@@ -83,8 +82,52 @@ function contentFromJson(obj: unknown): string {
   return '';
 }
 
-function parseSseText(text: string, onDelta?: (delta: string, full: string) => void): string {
+/**
+ * 独立提取推理流（reasoning_content / reasoning）：与正文 content 物理分流，
+ * 绝不送入 parseStreamBuffer 动作卡解析器，也不写入历史消息或后续模型上下文。
+ */
+function reasoningFromJson(obj: unknown): string {
+  if (!obj || typeof obj !== 'object') return '';
+  const rec = obj as Record<string, unknown>;
+  if (rec.error) return '';
+  const choices = Array.isArray(rec.choices) ? rec.choices : [];
+  const c0 = choices[0] as Record<string, unknown> | undefined;
+  if (!c0) return '';
+  const delta = c0.delta as Record<string, unknown> | undefined;
+  if (delta) {
+    if (typeof delta.reasoning_content === 'string') return delta.reasoning_content;
+    if (typeof delta.reasoning === 'string') return delta.reasoning;
+  }
+  const message = c0.message as Record<string, unknown> | undefined;
+  if (message) {
+    if (typeof message.reasoning_content === 'string') return message.reasoning_content;
+    if (typeof message.reasoning === 'string') return message.reasoning;
+  }
+  if (typeof c0.reasoning_content === 'string') return c0.reasoning_content;
+  if (typeof c0.reasoning === 'string') return c0.reasoning;
+  return '';
+}
+
+function isNetworkFailure(err: unknown): boolean {
+  const rec = err && typeof err === 'object' ? (err as { code?: unknown; message?: unknown }) : {};
+  if (String(rec.code ?? '') === 'NETWORK_ERROR') return true;
+  const message = String(rec.message ?? err ?? '');
+  return /failed to fetch|network\s*error|networkerror|fetch failed|net::err|enotfound|econnrefused|econnreset|unable to resolve host|connection refused|connection reset|timed?\s*out|timeout|超时|无法连接|断网/i.test(
+    message,
+  );
+}
+
+function isOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+function parseSseText(
+  text: string,
+  onDelta?: (delta: string, full: string) => void,
+  onReasoningDelta?: (delta: string, fullReasoning: string) => void,
+): string {
   let full = '';
+  let reasoning = '';
   let done = false;
   for (const line of String(text || '').split(/\r?\n/)) {
     if (done) break;
@@ -98,6 +141,11 @@ function parseSseText(text: string, onDelta?: (delta: string, full: string) => v
     if (!data) continue;
     try {
       const obj = JSON.parse(data) as unknown;
+      const r = reasoningFromJson(obj);
+      if (r) {
+        reasoning += r;
+        onReasoningDelta?.(r, reasoning);
+      }
       const c = contentFromJson(obj);
       if (c) {
         full += c;
@@ -394,7 +442,15 @@ export function createKitchenAiClient(deps: KitchenAiClientDeps) {
       } else if (isCleartextError(err)) {
         message = CLEARTEXT_ERROR_HINT;
       } else if (!status) {
-        message = '网络请求失败，请检查 Base URL 或网络连接';
+        if (/timeout|timed out|超时/i.test(message)) {
+          message = '请求超时，请检查网络后重试';
+        } else if (isOffline()) {
+          message = '当前未连接网络，请检查网络后重试';
+        } else if (isNetworkFailure(err)) {
+          message = '网络连接失败，请检查 Base URL 或网络连接';
+        } else {
+          message = '网络请求失败，请检查 Base URL 或网络连接';
+        }
       }
       return { ok: false, status, ms, message };
     }
@@ -408,17 +464,14 @@ export function createKitchenAiClient(deps: KitchenAiClientDeps) {
     context?: KitchenContext;
     signal?: AbortSignal;
     onDelta?: (delta: string, fullText: string) => void;
+    onReasoningDelta?: (delta: string, fullReasoning: string) => void;
   }): Promise<{ aborted: boolean; text: string }> {
     const config = opts.config ?? getConfig();
     const context = opts.context ?? readContext();
     if (!isConfigured(config)) {
-      return localChat({
-        currentText: opts.currentText,
-        currentImageDataUrl: opts.currentImageDataUrl,
-        context,
-        signal: opts.signal,
-        onDelta: opts.onDelta,
-      });
+      if (opts.signal?.aborted) return { aborted: true, text: '' };
+      // 彻底取消未配 Key 的本地假聊天：发送前必须由用户配置 API Key 与模型。
+      throw new Error('请先点击右上角钥匙配置 AI 接口密钥和模型');
     }
 
     const messages = buildMessages({
@@ -429,6 +482,7 @@ export function createKitchenAiClient(deps: KitchenAiClientDeps) {
     });
     const url = chatCompletionsUrl(config.baseUrl);
     let fullText = '';
+    let fullReasoning = '';
     let lineBuf = '';
     let rawAccum = '';
     let sawSseFrame = false;
@@ -438,6 +492,11 @@ export function createKitchenAiClient(deps: KitchenAiClientDeps) {
       if (!delta) return;
       fullText += delta;
       opts.onDelta?.(delta, fullText);
+    };
+    const emitReasoning = (delta: string) => {
+      if (!delta) return;
+      fullReasoning += delta;
+      opts.onReasoningDelta?.(delta, fullReasoning);
     };
 
     const handleSseLine = (rawLine: string) => {
@@ -464,6 +523,9 @@ export function createKitchenAiClient(deps: KitchenAiClientDeps) {
             : String((parsed.error as { message?: string }).message || '模型返回错误');
         throw new AiStreamHttpError(200, 'STREAM_ERROR', msg);
       }
+      // 推理流与正文流彻底分流：reasoning 只走 onReasoningDelta，绝不参与动作卡解析或历史落盘。
+      const reasoningDelta = reasoningFromJson(parsed);
+      if (reasoningDelta) emitReasoning(reasoningDelta);
       const delta = contentFromJson(parsed);
       if (delta) emit(delta);
     };
@@ -503,12 +565,14 @@ export function createKitchenAiClient(deps: KitchenAiClientDeps) {
                 : String((obj.error as { message?: string }).message || '接口返回错误');
             throw new AiStreamHttpError(result.status || 200, 'API_ERROR', msg);
           }
+          const r = reasoningFromJson(obj);
+          if (r) emitReasoning(r);
           const c = contentFromJson(obj);
           if (c) emit(c);
         } catch (err) {
           if (err instanceof AiStreamHttpError) throw err;
           if (/^\s*data:/m.test(rawAccum)) {
-            parseSseText(rawAccum, emit);
+            parseSseText(rawAccum, emit, emitReasoning);
           } else {
             throw new Error('接口返回格式无法识别');
           }
@@ -635,10 +699,31 @@ export function createKitchenAiClient(deps: KitchenAiClientDeps) {
     formatApiError(err: unknown): string {
       if (!err) return '请求失败';
       if (isCleartextError(err)) return CLEARTEXT_ERROR_HINT;
-      if (err instanceof Error) {
-        if (err.name === 'AbortError') return '已停止';
-        return err.message || '请求失败';
+      const name = err && typeof err === 'object' ? (err as { name?: string }).name : '';
+      if (name === 'AbortError') return '已停止';
+      const status = err instanceof AiStreamHttpError ? err.status : 0;
+      const rawMessage = err instanceof Error ? err.message : String(err ?? '');
+      const detail = extractErrorDetail(rawMessage)
+        .replace(/^HTTP\s+\d{3}\s*[·:：-]?\s*/i, '')
+        .trim();
+      if (status === 401 || status === 403) {
+        return `HTTP ${status} · API Key 无效或无权限${detail ? ` · ${detail}` : ''}`;
       }
+      if (status === 429) {
+        return `HTTP 429 · 请求过于频繁，请稍后重试${detail ? ` · ${detail}` : ''}`;
+      }
+      if (status >= 500) {
+        return `HTTP ${status} · 服务暂时不可用，请稍后重试${detail ? ` · ${detail}` : ''}`;
+      }
+      if (!status && (isOffline() || isNetworkFailure(err))) {
+        if (/timeout|timed out|超时/i.test(rawMessage)) {
+          return '请求超时，请检查网络后重试';
+        }
+        if (isOffline()) return '当前未连接网络，请检查网络后重试';
+        return '网络连接失败，请检查网络后重试';
+      }
+      if (status && detail) return `HTTP ${status} · ${detail}`;
+      if (err instanceof Error) return err.message || '请求失败';
       return String(err);
     },
   };

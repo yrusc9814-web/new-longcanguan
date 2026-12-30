@@ -1,6 +1,7 @@
 export * from './types.js';
 export * from './ai-url-config.js';
 export * from './ai-cards.js';
+export * from './ai-markdown.js';
 export * from './ai-text-parser.js';
 export * from './ai-local-engine.js';
 export * from './ai-client.js';

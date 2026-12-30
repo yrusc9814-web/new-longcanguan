@@ -1037,9 +1037,10 @@ export async function checkInShoppingItems(
       const batches = await loadBatches(tx, ingredient.id);
       const summary = summarizeBatchMeta(batches);
       const total = summarizeQuantity(batches, ingredient.unit);
-      const finalCategory = row.category
+      // 合并已有食材时优先保留其既有分类（含用户自定义分类）；仅新建食材时才采纳购物项分类。
+      const finalCategory = createdIngredient
         ? normalizeIngredientCategory(row.category, ingredient.name)
-        : normalizeIngredientCategory(ingredient.category, ingredient.name);
+        : normalizeIngredientCategory(ingredient.category || row.category, ingredient.name);
       // 首次入库的新食材保留 v1（版本链起点）；既有食材按乐观锁 +1。
       const nextVersion = createdIngredient ? ingredient.version : ingredient.version + 1;
       const updated = await tx.run(

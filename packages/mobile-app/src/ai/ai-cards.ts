@@ -1,3 +1,4 @@
+import { inferCategoryByName } from '../modules/ingredients/categories.js';
 import {
   FREE_UNITS,
   STANDARD_UNITS,
@@ -144,11 +145,9 @@ export function cleanNotes(raw: unknown): string {
 }
 
 export function guessShopCategory(name: string): string {
-  const s = String(name || '');
-  if (/肉|牛|猪|鸡|鸭|鱼|虾|蛋|奶|乳|肠|排骨|培根|火腿/.test(s)) return '肉禽';
-  if (/菜|菇|菌|番茄|西红柿|葱|姜|蒜|椒|瓜|豆|笋|藕|萝卜|西兰花|菠菜|芹/.test(s)) return '蔬菜';
-  if (/油|盐|糖|酱|醋|酒|料|粉|米|面|味|花椒|八角/.test(s)) return '调味';
-  return '其他';
+  // 与冰箱食材分类共用同一名称推断规则：土豆/毛豆/豆角先归蔬菜、奶/乳/蛋归蛋奶豆制、
+  // 鱼/虾归水产、肉/牛/猪/鸡归肉禽，避免裸「豆」误伤蔬菜与「牛奶」被误归肉禽。
+  return inferCategoryByName(name) ?? '其他';
 }
 
 export function matchStockId(

@@ -275,7 +275,7 @@ describe('M5-1 厨房小搭：配置规整、动态选模、跨块 SSE 与图片
     expect(fb).not.toContain(bigImg);
   });
 
-  it('无 Key 本地引擎对 3 枚欢迎胶囊产出差异化回复且静默遵循忌口', async () => {
+  it('未配 Key 彻底取消本地假聊天：streamChat 明确中文报错，localParseForForm 粘贴速填仍可用', async () => {
     const bridge: AiStreamClientBridge = {
       streamChat: vi.fn(),
       requestJson: vi.fn(),
@@ -285,15 +285,29 @@ describe('M5-1 厨房小搭：配置规整、动态选模、跨块 SSE 与图片
       streamBridge: bridge,
       readContext: () => SAMPLE_CONTEXT,
     });
-    const r1 = await client.streamChat({ currentText: '先消耗临期食材' });
-    const r2 = await client.streamChat({ currentText: '冰箱现成能做什么' });
-    const r3 = await client.streamChat({ currentText: '今晚吃什么好' });
-    expect(r1.text).toContain('3 天内临期');
-    expect(r2.text).toContain('雪平锅');
-    expect(r3.text).toContain('深井烧鹅档');
-    expect(r1.text).not.toBe(r2.text);
-    expect(r2.text).not.toBe(r3.text);
+    await expect(client.streamChat({ currentText: '先消耗临期食材' })).rejects.toThrow(
+      '请先点击右上角钥匙配置 AI 接口密钥和模型',
+    );
+    await expect(client.streamChat({ currentText: '冰箱现成能做什么' })).rejects.toThrow(
+      '请先点击右上角钥匙配置 AI 接口密钥和模型',
+    );
     expect(bridge.streamChat).not.toHaveBeenCalled();
+
+    // 菜谱/好店粘贴速填无 Key 仍正常工作（localParseForForm 保留）
+    const recipeCard = await client.parseForForm(
+      'RECIPE',
+      '番茄炒蛋 15分钟\n食材：番茄 2个、鸡蛋 3个\n1. 炒香出锅',
+    );
+    expect(recipeCard.kind).toBe('RECIPE');
+    if (recipeCard.kind === 'RECIPE') {
+      expect(recipeCard.name).toContain('番茄炒蛋');
+      expect(recipeCard.ingredients.length).toBeGreaterThanOrEqual(2);
+    }
+    const takeoutCard = await client.parseForForm(
+      'TAKEOUT',
+      '外卖：街角卤味\n人均 30 元\n招牌菜：鸭腿 20',
+    );
+    expect(takeoutCard.kind).toBe('STORE');
   });
 });
 

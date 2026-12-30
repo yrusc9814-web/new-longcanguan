@@ -7,6 +7,7 @@ const DB_KEY = 'chat_state_v1';
 export const AI_CHAT_FALLBACK_KEY = 'dafan_v3_ai_chat_fallback_v1';
 export const AI_CHAT_COMMITTED_KEY = 'dafan_v3_ai_committed_v1';
 export const AI_CHAT_CLEARED_KEY = 'dafan_v3_ai_chat_cleared_v1';
+export const AI_CHAT_DELETED_KEY = 'dafan_v3_ai_chat_deleted_convs_v1';
 
 export interface StoredChatSnapshot {
   version: number;
@@ -51,6 +52,45 @@ export function readCommittedTombstones(): Record<string, CommittedTombstone> {
       : {};
   } catch {
     return {};
+  }
+}
+
+/** 会话删除墓碑：{convId: deletedAtMs}，避免 localStorage 旧快照或旧 IndexedDB 快照复活已删会话。 */
+export function readDeletedConversations(): Record<string, number> {
+  const storage = getStorage();
+  if (!storage) return {};
+  try {
+    const raw = storage.getItem(AI_CHAT_DELETED_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [id, ts] of Object.entries(parsed as Record<string, unknown>)) {
+      const value = Number(ts);
+      if (id && Number.isFinite(value) && value > 0) out[id] = value;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function rememberDeletedConversation(id: string): void {
+  const convId = String(id ?? '').trim();
+  if (!convId) return;
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    const map = readDeletedConversations();
+    map[convId] = Math.max(Date.now(), (map[convId] ?? 0) + 1);
+    // 仅保留最近 180 天的墓碑，避免长期无限膨胀
+    const cutoff = Date.now() - 180 * 24 * 60 * 60 * 1000;
+    for (const key of Object.keys(map)) {
+      if ((map[key] ?? 0) < cutoff) delete map[key];
+    }
+    storage.setItem(AI_CHAT_DELETED_KEY, JSON.stringify(map));
+  } catch {
+    // ignore quota errors
   }
 }
 
@@ -177,18 +217,25 @@ export function normalizeStoredState(
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   const list = Array.isArray(obj.conversations) ? obj.conversations : [];
-  const conversations: AiChatConversation[] = list.map((c) => {
-    const rec = c && typeof c === 'object' ? (c as Record<string, unknown>) : {};
-    return {
-      id: String(rec.id || makeAiId('chat')),
-      title: String(rec.title || ''),
-      createdAt: Number(rec.createdAt) || Date.now(),
-      updatedAt: Number(rec.updatedAt) || Date.now(),
-      messages: (Array.isArray(rec.messages) ? rec.messages : [])
-        .map((m) => normalizeStoredMessage(m, ctx))
-        .filter((m): m is AiChatMessage => Boolean(m)),
-    };
-  });
+  const deletedMap = readDeletedConversations();
+  const conversations: AiChatConversation[] = list
+    .map((c) => {
+      const rec = c && typeof c === 'object' ? (c as Record<string, unknown>) : {};
+      return {
+        id: String(rec.id || makeAiId('chat')),
+        title: String(rec.title || ''),
+        createdAt: Number(rec.createdAt) || Date.now(),
+        updatedAt: Number(rec.updatedAt) || Date.now(),
+        messages: (Array.isArray(rec.messages) ? rec.messages : [])
+          .map((m) => normalizeStoredMessage(m, ctx))
+          .filter((m): m is AiChatMessage => Boolean(m)),
+      };
+    })
+    // 删除墓碑：旧快照（localStorage 降级或旧 IndexedDB）里已删除的会话不得复活
+    .filter((conv) => {
+      const deletedAt = Number(deletedMap[conv.id] ?? 0);
+      return !(deletedAt > 0 && conv.updatedAt <= deletedAt);
+    });
   const activeId =
     typeof obj.activeId === 'string' && conversations.some((c) => c.id === obj.activeId)
       ? obj.activeId
@@ -472,6 +519,7 @@ export function createAiChatStorage() {
   async function load(ctx?: CardNormalizeContext): Promise<{
     conversations: AiChatConversation[];
     activeId: string | null;
+    degradedFallback: boolean;
   }> {
     const epoch = storageEpoch;
     let idbRaw: unknown = null;
@@ -487,15 +535,34 @@ export function createAiChatStorage() {
     } catch {
       fbRaw = null;
     }
-    if (epoch !== storageEpoch) return { conversations: [], activeId: null };
-    const candidates: StoredChatSnapshot[] = [];
-    if (isValidSnapshot(idbRaw)) candidates.push(idbRaw);
-    if (isValidSnapshot(fbRaw)) candidates.push(fbRaw);
-    candidates.sort((a, b) => snapshotRank(b) - snapshotRank(a));
-    const best = candidates[0] ?? null;
-    if (best) lastLoadedRev = Math.max(lastLoadedRev, Number(best.rev) || 0);
+    if (epoch !== storageEpoch) {
+      return { conversations: [], activeId: null, degradedFallback: false };
+    }
+    const idbSnap = isValidSnapshot(idbRaw) ? idbRaw : null;
+    const fbSnap = isValidSnapshot(fbRaw) ? fbRaw : null;
+    let merged: StoredChatSnapshot | null = null;
+    let degradedFallback = false;
+    if (idbSnap && fbSnap) {
+      if (snapshotRank(fbSnap) > snapshotRank(idbSnap)) {
+        // 同时存在 IndexedDB 多会话快照与较新的 localStorage 单会话降级快照：
+        // 按 conv.id 合并（以较新快照更新当前会话），完整保留 IndexedDB 中的其他历史会话。
+        merged = mergeSnapshots(idbSnap, fbSnap);
+        degradedFallback = true;
+      } else {
+        merged = idbSnap;
+        degradedFallback = idbUnavailable;
+      }
+    } else if (fbSnap) {
+      merged = fbSnap;
+      degradedFallback = true;
+    } else if (idbSnap) {
+      merged = idbSnap;
+      degradedFallback = idbUnavailable;
+    }
+    if (merged) lastLoadedRev = Math.max(lastLoadedRev, Number(merged.rev) || 0);
     knownStorageGen = getStorageGen();
-    return normalizeStoredState(best, ctx) ?? { conversations: [], activeId: null };
+    const state = normalizeStoredState(merged, ctx) ?? { conversations: [], activeId: null };
+    return { ...state, degradedFallback };
   }
 
   function save(
@@ -544,6 +611,7 @@ export function createAiChatStorage() {
       storage?.setItem(AI_CHAT_CLEARED_KEY, String(storageGen));
       storage?.removeItem(AI_CHAT_FALLBACK_KEY);
       storage?.removeItem(AI_CHAT_COMMITTED_KEY);
+      storage?.removeItem(AI_CHAT_DELETED_KEY);
     } catch {
       // ignore
     }
@@ -552,6 +620,7 @@ export function createAiChatStorage() {
         try {
           storage?.removeItem(AI_CHAT_FALLBACK_KEY);
           storage?.removeItem(AI_CHAT_COMMITTED_KEY);
+          storage?.removeItem(AI_CHAT_DELETED_KEY);
         } catch {
           // ignore
         }
@@ -567,5 +636,38 @@ export function createAiChatStorage() {
     clearAll,
     closeOpenDb,
     rememberCommittedCard,
+    rememberDeletedConversation,
+  };
+}
+
+/** 合并多会话 IndexedDB 快照与较新的单会话 localStorage 降级快照（按 conv.id 去重）。 */
+function mergeSnapshots(
+  primary: StoredChatSnapshot,
+  fallback: StoredChatSnapshot,
+): StoredChatSnapshot {
+  const byId = new Map<string, AiChatConversation>();
+  for (const conv of primary.conversations || []) {
+    if (conv && typeof conv.id === 'string' && conv.id) byId.set(conv.id, conv);
+  }
+  for (const conv of fallback.conversations || []) {
+    if (!conv || typeof conv.id !== 'string' || !conv.id) continue;
+    const existing = byId.get(conv.id);
+    const existingUpdated = existing ? Number(existing.updatedAt) || 0 : 0;
+    const fallbackUpdated = Number(conv.updatedAt) || 0;
+    if (!existing || fallbackUpdated >= existingUpdated) byId.set(conv.id, conv);
+  }
+  const conversations = Array.from(byId.values());
+  const activeId =
+    typeof fallback.activeId === 'string' && byId.has(fallback.activeId)
+      ? fallback.activeId
+      : typeof primary.activeId === 'string' && byId.has(primary.activeId)
+        ? primary.activeId
+        : null;
+  return {
+    version: 1,
+    gen: Math.max(Number(primary.gen) || 0, Number(fallback.gen) || 0),
+    rev: Math.max(Number(primary.rev) || 0, Number(fallback.rev) || 0),
+    activeId,
+    conversations,
   };
 }

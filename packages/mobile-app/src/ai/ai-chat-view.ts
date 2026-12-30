@@ -2,6 +2,7 @@ import { makeAiId } from './ai-cards.js';
 import type { KitchenAiClient } from './ai-client.js';
 import { AI_CHAT_DB_NAME, createAiChatStorage, sanitizeChatThumb } from './ai-chat-storage.js';
 import { createAiConfigModalController } from './ai-config-modal.js';
+import { renderMarkdownInto } from './ai-markdown.js';
 import {
   commitActionCardToLocalApi,
   compressChatImageFile,
@@ -20,17 +21,50 @@ export const AI_SUGGESTIONS = [
   { label: '今晚吃什么好', prompt: '今晚吃什么好' },
 ] as const;
 
+/** 流式期间原地复用的 live 行 DOM 引用（头像 <img> 节点固定，绝不每帧重建）。 */
+interface LiveDom {
+  row: HTMLElement;
+  avatar: HTMLElement;
+  bubble: HTMLElement;
+  reasoningWrap: HTMLElement;
+  reasoningToggle: HTMLButtonElement;
+  reasoningBody: HTMLElement;
+  textEl: HTMLElement;
+  cardsWrap: HTMLElement;
+  skeletonSlot: HTMLElement;
+  dots: HTMLElement;
+  lastCardsSig: string;
+  lastPending: boolean;
+  lastText: string;
+}
+
 interface LiveGeneration {
   messageId: string;
   rawText: string;
+  reasoning: string;
   parsed: ParsedStreamBuffer;
   startedAt: number;
+  dom: LiveDom | null;
 }
 
 interface PendingImage {
   dataUrl: string;
   thumbDataUrl: string;
   name: string;
+}
+
+function relativeConversationTime(ts: number): string {
+  const value = Number(ts) || 0;
+  const diff = Math.max(0, Date.now() - value);
+  const minute = 60_000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  if (diff < minute) return '刚刚';
+  if (diff < hour) return `${Math.floor(diff / minute)} 分钟前`;
+  if (diff < day) return `${Math.floor(diff / hour)} 小时前`;
+  if (diff < 7 * day) return `${Math.floor(diff / day)} 天前`;
+  const date = new Date(value);
+  return `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
 function el<T extends HTMLElement = HTMLElement>(id: string): T | null {
@@ -83,11 +117,13 @@ export function createAiChatViewController(client: KitchenAiClient) {
     activeId: string | null;
     loaded: boolean;
     loading: Promise<void> | null;
+    degradedNotice: boolean;
   } = {
     conversations: [],
     activeId: null,
     loaded: false,
     loading: null,
+    degradedNotice: false,
   };
 
   let live: LiveGeneration | null = null;
@@ -98,12 +134,55 @@ export function createAiChatViewController(client: KitchenAiClient) {
   let pendingImage: PendingImage | null = null;
   let imageSeq = 0;
   let wired = false;
+  // 流式渲染 rAF 合并：每帧最多 parseStreamBuffer + DOM 渲染一次
+  let liveRafPending = false;
+  let liveRafHandle: number | null = null;
 
   const configModal = createAiConfigModalController({
     client,
     onConfigChanged: () => refreshKeyIndicators(),
     toast: showToast,
   });
+
+  function hideConfigGuide(): void {
+    el('aiConfigGuide')?.classList.add('hidden');
+  }
+
+  function showConfigGuide(): void {
+    const guide = el('aiConfigGuide');
+    if (!guide) return;
+    guide.classList.remove('hidden');
+    (
+      window as unknown as { DafanIcons?: { mount?: (root?: Element) => void } }
+    ).DafanIcons?.mount?.(guide);
+  }
+
+  function cancelLiveFrame(): void {
+    if (liveRafHandle !== null && typeof cancelAnimationFrame === 'function') {
+      try {
+        cancelAnimationFrame(liveRafHandle);
+      } catch {
+        // ignore
+      }
+    }
+    liveRafHandle = null;
+    liveRafPending = false;
+  }
+
+  /** 中止进行中请求、取消待执行 rAF、清理 live 行（切换/删除/新对话/清空统一复用）。 */
+  function cancelActiveGeneration(): void {
+    reqSeq += 1;
+    cancelLiveFrame();
+    try {
+      abortController?.abort();
+    } catch {
+      // ignore
+    }
+    generating = false;
+    abortController = null;
+    live = null;
+    updateSendButton();
+  }
 
   function currentConv(): AiChatConversation | null {
     if (!state.activeId) return null;
@@ -130,11 +209,7 @@ export function createAiChatViewController(client: KitchenAiClient) {
     return storage.save(state.conversations, state.activeId, () => {
       state.conversations = [];
       state.activeId = null;
-      live = null;
-      generating = false;
-      abortController?.abort();
-      abortController = null;
-      updateSendButton();
+      cancelActiveGeneration();
       refreshMessages();
     });
   }
@@ -148,6 +223,7 @@ export function createAiChatViewController(client: KitchenAiClient) {
       .then((res) => {
         state.conversations = res.conversations;
         state.activeId = res.activeId;
+        state.degradedNotice = Boolean(res.degradedFallback);
         state.loaded = true;
         state.loading = null;
         onReady();
@@ -155,6 +231,7 @@ export function createAiChatViewController(client: KitchenAiClient) {
       .catch(() => {
         state.loaded = true;
         state.loading = null;
+        state.degradedNotice = false;
         onReady();
       });
     return state.loading;
@@ -178,6 +255,8 @@ export function createAiChatViewController(client: KitchenAiClient) {
     if (secSummary) secSummary.textContent = configured ? `已配置 · ${cfg.model}` : '未配置';
     const secBtn = el('settingsAiConfigBtnLabel');
     if (secBtn) secBtn.textContent = configured ? '修改密钥' : '配置密钥';
+    // 配置保存成功后自动收起未配置引导提示
+    if (configured) hideConfigGuide();
   }
 
   function updateSendButton(): void {
@@ -252,6 +331,158 @@ export function createAiChatViewController(client: KitchenAiClient) {
     } else {
       list.scrollTop = list.scrollHeight;
     }
+  }
+
+  function flushLiveRender(): void {
+    if (!live) return;
+    const host = el('aiMessages');
+    const shouldStick = isNearBottom(host, 72);
+    live.parsed = client.parseStreamBuffer(live.rawText, false);
+    updateLiveAssistant();
+    if (shouldStick) scrollToBottom();
+  }
+
+  /** rAF 按帧合并：流式 delta / reasoning delta 只追加字符串，每帧最多解析+渲染一次。 */
+  function scheduleLiveFlush(): void {
+    if (liveRafPending) return;
+    liveRafPending = true;
+    let ran = false;
+    const run = () => {
+      if (ran) return;
+      ran = true;
+      liveRafPending = false;
+      liveRafHandle = null;
+      flushLiveRender();
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      const handle = requestAnimationFrame(run);
+      liveRafHandle = ran ? null : handle;
+    } else {
+      run();
+    }
+  }
+
+  function clearComposer(): void {
+    draftText = '';
+    pendingImage = null;
+    imageSeq += 1;
+    const input = el<HTMLTextAreaElement>('aiInput');
+    if (input) {
+      input.value = '';
+      autoGrowTextarea(input);
+    }
+    renderPendingRow();
+  }
+
+  function hideHistoryPanel(): void {
+    el('aiHistoryPanel')?.classList.add('hidden');
+  }
+
+  function renderHistoryList(): void {
+    const list = el('aiHistoryList');
+    if (!list) return;
+    const notice = el('aiHistoryNotice');
+    if (notice) {
+      notice.classList.toggle('hidden', !state.degradedNotice);
+      notice.textContent = state.degradedNotice
+        ? '本机对话库已降级，历史会话已按最新快照合并保留'
+        : '';
+    }
+    const items = [...state.conversations].sort(
+      (a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0),
+    );
+    if (!items.length) {
+      const empty = document.createElement('div');
+      empty.className = 'ai-history-empty';
+      empty.textContent = '还没有历史会话';
+      list.replaceChildren(empty);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    items.forEach((conv) => {
+      const active = conv.id === state.activeId;
+      const row = document.createElement('div');
+      row.className = `ai-history-item${active ? ' is-active' : ''}`;
+      row.dataset.convId = conv.id;
+      const main = document.createElement('button');
+      main.type = 'button';
+      main.className = 'ai-history-main';
+      const title = document.createElement('span');
+      title.className = 'ai-history-item-title';
+      title.textContent = (conv.title || '').trim() || '新对话';
+      const meta = document.createElement('span');
+      meta.className = 'ai-history-item-meta';
+      meta.textContent = `${conv.messages.length} 条消息 · ${relativeConversationTime(conv.updatedAt)}`;
+      main.append(title, meta);
+      main.addEventListener('click', () => switchConversation(conv.id));
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'ai-history-delete';
+      del.textContent = '删除';
+      del.setAttribute('aria-label', `删除会话 ${(conv.title || '').trim() || '新对话'}`);
+      del.addEventListener('click', (event) => {
+        (event as { stopPropagation?: () => void }).stopPropagation?.();
+        deleteConversation(conv.id);
+      });
+      row.append(main, del);
+      frag.append(row);
+    });
+    list.replaceChildren(frag);
+  }
+
+  function openHistoryPanel(): void {
+    const panel = el('aiHistoryPanel');
+    if (!panel) return;
+    renderHistoryList();
+    panel.classList.remove('hidden');
+    (
+      window as unknown as { DafanIcons?: { mount?: (root?: Element) => void } }
+    ).DafanIcons?.mount?.(panel);
+  }
+
+  function switchConversation(id: string): void {
+    const target = state.conversations.find((c) => c.id === id);
+    if (!target) return;
+    if (state.activeId !== id) {
+      cancelActiveGeneration();
+      state.activeId = id;
+      clearComposer();
+    }
+    hideHistoryPanel();
+    refreshMessages();
+    scrollToBottom();
+  }
+
+  function deleteConversation(id: string): void {
+    const index = state.conversations.findIndex((c) => c.id === id);
+    if (index < 0) return;
+    const wasActive = state.activeId === id;
+    storage.rememberDeletedConversation(id);
+    state.conversations.splice(index, 1);
+    if (wasActive) {
+      cancelActiveGeneration();
+      const remaining = [...state.conversations].sort(
+        (a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0),
+      );
+      if (remaining.length) {
+        state.activeId = remaining[0]!.id;
+      } else {
+        const fresh: AiChatConversation = {
+          id: makeAiId('chat'),
+          title: '',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+          messages: [],
+        };
+        state.conversations.push(fresh);
+        state.activeId = fresh.id;
+      }
+      clearComposer();
+      refreshMessages();
+      scrollToBottom();
+    }
+    renderHistoryList();
+    void persist();
   }
 
   function buildWelcomeNode(): HTMLElement {
@@ -590,8 +821,8 @@ export function createAiChatViewController(client: KitchenAiClient) {
     bubble.className = 'ai-msg-bubble assistant';
     if (msg.text) {
       const textEl = document.createElement('div');
-      textEl.className = 'ai-msg-text';
-      textEl.textContent = msg.text;
+      textEl.className = 'ai-msg-text ai-markdown';
+      renderMarkdownInto(textEl, msg.text);
       bubble.append(textEl);
     }
     if (msg.stopped) {
@@ -610,7 +841,7 @@ export function createAiChatViewController(client: KitchenAiClient) {
     return row;
   }
 
-  function buildLiveRow(parsed: ParsedStreamBuffer): HTMLElement {
+  function createLiveDom(liveGen: LiveGeneration): LiveDom {
     const row = document.createElement('div');
     row.className = 'ai-msg-row assistant';
     row.dataset.aiLive = '1';
@@ -619,19 +850,35 @@ export function createAiChatViewController(client: KitchenAiClient) {
     avatar.append(createMascotNode());
     const bubble = document.createElement('div');
     bubble.className = 'ai-msg-bubble assistant';
-    if (parsed.text) {
-      const textEl = document.createElement('div');
-      textEl.className = 'ai-msg-text';
-      textEl.textContent = parsed.text;
-      bubble.append(textEl);
-    }
-    if (parsed.cards.length) {
-      const cardsWrap = document.createElement('div');
-      cardsWrap.className = 'ai-cards';
-      parsed.cards.forEach((c) => cardsWrap.append(buildCardNode(null, c, true)));
-      bubble.append(cardsWrap);
-    }
-    if (parsed.pendingCard) bubble.append(buildSkeletonNode());
+
+    // 思考过程折叠区：仅本次请求有推理内容时显示；推理文本绝不进入正文/动作卡/历史
+    const reasoningWrap = document.createElement('div');
+    reasoningWrap.className = 'ai-reasoning hidden';
+    const reasoningToggle = document.createElement('button');
+    reasoningToggle.type = 'button';
+    reasoningToggle.className = 'ai-reasoning-toggle';
+    reasoningToggle.setAttribute('aria-expanded', 'false');
+    reasoningToggle.textContent = '思考中…';
+    const reasoningBody = document.createElement('div');
+    reasoningBody.className = 'ai-reasoning-body hidden';
+    reasoningToggle.addEventListener('click', () => {
+      const open = reasoningWrap.classList.toggle('is-open');
+      reasoningToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+      reasoningBody.classList.toggle('hidden', !open);
+      if (open) reasoningToggle.textContent = '思考过程';
+      else reasoningToggle.textContent = live?.reasoning ? '思考中…' : '思考过程';
+    });
+    reasoningWrap.append(reasoningToggle, reasoningBody);
+
+    const textEl = document.createElement('div');
+    textEl.className = 'ai-msg-text ai-markdown hidden';
+
+    const cardsWrap = document.createElement('div');
+    cardsWrap.className = 'ai-cards hidden';
+
+    const skeletonSlot = document.createElement('div');
+    skeletonSlot.className = 'ai-live-skeleton-slot';
+
     const dots = document.createElement('div');
     dots.className = 'ai-typing-dots';
     dots.setAttribute('aria-hidden', 'true');
@@ -640,9 +887,69 @@ export function createAiChatViewController(client: KitchenAiClient) {
       document.createElement('span'),
       document.createElement('span'),
     );
-    bubble.append(dots);
+
+    bubble.append(reasoningWrap, textEl, cardsWrap, skeletonSlot, dots);
     row.append(avatar, bubble);
-    return row;
+    const dom: LiveDom = {
+      row,
+      avatar,
+      bubble,
+      reasoningWrap,
+      reasoningToggle,
+      reasoningBody,
+      textEl,
+      cardsWrap,
+      skeletonSlot,
+      dots,
+      lastCardsSig: '\u0000',
+      lastPending: false,
+      lastText: '\u0000',
+    };
+    liveGen.dom = dom;
+    return dom;
+  }
+
+  function syncLiveDom(dom: LiveDom, liveGen: LiveGeneration): void {
+    const reasoningText = liveGen.reasoning;
+    if (reasoningText.trim()) {
+      dom.reasoningWrap.classList.remove('hidden');
+      if (dom.reasoningBody.textContent !== reasoningText) {
+        dom.reasoningBody.textContent = reasoningText;
+      }
+      if (!dom.reasoningWrap.classList.contains('is-open')) {
+        dom.reasoningToggle.textContent = '思考中…';
+      }
+    } else {
+      dom.reasoningWrap.classList.add('hidden');
+    }
+    if (dom.lastText !== liveGen.parsed.text) {
+      dom.lastText = liveGen.parsed.text;
+      renderMarkdownInto(dom.textEl, liveGen.parsed.text);
+      dom.textEl.classList.toggle('hidden', !liveGen.parsed.text);
+    }
+    const cardsSig = JSON.stringify(liveGen.parsed.cards);
+    if (dom.lastCardsSig !== cardsSig) {
+      dom.lastCardsSig = cardsSig;
+      dom.cardsWrap.replaceChildren();
+      if (liveGen.parsed.cards.length) {
+        liveGen.parsed.cards.forEach((c) => dom.cardsWrap.append(buildCardNode(null, c, true)));
+        dom.cardsWrap.classList.remove('hidden');
+      } else {
+        dom.cardsWrap.classList.add('hidden');
+      }
+    }
+    const pending = Boolean(liveGen.parsed.pendingCard);
+    if (dom.lastPending !== pending) {
+      dom.lastPending = pending;
+      dom.skeletonSlot.replaceChildren();
+      if (pending) dom.skeletonSlot.append(buildSkeletonNode());
+    }
+  }
+
+  function buildLiveRow(liveGen: LiveGeneration): HTMLElement {
+    const dom = createLiveDom(liveGen);
+    syncLiveDom(dom, liveGen);
+    return dom.row;
   }
 
   function refreshMessages(): void {
@@ -658,21 +965,25 @@ export function createAiChatViewController(client: KitchenAiClient) {
     if (conv) {
       for (const m of msgs) frag.append(buildMessageRow(conv, m));
     }
-    if (live) frag.append(buildLiveRow(live.parsed));
+    if (live) frag.append(buildLiveRow(live));
     host.replaceChildren(frag);
   }
 
   function updateLiveAssistant(): void {
     const host = el('aiMessages');
     if (!host || !live) return;
-    const existing = host.querySelector('[data-ai-live="1"]');
-    const next = buildLiveRow(live.parsed);
-    if (existing) existing.replaceWith(next);
-    else refreshMessages();
+    const existing = host.querySelector('[data-ai-live="1"]') as HTMLElement | null;
+    if (existing && live.dom && existing === live.dom.row) {
+      // 原地复用同一个 live 行 DOM：固定保留小熊头像 <img> 节点，绝不每 delta 整棵重建
+      syncLiveDom(live.dom, live);
+      return;
+    }
+    refreshMessages();
   }
 
   function stopGeneration(): void {
     if (!generating) return;
+    cancelLiveFrame();
     try {
       abortController?.abort();
     } catch {
@@ -688,6 +999,12 @@ export function createAiChatViewController(client: KitchenAiClient) {
     let img: PendingImage | null = imageInput !== undefined ? imageInput : pendingImage;
     if (!text && !img) {
       showToast('先输入内容或上传图片', 'warning');
+      return;
+    }
+    // 发送前统一拦截（欢迎胶囊/直接发文/发图同一条链路）：
+    // 未配置 API Key/模型时不清空输入与待发图片、不写历史、不进入生成态。
+    if (!client.isConfigured(client.getConfig())) {
+      showConfigGuide();
       return;
     }
 
@@ -723,8 +1040,10 @@ export function createAiChatViewController(client: KitchenAiClient) {
     live = {
       messageId: makeAiId('msg'),
       rawText: '',
+      reasoning: '',
       parsed: { text: '', cards: [], pendingCard: false },
       startedAt: Date.now(),
+      dom: null,
     };
     updateSendButton();
     refreshMessages();
@@ -749,11 +1068,15 @@ export function createAiChatViewController(client: KitchenAiClient) {
         signal: abortController.signal,
         onDelta: (delta) => {
           if (mySeq !== reqSeq || !live) return;
-          const shouldStick = isNearBottom(el('aiMessages'), 72);
+          // 只追加原始字符串并预约一帧；解析 + DOM 渲染在 rAF 内每帧最多一次
           live.rawText += delta;
-          live.parsed = client.parseStreamBuffer(live.rawText, false);
-          updateLiveAssistant();
-          if (shouldStick) scrollToBottom();
+          scheduleLiveFlush();
+        },
+        onReasoningDelta: (delta) => {
+          if (mySeq !== reqSeq || !live) return;
+          // 推理流彻底分流：仅展示在折叠区，绝不进入正文动作卡解析或历史消息
+          live.reasoning += delta;
+          scheduleLiveFlush();
         },
       });
     } catch (err) {
@@ -770,6 +1093,7 @@ export function createAiChatViewController(client: KitchenAiClient) {
     }
 
     if (mySeq !== reqSeq || !live) return;
+    cancelLiveFrame();
     if (result?.text) live.rawText = mergePartialText(live.rawText, result.text);
 
     const wasAborted = Boolean(result?.aborted);
@@ -813,6 +1137,7 @@ export function createAiChatViewController(client: KitchenAiClient) {
       generating = false;
       abortController = null;
       live = null;
+      cancelLiveFrame();
       updateSendButton();
       if (!(err instanceof Error && err.name === 'AbortError')) {
         showToast(`发送失败：${err instanceof Error ? err.message : '未知错误'}`, 'error');
@@ -838,15 +1163,16 @@ export function createAiChatViewController(client: KitchenAiClient) {
       });
       return;
     }
-    reqSeq += 1;
-    try {
-      abortController?.abort();
-    } catch {
-      // ignore
+    const existing = currentConv();
+    cancelActiveGeneration();
+    hideHistoryPanel();
+    // 当前会话为空时直接复用，避免连点「+ 新对话」堆积大量空会话
+    if (existing && existing.messages.length === 0) {
+      clearComposer();
+      refreshMessages();
+      void persist();
+      return;
     }
-    generating = false;
-    abortController = null;
-    live = null;
     const conv: AiChatConversation = {
       id: makeAiId('chat'),
       title: '',
@@ -856,50 +1182,36 @@ export function createAiChatViewController(client: KitchenAiClient) {
     };
     state.conversations.push(conv);
     state.activeId = conv.id;
-    draftText = '';
-    pendingImage = null;
-    imageSeq += 1;
-    const input = el<HTMLTextAreaElement>('aiInput');
-    if (input) {
-      input.value = '';
-      autoGrowTextarea(input);
-    }
+    clearComposer();
     updateSendButton();
-    renderPendingRow();
     refreshMessages();
     void persist();
   }
 
   function clearAll(): void {
-    reqSeq += 1;
+    cancelActiveGeneration();
     imageSeq += 1;
-    try {
-      abortController?.abort();
-    } catch {
-      // ignore
-    }
     configModal.abortRequests();
-    generating = false;
-    abortController = null;
-    live = null;
     state.conversations = [];
     state.activeId = null;
     state.loaded = true;
     state.loading = null;
-    draftText = '';
-    pendingImage = null;
+    state.degradedNotice = false;
+    clearComposer();
+    hideHistoryPanel();
     void storage.clearAll();
     updateSendButton();
-    renderPendingRow();
     refreshMessages();
     refreshKeyIndicators();
   }
 
   function onLeave(): void {
     if (generating) stopGeneration();
+    cancelLiveFrame();
     pendingImage = null;
     imageSeq += 1;
     renderPendingRow();
+    hideHistoryPanel();
     configModal.abortRequests();
   }
 
@@ -910,6 +1222,10 @@ export function createAiChatViewController(client: KitchenAiClient) {
     wired = true;
 
     el('aiKeyBtn')?.addEventListener('click', () => configModal.open());
+    el('aiHistoryBtn')?.addEventListener('click', () => openHistoryPanel());
+    el('aiHistoryCloseBtn')?.addEventListener('click', () => hideHistoryPanel());
+    el('aiHistoryBackdrop')?.addEventListener('click', () => hideHistoryPanel());
+    el('aiConfigGuideBtn')?.addEventListener('click', () => configModal.open());
     el('aiNewChatBtn')?.addEventListener('click', () => newChat());
     el('aiSendBtn')?.addEventListener('click', () => {
       if (generating) stopGeneration();

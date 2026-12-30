@@ -186,16 +186,13 @@ export function createAiConfigModalController(deps: AiConfigModalDeps) {
               `获取到 ${fetchedModels.length} 个模型${res.filtered ? '（已隐藏非对话模型）' : ''}`,
               'ok',
             );
-            if (!modelInput.value.trim()) modelInput.focus();
           } else if (res.ok) {
             fetchedModels = [];
             filterKeyword = '';
             renderModelList();
             setResult('未获取到模型，可直接在输入框手输模型名称', 'err');
-            modelInput.focus();
           } else {
             setResult(res.message || '获取模型失败，可直接在输入框手输模型名称', 'err');
-            modelInput.focus();
           }
         })
         .catch((err: unknown) => {
@@ -205,7 +202,6 @@ export function createAiConfigModalController(deps: AiConfigModalDeps) {
             err instanceof Error ? err.message : '获取模型失败，可直接在输入框手输模型名称',
             'err',
           );
-          modelInput.focus();
         })
         .finally(() => {
           if (fetchController !== ctrl) return;
@@ -230,7 +226,6 @@ export function createAiConfigModalController(deps: AiConfigModalDeps) {
       }
       if (!model) {
         setResult('请先获取或输入模型名称', 'err');
-        modelInput.focus();
         return;
       }
       if (testController) {
@@ -295,7 +290,6 @@ export function createAiConfigModalController(deps: AiConfigModalDeps) {
       }
       if (!model) {
         setResult('请先获取或输入模型名称', 'err');
-        modelInput.focus();
         return;
       }
       if (!baseUrl || !deps.client.isValidBaseUrl(baseUrl)) {

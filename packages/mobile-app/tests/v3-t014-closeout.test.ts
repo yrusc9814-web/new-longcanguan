@@ -765,7 +765,8 @@ describe('T-014 CLEARTEXT 中文提示、配置弹窗代次守卫与流式不抢
       const client = {
         getKitchenContext: () => EMPTY_CTX,
         getConfig: () => ({ baseUrl: '', apiKey: '', model: '', fetchedModels: [] }),
-        isConfigured: () => false,
+        // T-015：未配置发送前会被统一拦截；本用例验证流式滚动，需模拟已配置态
+        isConfigured: () => true,
         parseStreamBuffer: (raw: string) => ({ text: raw, cards: [], pendingCard: false }),
         formatApiError: (e: unknown) => String(e),
         streamChat: vi.fn(
