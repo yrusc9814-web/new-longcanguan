@@ -541,18 +541,20 @@
     ['日常', '其他'],
     ['其他类', '其他'],
   ]);
+  // 与后端 categories.ts / index.html 完全一致的自定义分类保留词（大小写不敏感）
   const RESERVED_CUSTOM_INGREDIENT_CATEGORY = new Set([
     'all',
     '全部',
+    '__custom__',
     '__proto__',
     'constructor',
     'prototype',
   ]);
   const CUSTOM_INGREDIENT_CATEGORY_MAX_LENGTH = 12;
-  // 控制符（C0 / DEL / C1）与零宽/行分隔等不可见控制字符
+  // 控制符（C0 / DEL / C1）、零宽/双向控制字符与行分隔等不可见危险控制字符
   const DANGEROUS_INGREDIENT_CATEGORY_CONTROL =
     // eslint-disable-next-line no-control-regex
-    /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029]/;
+    /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e\ufeff]/;
   /** 合法用户自定义分类名：trim 后 1–12 字符、非保留词、不含危险控制符。 */
   function isValidCustomIngredientCategoryName(value) {
     const text = value == null ? '' : String(value).trim();
@@ -680,6 +682,17 @@
     const original = item?.imagePath == null ? '' : String(item.imagePath).trim();
     if (isSafeUploadedCoverUrl(original) || isIngredientEmoji(original)) return original;
     return null;
+  }
+  /**
+   * 保留原上传封面 / 显式 Emoji：禁用由名称或分类派生的展示图标覆盖原 imagePath。
+   * 原始无封面且无显式图标时返回 null（不把前端派生 Emoji 写死入库）。
+   */
+  function preservedIngredientImagePath(item) {
+    if (isSafeUploadedCoverUrl(item?.imagePath)) return String(item.imagePath).trim();
+    const explicit = item?.explicitIcon == null ? '' : String(item.explicitIcon).trim();
+    if (isIngredientEmoji(explicit)) return explicit;
+    const fallback = item?.imagePath == null ? '' : String(item.imagePath).trim();
+    return isIngredientEmoji(fallback) ? fallback : null;
   }
   /** 纯文本/图标槽位：上传路径与历史占位文件名绝不外漏，其余文本（含注入载荷）原样作为纯文本。 */
   function textIcon(value, fallback) {
@@ -2010,23 +2023,24 @@
         body.quantity = quantity;
         body.unit = unit;
       }
-      const promise = (async () => {
-        const result = await ApiClient.post(`/ingredients/${encodeURIComponent(id)}/consume`, body);
-        const mapped = mapPantryItem(result.ingredient);
-        service.data = service.data.some((x) => x.id === mapped.id)
-          ? service.data.map((x) => (x.id === mapped.id ? mapped : x))
-          : [mapped, ...service.data];
-        // 详情窗开着时由 pantry:changed 订阅就地刷新；列表页点「-」绝不误弹详情窗。
-        emit('pantry:changed');
-        const consumedLabel =
-          mode === 'ALL'
-            ? '已全部消耗该食材'
-            : `已消耗 ${body.quantity}${UNIT_LABELS[body.unit] ?? ''}`;
-        toast(consumedLabel, 'success');
-        return mapped;
-      })();
-      promise
-        .catch(async (error) => {
+      // 冲突刷新必须并入实际返回给调用方（含 adjustStock 串行队列）的 Promise 链：
+      // 409 时先等 getByIdRemote 刷新完最新缓存，再提示并抛出原冲突错误，队列后续任务才会看到新版本。
+      return (async () => {
+        try {
+          const result = await ApiClient.post(`/ingredients/${encodeURIComponent(id)}/consume`, body);
+          const mapped = mapPantryItem(result.ingredient);
+          service.data = service.data.some((x) => x.id === mapped.id)
+            ? service.data.map((x) => (x.id === mapped.id ? mapped : x))
+            : [mapped, ...service.data];
+          // 详情窗开着时由 pantry:changed 订阅就地刷新；列表页点「-」绝不误弹详情窗。
+          emit('pantry:changed');
+          const consumedLabel =
+            mode === 'ALL'
+              ? '已全部消耗该食材'
+              : `已消耗 ${body.quantity}${UNIT_LABELS[body.unit] ?? ''}`;
+          toast(consumedLabel, 'success');
+          return mapped;
+        } catch (error) {
           if (error?.status === 409) {
             try {
               // 真实版本冲突诊断：刷新缓存拿到最新 version/库存，原冲突错误仍继续抛出提示。
@@ -2036,27 +2050,21 @@
             }
           }
           fail(error);
-        })
-        .catch(() => undefined);
-      return promise;
+          throw error;
+        }
+      })();
     };
     // 冰箱步进器专用：同一食材的连续 + / - 按 id 串行排队执行，不同食材互不阻塞；
     // 每个任务真正开始时才重新读取最新缓存并计算目标数量，绝不在入队时算死 nextVal。
     const adjustQueues = new Map();
-    const roundPantryQty = (value) => Math.round(Number(value) * 100) / 100;
+    // 与后端 numbers.ts 对齐：统一 6 位小数精度（1e-9 视为 0），避免 0.501 - 0.5 被 2 位舍入清零
+    const roundPantryQty = (value) => Number(Number(value).toFixed(6));
+    const PANTRY_QTY_EPSILON = 1e-9;
     const pantryAdjustStep = (item) => {
       const unitKey = toBackendUnit(item?.unitKey || item?.unit);
       if (unitKey === 'GRAM' || unitKey === 'MILLILITER') return 50;
       if (unitKey === 'KILOGRAM' || unitKey === 'LITER') return 0.5;
       return 1;
-    };
-    // 保留原上传封面 / 显式 Emoji：禁用由名称或分类派生的 item.icon 覆盖原 imagePath。
-    const preservedIngredientImagePath = (item) => {
-      if (isSafeUploadedCoverUrl(item?.imagePath)) return String(item.imagePath).trim();
-      const explicit = item?.explicitIcon == null ? '' : String(item.explicitIcon).trim();
-      if (isIngredientEmoji(explicit)) return explicit;
-      const fallback = item?.imagePath == null ? '' : String(item.imagePath).trim();
-      return isIngredientEmoji(fallback) ? fallback : null;
     };
     const enqueuePantryAdjust = (id, task) => {
       const previous = adjustQueues.get(id) || Promise.resolve();
@@ -2097,7 +2105,7 @@
         if (dir < 0) {
           if (current <= 0) return latest;
           const nextVal = roundPantryQty(Math.max(0, current - step));
-          if (nextVal <= 0) return service.consume(latest.id, 'all');
+          if (nextVal <= PANTRY_QTY_EPSILON) return service.consume(latest.id, 'all');
           return service.consume(latest.id, {
             quantity: step,
             unit: backendUnit || latest.unitKey || latest.unit,
@@ -8278,34 +8286,35 @@
               throw new ApiError(422, 'INGREDIENT_EXPIRY_INVALID', '剩余天数必须是数字');
             expireDaysLeft = days;
           }
-          // 自定义分类：解析「＋ 自定义分类」手输值（1–12 字、非保留词、无危险控制符）
+          // 自定义分类：解析「＋ 自定义分类」手输值（与后端同一口径：1–12 字、非保留词/哨兵值、无危险控制符）
           const categorySelect = read('formIngCategory');
           let category = categorySelect?.value || '';
           if (category === '__custom__') {
             category = String(read('formIngCategoryCustom')?.value ?? '').trim();
-            if (
-              !category ||
-              category.length > 12 ||
-              /[\u0000-\u001f\u007f-\u009f]/.test(category) ||
-              category === 'all' ||
-              category === '全部'
-            ) {
-              throw new ApiError(422, 'INGREDIENT_CATEGORY_INVALID', '自定义分类名需为 1–12 个字符');
+            if (!isValidCustomIngredientCategoryName(category)) {
+              throw new ApiError(
+                422,
+                'INGREDIENT_CATEGORY_INVALID',
+                '自定义分类名需为 1–12 个字符，且不能使用保留词或不可见字符',
+              );
             }
           }
+          // 编辑态且未改图标下拉：原样保留既有封面/显式 Emoji（原始 null 继续传 null），
+          // 绝不把前端派生展示用的 Emoji 写死入库。
+          const iconField = read('formIngIcon');
+          const iconUnchanged =
+            Boolean(id) && Boolean(iconField) && iconField.value === iconField.dataset.initialIcon;
+          const resolvedIcon = iconUnchanged
+            ? existing
+              ? preservedIngredientImagePath(existing)
+              : isSafeUploadedCoverUrl(iconField?.dataset.originalImagePath)
+                ? String(iconField.dataset.originalImagePath).trim()
+                : iconField?.value || ''
+            : iconField?.value || '';
           const payload = {
             name: read('formIngName')?.value.trim() || '',
             category,
-            // 未改图标时保留上传封面；用户选择新图标时才替换。
-            icon: (() => {
-              const field = read('formIngIcon');
-              const original = field?.dataset.originalImagePath;
-              return id &&
-                isSafeUploadedCoverUrl(original) &&
-                field.value === field.dataset.initialIcon
-                ? original
-                : field?.value || '';
-            })(),
+            icon: resolvedIcon,
             stock: (() => {
               const raw = String(read('formIngStockNum')?.value ?? '').trim();
               return raw === '' ? null : Number(raw);
@@ -8365,14 +8374,12 @@
           }
           if (category === '__custom__') {
             category = String(document.getElementById('formShopCategoryCustom')?.value ?? '').trim();
-            if (
-              !category ||
-              category.length > 12 ||
-              /[\u0000-\u001f\u007f-\u009f]/.test(category) ||
-              category.toLowerCase() === 'all' ||
-              category === '全部'
-            ) {
-              throw new ApiError(422, 'SHOPPING_CATEGORY_INVALID', '自定义分类名需为 1–12 个字符');
+            if (!isValidCustomIngredientCategoryName(category)) {
+              throw new ApiError(
+                422,
+                'SHOPPING_CATEGORY_INVALID',
+                '自定义分类名需为 1–12 个字符，且不能使用保留词或不可见字符',
+              );
             }
           }
           const qtyEl = document.getElementById('formShopQty');
@@ -9193,6 +9200,7 @@
     INGREDIENT_CATEGORIES,
     INGREDIENT_CATEGORY_ICONS,
     normalizeIngredientCategory,
+    isValidCustomIngredientCategoryName,
     deriveIngredientIcon,
     isIngredientEmoji,
   };

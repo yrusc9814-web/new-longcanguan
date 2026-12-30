@@ -49,10 +49,17 @@ const LEGACY_CATEGORY_MAP = new Map<string, BuiltinIngredientCategory>([
   ['其他类', '其他'],
 ]);
 
-/** 自定义分类保留词与原型链危险键（绝不作为分类名落库或展示）。 */
-const RESERVED_CUSTOM_CATEGORY = new Set(['all', '全部', '__proto__', 'constructor', 'prototype']);
+/** 自定义分类保留词与原型链危险键（大小写不敏感，绝不作为分类名落库或展示）。 */
+const RESERVED_CUSTOM_CATEGORY = new Set([
+  'all',
+  '全部',
+  '__custom__',
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
 const CUSTOM_CATEGORY_MAX_LENGTH = 12;
-/** 控制符（C0 / DEL / C1）与零宽/行分隔等不可见危险控制字符。 */
+/** 控制符（C0 / DEL / C1）、零宽/双向控制字符与行分隔等不可见危险控制字符。 */
 function hasDangerousCategoryControl(text: string): boolean {
   for (const char of text) {
     const code = char.codePointAt(0) ?? 0;
@@ -61,7 +68,9 @@ function hasDangerousCategoryControl(text: string): boolean {
       (code >= 0x7f && code <= 0x9f) ||
       (code >= 0x200b && code <= 0x200f) ||
       code === 0x2028 ||
-      code === 0x2029
+      code === 0x2029 ||
+      (code >= 0x202a && code <= 0x202e) ||
+      code === 0xfeff
     ) {
       return true;
     }

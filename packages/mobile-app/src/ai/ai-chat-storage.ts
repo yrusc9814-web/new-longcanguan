@@ -217,7 +217,7 @@ export function normalizeStoredState(
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Record<string, unknown>;
   const list = Array.isArray(obj.conversations) ? obj.conversations : [];
-  const deletedMap = readDeletedConversations();
+  const deletedIds = new Set(Object.keys(readDeletedConversations()));
   const conversations: AiChatConversation[] = list
     .map((c) => {
       const rec = c && typeof c === 'object' ? (c as Record<string, unknown>) : {};
@@ -231,11 +231,8 @@ export function normalizeStoredState(
           .filter((m): m is AiChatMessage => Boolean(m)),
       };
     })
-    // 删除墓碑：旧快照（localStorage 降级或旧 IndexedDB）里已删除的会话不得复活
-    .filter((conv) => {
-      const deletedAt = Number(deletedMap[conv.id] ?? 0);
-      return !(deletedAt > 0 && conv.updatedAt <= deletedAt);
-    });
+    // 删除墓碑：会话 ID 唯一不可复用，命中即确定过滤（不受系统时钟回拨影响）
+    .filter((conv) => !deletedIds.has(conv.id));
   const activeId =
     typeof obj.activeId === 'string' && conversations.some((c) => c.id === obj.activeId)
       ? obj.activeId
@@ -491,10 +488,22 @@ export function createAiChatStorage() {
   }
 
   function isValidSnapshot(raw: unknown): raw is StoredChatSnapshot {
-    if (!raw || typeof raw !== 'object') return false;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
     const obj = raw as Record<string, unknown>;
     const storedGen = Number(obj.gen) || 0;
     if (storedGen < getStorageGen()) return false;
+    // 基本结构校验：conversations 可以是缺省/数组，但数组元素必须是带非空字符串 id 与数组 messages 的对象，
+    // 避免损坏/伪造快照进入合并路径后引发整份历史恢复失败。
+    const convs = obj.conversations;
+    if (convs !== undefined && !Array.isArray(convs)) return false;
+    if (Array.isArray(convs)) {
+      for (const c of convs) {
+        if (!c || typeof c !== 'object' || Array.isArray(c)) return false;
+        const rec = c as Record<string, unknown>;
+        if (typeof rec.id !== 'string' || !rec.id.trim()) return false;
+        if (rec.messages !== undefined && !Array.isArray(rec.messages)) return false;
+      }
+    }
     const clearedAt = Number(getStorage()?.getItem(AI_CHAT_CLEARED_KEY) || 0) || 0;
     if (clearedAt) {
       const convs = Array.isArray(obj.conversations) ? obj.conversations : [];
@@ -524,16 +533,18 @@ export function createAiChatStorage() {
     const epoch = storageEpoch;
     let idbRaw: unknown = null;
     let fbRaw: unknown = null;
+    let fbRawText: string | null = null;
     try {
       idbRaw = await idbGet();
     } catch {
       idbUnavailable = true;
     }
     try {
-      const fb = getStorage()?.getItem(AI_CHAT_FALLBACK_KEY);
-      if (fb) fbRaw = JSON.parse(fb);
+      fbRawText = getStorage()?.getItem(AI_CHAT_FALLBACK_KEY) ?? null;
+      if (fbRawText) fbRaw = JSON.parse(fbRawText);
     } catch {
       fbRaw = null;
+      fbRawText = null;
     }
     if (epoch !== storageEpoch) {
       return { conversations: [], activeId: null, degradedFallback: false };
@@ -562,6 +573,32 @@ export function createAiChatStorage() {
     if (merged) lastLoadedRev = Math.max(lastLoadedRev, Number(merged.rev) || 0);
     knownStorageGen = getStorageGen();
     const state = normalizeStoredState(merged, ctx) ?? { conversations: [], activeId: null };
+    // 降级恢复成功写回 IndexedDB 后，再清理本次读到的过期 localStorage 降级快照；
+    // 若写回失败，或期间降级快照已被更新（字符串已变），保留原快照供下次启动继续恢复。
+    if (merged && degradedFallback && epoch === storageEpoch) {
+      const writeBack: StoredChatSnapshot = {
+        version: 1,
+        gen: getStorageGen(),
+        rev: nextRev(),
+        activeId: state.activeId ?? merged.activeId ?? null,
+        conversations: JSON.parse(JSON.stringify(state.conversations)) as AiChatConversation[],
+      };
+      try {
+        await idbSet(writeBack);
+        lastLoadedRev = Math.max(lastLoadedRev, writeBack.rev);
+        const storage = getStorage();
+        if (
+          epoch === storageEpoch &&
+          storage &&
+          fbRawText != null &&
+          storage.getItem(AI_CHAT_FALLBACK_KEY) === fbRawText
+        ) {
+          storage.removeItem(AI_CHAT_FALLBACK_KEY);
+        }
+      } catch {
+        // 写回失败保留降级快照，下次启动继续尝试合并
+      }
+    }
     return { ...state, degradedFallback };
   }
 
@@ -640,7 +677,159 @@ export function createAiChatStorage() {
   };
 }
 
-/** 合并多会话 IndexedDB 快照与较新的单会话 localStorage 降级快照（按 conv.id 去重）。 */
+/** 合并两张卡片列表：结构取主快照（IDB 完整版），仅对已提交状态做单向合并，绝不回退。 */
+function mergeActionCardLists(
+  primaryCards: AiActionCard[] | undefined,
+  fallbackCards: AiActionCard[] | undefined,
+): AiActionCard[] | undefined {
+  const pList = Array.isArray(primaryCards) ? primaryCards : [];
+  const fList = Array.isArray(fallbackCards) ? fallbackCards : [];
+  if (!pList.length && !fList.length) return undefined;
+  const fById = new Map<string, AiActionCard>();
+  for (const card of fList) if (card && card.id) fById.set(card.id, card);
+  const out: AiActionCard[] = [];
+  const seen = new Set<string>();
+  for (const p of pList) {
+    if (!p || !p.id) continue;
+    seen.add(p.id);
+    const f = fById.get(p.id);
+    out.push(f ? mergeActionCardCommittedState(p, f) : p);
+  }
+  for (const f of fList) {
+    if (!f || !f.id || seen.has(f.id)) continue;
+    seen.add(f.id);
+    out.push(f);
+  }
+  return out;
+}
+
+function mergeBooleanLists(primary?: boolean[], fallback?: boolean[]): boolean[] | undefined {
+  if (!Array.isArray(primary) && !Array.isArray(fallback)) return undefined;
+  if (!Array.isArray(primary)) return fallback!.slice();
+  if (!Array.isArray(fallback)) return primary.slice();
+  const length = Math.max(primary.length, fallback.length);
+  return Array.from({ length }, (_, index) => Boolean(primary[index]) || Boolean(fallback[index]));
+}
+
+function mergeActionCardCommittedState(
+  primary: AiActionCard,
+  fallback: AiActionCard,
+): AiActionCard {
+  const merged = { ...primary } as AiActionCard;
+  if (fallback.committed === true) merged.committed = true;
+  const primarySummary =
+    typeof primary.committedSummary === 'string' ? primary.committedSummary : '';
+  const fallbackSummary =
+    typeof fallback.committedSummary === 'string' ? fallback.committedSummary : '';
+  if (fallbackSummary.length > primarySummary.length) merged.committedSummary = fallbackSummary;
+  const selection = mergeBooleanLists(primary.committedSelection, fallback.committedSelection);
+  if (selection) merged.committedSelection = selection;
+  const primaryNames = Array.isArray(primary.committedItemNames) ? primary.committedItemNames : [];
+  const fallbackNames = Array.isArray(fallback.committedItemNames)
+    ? fallback.committedItemNames
+    : [];
+  const names = primaryNames.length >= fallbackNames.length ? primaryNames : fallbackNames;
+  if (names.length) merged.committedItemNames = names.slice();
+  if (merged.kind === 'FRIDGE_BATCH' || merged.kind === 'SHOPPING_BATCH') {
+    const itemCount = Array.isArray(merged.items) ? merged.items.length : 0;
+    const validIndices = (list: number[] | undefined): number[] =>
+      Array.isArray(list)
+        ? list.filter(
+            (i) =>
+              typeof i === 'number' &&
+              Number.isInteger(i) &&
+              i >= 0 &&
+              (itemCount === 0 || i < itemCount),
+          )
+        : [];
+    const primaryIndices =
+      primary.kind === merged.kind
+        ? validIndices((primary as { committedIndices?: number[] }).committedIndices)
+        : [];
+    const fallbackIndices =
+      fallback.kind === merged.kind
+        ? validIndices((fallback as { committedIndices?: number[] }).committedIndices)
+        : [];
+    const indexSet = new Set<number>([...primaryIndices, ...fallbackIndices]);
+    if (indexSet.size) merged.committedIndices = Array.from(indexSet).sort((a, b) => a - b);
+    const primarySelected =
+      primary.kind === merged.kind ? (primary as { selected?: boolean[] }).selected : undefined;
+    const fallbackSelected =
+      fallback.kind === merged.kind ? (fallback as { selected?: boolean[] }).selected : undefined;
+    if (!primarySelected && fallbackSelected) merged.selected = fallbackSelected.slice();
+  }
+  return merged;
+}
+
+function mergeChatMessage(primary: AiChatMessage, fallback: AiChatMessage): AiChatMessage {
+  const primaryText = String(primary.text ?? '');
+  const fallbackText = String(fallback.text ?? '');
+  const text = primaryText.length >= fallbackText.length ? primaryText : fallbackText;
+  const thumb = sanitizeChatThumb(primary.imageThumb) || sanitizeChatThumb(fallback.imageThumb);
+  const cards = mergeActionCardLists(primary.cards, fallback.cards);
+  const merged: AiChatMessage = {
+    ...primary,
+    text,
+    hasImage: Boolean(primary.hasImage || fallback.hasImage),
+    stopped: Boolean(primary.stopped || fallback.stopped),
+    ts: Number(primary.ts) || Number(fallback.ts) || 0,
+  };
+  if (thumb) merged.imageThumb = thumb;
+  else delete merged.imageThumb;
+  if (cards && cards.length) merged.cards = cards;
+  else delete merged.cards;
+  return merged;
+}
+
+/** 按 msg.id 合并消息：保留主快照完整历史，重叠消息取更长正文/合法缩略图/完整卡片，追加降级快照新增消息。 */
+function mergeMessageLists(
+  primaryMessages: AiChatMessage[] | undefined,
+  fallbackMessages: AiChatMessage[] | undefined,
+): AiChatMessage[] {
+  const pList = Array.isArray(primaryMessages) ? primaryMessages : [];
+  const fList = Array.isArray(fallbackMessages) ? fallbackMessages : [];
+  const fById = new Map<string, AiChatMessage>();
+  for (const m of fList) if (m && m.id) fById.set(m.id, m);
+  const out: AiChatMessage[] = [];
+  const seen = new Set<string>();
+  for (const p of pList) {
+    if (!p) continue;
+    if (!p.id) {
+      out.push(p);
+      continue;
+    }
+    seen.add(p.id);
+    const f = fById.get(p.id);
+    out.push(f ? mergeChatMessage(p, f) : p);
+  }
+  for (const f of fList) {
+    if (!f || !f.id || seen.has(f.id)) continue;
+    seen.add(f.id);
+    out.push(f);
+  }
+  return out;
+}
+
+function mergeConversation(
+  primary: AiChatConversation,
+  fallback: AiChatConversation,
+): AiChatConversation {
+  const primaryUpdated = Number(primary.updatedAt) || 0;
+  const fallbackUpdated = Number(fallback.updatedAt) || 0;
+  const fallbackNewer = fallbackUpdated >= primaryUpdated;
+  const title = fallbackNewer
+    ? fallback.title || primary.title || ''
+    : primary.title || fallback.title || '';
+  return {
+    id: primary.id,
+    title: String(title),
+    createdAt: Number(primary.createdAt) || Number(fallback.createdAt) || 0,
+    updatedAt: Math.max(primaryUpdated, fallbackUpdated),
+    messages: mergeMessageLists(primary.messages, fallback.messages),
+  };
+}
+
+/** 合并多会话 IndexedDB 快照与较新的单会话 localStorage 降级快照（同 ID 会话按 msg.id 合并，绝不整包覆盖）。 */
 function mergeSnapshots(
   primary: StoredChatSnapshot,
   fallback: StoredChatSnapshot,
@@ -652,9 +841,8 @@ function mergeSnapshots(
   for (const conv of fallback.conversations || []) {
     if (!conv || typeof conv.id !== 'string' || !conv.id) continue;
     const existing = byId.get(conv.id);
-    const existingUpdated = existing ? Number(existing.updatedAt) || 0 : 0;
-    const fallbackUpdated = Number(conv.updatedAt) || 0;
-    if (!existing || fallbackUpdated >= existingUpdated) byId.set(conv.id, conv);
+    // 同 ID 会话不再用裁剪后的降级快照整包覆盖 IDB 完整会话，而是按 msg.id 合并
+    byId.set(conv.id, existing ? mergeConversation(existing, conv) : conv);
   }
   const conversations = Array.from(byId.values());
   const activeId =

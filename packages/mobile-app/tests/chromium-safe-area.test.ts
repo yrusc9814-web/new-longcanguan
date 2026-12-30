@@ -6231,6 +6231,19 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     categoryChanged: string;
     panelPadBottom: number;
     toolsGap: number;
+    addTileVisible: boolean;
+    addTileFullyInView: boolean;
+    addTileNotClipped: boolean;
+    addTileHitSelf: boolean;
+    addTileOpensForm: boolean;
+    addTileRect: {
+      top: number;
+      bottom: number;
+      left: number;
+      right: number;
+      width: number;
+      height: number;
+    } | null;
     shoppingGap: number;
     importText: string;
     clearText: string;
@@ -6845,6 +6858,45 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         await waitEntranceSettled(lastTile);
         const panelPadBottom = Number.parseFloat(getComputedStyle(panel).paddingBottom) || 0;
         const toolsGap = lastTile ? panel.getBoundingClientRect().bottom - lastTile.getBoundingClientRect().bottom : -999;
+        // T-015 补强：末尾虚线 .tool-add-tile 必须完整可见未裁切、中心点可命中且真实点击能打开工具表单
+        const addTile = document.querySelector('#toolsCardGrid .tool-add-tile');
+        await waitEntranceSettled(addTile);
+        const addTileRectObj = addTile ? addTile.getBoundingClientRect() : null;
+        const panelRectNow = panel.getBoundingClientRect();
+        const addTileStyle = addTile ? getComputedStyle(addTile) : null;
+        const addTileVisible = !!addTile && !!addTileRectObj && addTileRectObj.width > 0 && addTileRectObj.height > 0 &&
+          !!addTileStyle && addTileStyle.display !== 'none' && addTileStyle.visibility !== 'hidden' && Number(addTileStyle.opacity) > 0.5;
+        const addTileFullyInView = !!addTileRectObj &&
+          addTileRectObj.top >= panelRectNow.top - 0.5 &&
+          addTileRectObj.bottom <= panelRectNow.bottom + 0.5 &&
+          addTileRectObj.left >= -0.5 &&
+          addTileRectObj.right <= window.innerWidth + 0.5 &&
+          addTileRectObj.top >= -0.5 &&
+          addTileRectObj.bottom <= window.innerHeight + 0.5;
+        const addTileNotClipped = !!addTile && addTile.scrollWidth <= addTile.clientWidth + 1 && addTile.scrollHeight <= addTile.clientHeight + 1;
+        const addTileHit = addTileRectObj
+          ? document.elementFromPoint(addTileRectObj.left + addTileRectObj.width / 2, addTileRectObj.top + addTileRectObj.height / 2)
+          : null;
+        const addTileHitSelf = !!addTile && !!addTileHit && (addTileHit === addTile || addTile.contains(addTileHit));
+        let addTileOpensForm = false;
+        if (addTile) {
+          addTile.click();
+          await wait(240);
+          const toolModal = document.getElementById('modalToolForm');
+          addTileOpensForm = !!toolModal && !toolModal.classList.contains('hidden');
+          window.BentoModal.close(true);
+          await wait(160);
+        }
+        const addTileRect = addTileRectObj
+          ? {
+              top: Math.round(addTileRectObj.top * 10) / 10,
+              bottom: Math.round(addTileRectObj.bottom * 10) / 10,
+              left: Math.round(addTileRectObj.left * 10) / 10,
+              right: Math.round(addTileRectObj.right * 10) / 10,
+              width: Math.round(addTileRectObj.width * 10) / 10,
+              height: Math.round(addTileRectObj.height * 10) / 10,
+            }
+          : null;
         window.switchPage('shopping');
         await wait(160);
         const shopPanel = document.getElementById('page-shopping');
@@ -6892,7 +6944,9 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         return {
           phoneClassOk, phoneAlign, hoursClassOk, hoursAlign,
           categoryValue, categoryLabel, categoryOverflow, categoryChanged,
-          panelPadBottom, toolsGap, shoppingGap,
+          panelPadBottom, toolsGap,
+          addTileVisible, addTileFullyInView, addTileNotClipped, addTileHitSelf, addTileOpensForm, addTileRect,
+          shoppingGap,
           importText, clearText, bulkTopDiff, bulkNowrap, bulkOverflow, docOverflow,
         };
       })()`);
@@ -6919,6 +6973,14 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       form.toolsGap,
       `工具页末行阴影不被裁：panel.bottom - tile.bottom = ${form.toolsGap}（3px 阴影设计，允许 0.5px 亚像素舍入）`,
     ).toBeGreaterThanOrEqual(2.5);
+    expect(form.addTileVisible, '末尾 .tool-add-tile 必须可见').toBe(true);
+    expect(
+      form.addTileFullyInView,
+      `.tool-add-tile 必须完整可见未裁切（rect=${JSON.stringify(form.addTileRect)}）`,
+    ).toBe(true);
+    expect(form.addTileNotClipped, '.tool-add-tile 内容不得被裁切').toBe(true);
+    expect(form.addTileHitSelf, '.tool-add-tile 中央点必须命中自身/子节点').toBe(true);
+    expect(form.addTileOpensForm, '点击 .tool-add-tile 必须打开工具表单').toBe(true);
     expect(
       form.shoppingGap,
       `备料页末卡阴影不被裁：panel.bottom - card.bottom = ${form.shoppingGap}（3px 阴影设计，允许 0.5px 亚像素舍入）`,
@@ -12674,6 +12736,15 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     await setDeviceMetrics(390, 844, true, 3);
     await navigate(baseUrl);
     await installM4RemoteStubs();
+    // 屏蔽应用启动背景请求失败经 adapter 产生的 toast（与本测试无关），避免其 opacity/transform 过渡污染 CSSTransition 采样
+    await chrome!.ws.evaluate<void>(`(() => {
+      window.showToast = () => {};
+      const t = document.getElementById('toastNotification');
+      if (t) {
+        t.classList.remove('is-shown');
+        t.classList.add('hidden');
+      }
+    })()`);
     await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 600))`);
     await chrome!.ws.send('Performance.enable');
     await chrome!.ws.send('Emulation.setCPUThrottlingRate', { rate: 6 });
@@ -12688,8 +12759,11 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         return map;
       };
 
-      const switchAndMeasure = async (theme: 'dark' | 'light') => {
+      const switchAndMeasure = async (theme: 'dark' | 'light', opts?: { disableVt?: boolean }) => {
+        // 采样前等待上一轮转场伪树清理/动画帧落定，避免把上一轮残余重算计入本轮
+        await chrome!.ws.evaluate<void>(`new Promise((r) => setTimeout(r, 260))`);
         const before = await readMetrics();
+        const disableVt = Boolean(opts?.disableVt);
         const detail = await chrome!.ws.evaluate<{
           firstFrameMs: number;
           styleMutCount: number;
@@ -12698,7 +12772,11 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
           hasFlipClass: boolean;
           hasStaticStyle: boolean;
           theme: string;
+          vtCalls: number;
+          updateDoneTransitions: number;
+          finishedTransitions: number;
         }>(`new Promise((resolve) => {
+          const disableVt = ${disableVt ? 'true' : 'false'};
           let styleMutCount = 0;
           const mo = new MutationObserver((muts) => {
             for (const m of muts) {
@@ -12713,6 +12791,40 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
             }
           });
           mo.observe(document.head, { childList: true, subtree: true, characterData: true });
+          const countCssTransitions = () =>
+            document
+              .getAnimations({ subtree: true })
+              .filter((anim) => anim.constructor?.name === 'CSSTransition').length;
+          let vtCalls = 0;
+          let updateDoneTransitions = 0;
+          let finishedTransitions = 0;
+          const origVt = document.startViewTransition;
+          const hadOwnVt = Object.prototype.hasOwnProperty.call(document, 'startViewTransition');
+          if (disableVt) {
+            Object.defineProperty(document, 'startViewTransition', {
+              value: undefined,
+              configurable: true,
+              writable: true,
+            });
+          } else if (typeof origVt === 'function') {
+            document.startViewTransition = (cb) => {
+              vtCalls += 1;
+              const vt = origVt.call(document, cb);
+              // 异步更新生效阶段（update callback 已应用新主题 DOM、转场动画开始）采样逐元素 CSSTransition 数量
+              vt.updateCallbackDone
+                ?.then?.(() => {
+                  updateDoneTransitions = Math.max(updateDoneTransitions, countCssTransitions());
+                })
+                ?.catch?.(() => {});
+              // 转场完成后再次采样，确认无残留逐元素颜色/阴影过渡
+              vt.finished
+                ?.then?.(() => {
+                  finishedTransitions = countCssTransitions();
+                })
+                ?.catch?.(() => {});
+              return vt;
+            };
+          }
           const t0 = performance.now();
           window.setAppTheme('${theme}');
           const hasFlipClass = document.documentElement.classList.contains('m1-theme-flip');
@@ -12737,6 +12849,8 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
           // 使用定长静默窗口而非高频 rAF 泵，避免无关的既有 CSS keyframe 动画被强制逐帧计入 RecalcStyle
           setTimeout(() => {
             mo.disconnect();
+            if (hadOwnVt) document.startViewTransition = origVt;
+            else delete document.startViewTransition;
             resolve({
               firstFrameMs,
               styleMutCount,
@@ -12745,6 +12859,9 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
               hasFlipClass,
               hasStaticStyle: Boolean(document.getElementById('dafan-tailwind-static')),
               theme: document.documentElement.getAttribute('data-theme') || 'light',
+              vtCalls,
+              updateDoneTransitions,
+              finishedTransitions,
             });
           }, 360);
         })`);
@@ -12763,8 +12880,18 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       const second = await switchAndMeasure('light');
       const third = await switchAndMeasure('dark');
       const fourth = await switchAndMeasure('light');
+      // 同条件对照：关闭 View Transition 时 RecalcStyleCount 必须 ≤ 4，与正常根快照掀页（≤ 16）区分
+      const baselineDark = await switchAndMeasure('dark', { disableVt: true });
+      const baselineLight = await switchAndMeasure('light', { disableVt: true });
       console.info(
-        `[chromium-safe-area] T-013 6x CPU 切主题实测: ${JSON.stringify({ first, second, third, fourth })}`,
+        `[chromium-safe-area] T-013 6x CPU 切主题实测: ${JSON.stringify({
+          first,
+          second,
+          third,
+          fourth,
+          baselineDark,
+          baselineLight,
+        })}`,
       );
 
       for (const sample of [first, second, third, fourth]) {
@@ -12774,6 +12901,15 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
           sample.transitionCount,
           `切主题不得触发任何 CSSTransition 过渡风暴: ${JSON.stringify(sample.transitionTargets)}`,
         ).toBe(0);
+        expect(sample.vtCalls, '正常掀页必须触发 startViewTransition').toBeGreaterThanOrEqual(1);
+        expect(
+          sample.updateDoneTransitions,
+          'View Transition 异步更新生效阶段不得出现逐元素 CSSTransition',
+        ).toBe(0);
+        expect(
+          sample.finishedTransitions,
+          'View Transition 完成后不得残留逐元素 CSSTransition',
+        ).toBe(0);
         expect(sample.hasFlipClass, '不得再挂 m1-theme-flip 掀页类').toBe(false);
         expect(
           sample.recalcStyleCount,
@@ -12782,8 +12918,20 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
           `6× CPU 节流下切主题 RecalcStyle 次数=${sample.recalcStyleCount} 须 ≤ 16（含根快照转场周期）`,
         ).toBeLessThanOrEqual(16);
       }
+      for (const baseline of [baselineDark, baselineLight]) {
+        expect(baseline.vtCalls, '关闭 View Transition 对照不得调用 startViewTransition').toBe(0);
+        expect(baseline.transitionCount, '关闭 View Transition 对照不得有 CSSTransition').toBe(0);
+        expect(baseline.updateDoneTransitions).toBe(0);
+        expect(baseline.finishedTransitions).toBe(0);
+        expect(
+          baseline.recalcStyleCount,
+          `关闭 View Transition 同条件对照 RecalcStyle 次数=${baseline.recalcStyleCount} 须 ≤ 4`,
+        ).toBeLessThanOrEqual(4);
+      }
       expect(first.theme).toBe('dark');
       expect(second.theme).toBe('light');
+      expect(baselineDark.theme).toBe('dark');
+      expect(baselineLight.theme).toBe('light');
     } finally {
       await chrome!.ws.send('Emulation.setCPUThrottlingRate', { rate: 1 });
     }
@@ -13270,6 +13418,77 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     } finally {
       await chrome!.ws.send('Emulation.setEmulatedMedia', { features: [] });
     }
+
+    // IME 展开跳过斜角掀页：nativeImeHeightDp > 0 / body.ime-open 两种状态均 0 次 startViewTransition 且主题即时生效；收起后恢复掀页
+    const ime = await chrome!.ws.evaluate<{
+      nativeImeVtCalls: number;
+      nativeImmediateAttr: string | null;
+      nativeSettledAttr: string | null;
+      restoredVtCalls: number;
+      restoredAttrAfterWait: string | null;
+      imeOpenVtCalls: number;
+      imeOpenImmediateAttr: string | null;
+      imeOpenSettledAttr: string | null;
+    }>(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const orig = document.startViewTransition;
+      let vtCalls = 0;
+      document.startViewTransition = (...args) => {
+        vtCalls += 1;
+        return orig.apply(document, args);
+      };
+      try {
+        window.setAppTheme('light');
+        await wait(120);
+        // 1) nativeImeHeightDp > 0：同步瞬切不启动 View Transition
+        window.__dafanNativeImeChanged(320);
+        vtCalls = 0;
+        window.setAppTheme('dark');
+        const nativeImmediateAttr = document.documentElement.getAttribute('data-theme');
+        await wait(120);
+        const nativeSettledAttr = document.documentElement.getAttribute('data-theme');
+        const nativeImeVtCalls = vtCalls;
+        // 2) 收起软键盘后恢复斜角掀页
+        window.__dafanNativeImeChanged(0);
+        vtCalls = 0;
+        window.setAppTheme('light');
+        await wait(420);
+        const restoredVtCalls = vtCalls;
+        const restoredAttrAfterWait = document.documentElement.getAttribute('data-theme');
+        // 3) body.ime-open 同样同步瞬切不启动 View Transition
+        document.body.classList.add('ime-open');
+        vtCalls = 0;
+        window.setAppTheme('dark');
+        const imeOpenImmediateAttr = document.documentElement.getAttribute('data-theme');
+        await wait(120);
+        const imeOpenSettledAttr = document.documentElement.getAttribute('data-theme');
+        const imeOpenVtCalls = vtCalls;
+        document.body.classList.remove('ime-open');
+        await wait(80);
+        return {
+          nativeImeVtCalls,
+          nativeImmediateAttr,
+          nativeSettledAttr,
+          restoredVtCalls,
+          restoredAttrAfterWait,
+          imeOpenVtCalls,
+          imeOpenImmediateAttr,
+          imeOpenSettledAttr
+        };
+      } finally {
+        document.startViewTransition = orig;
+      }
+    })()`);
+    expect(ime.nativeImeVtCalls, 'nativeImeHeightDp > 0 不得启动 View Transition').toBe(0);
+    expect(ime.nativeImmediateAttr, 'nativeImeHeightDp > 0 切主题必须即时生效（深色）').toBe(
+      'dark',
+    );
+    expect(ime.nativeSettledAttr).toBe('dark');
+    expect(ime.restoredVtCalls, '收起键盘后恢复斜角掀页 View Transition').toBeGreaterThanOrEqual(1);
+    expect(ime.restoredAttrAfterWait, '收起后切回浅色生效').toBeNull();
+    expect(ime.imeOpenVtCalls, 'body.ime-open 不得启动 View Transition').toBe(0);
+    expect(ime.imeOpenImmediateAttr, 'body.ime-open 切主题必须即时生效（深色）').toBe('dark');
+    expect(ime.imeOpenSettledAttr).toBe('dark');
   }, 180000);
 
   it('T-015 AC3a AI 未配置发送前拦截：保留草稿/不写历史/不生成，引导卡可直达配置并自动收起', async () => {
@@ -14157,6 +14376,9 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       kiwiEditOptionExists: boolean;
       kiwiEditPutCategory: string;
       riceEditValue: string;
+      badFallback: Array<{ bad: string; ingError: string; shopError: string }>;
+      okFallbackCategory: string;
+      candidateValues: string[];
       dynamicChips: Array<{ category: string; count: string }>;
       staticChipCount: number;
       fruitFilteredNames: string[];
@@ -14211,6 +14433,38 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       const riceEditValue = document.getElementById('formIngCategory').value;
       window.BentoModal.closeAll();
       await wait(140);
+
+      // A4：index fallback 解析器与归一化层同口径；候选记忆/草稿恢复过滤非法保留词
+      const ingCatSel = document.getElementById('formIngCategory');
+      const ingCatCustom = document.getElementById('formIngCategoryCustom');
+      const shopCatSel = document.getElementById('formShopCategory');
+      const shopCatCustom = document.getElementById('formShopCategoryCustom');
+      const badFallback = [];
+      for (const bad of ['ALL', '__custom__', '__proto__', 'constructor', '水果\\u200b']) {
+        ingCatSel.value = '__custom__';
+        ingCatCustom.value = bad;
+        const rIng = window.resolveIngredientCategoryForSubmit();
+        shopCatSel.value = '__custom__';
+        shopCatSel.dataset.quickGroup = '';
+        shopCatSel.dataset.userTouched = 'true';
+        shopCatCustom.value = bad;
+        const rShop = window.resolveShopCategoryForSubmit('牛奶', false);
+        badFallback.push({ bad, ingError: rIng.error || '', shopError: rShop.error || '' });
+      }
+      ingCatSel.value = '__custom__';
+      ingCatCustom.value = '水果';
+      const okFallbackCategory = window.resolveIngredientCategoryForSubmit().category || '';
+      window.rememberCustomIngredientCategory('ALL');
+      window.rememberCustomIngredientCategory('__custom__');
+      window.rememberCustomIngredientCategory('水果');
+      window.BentoModal.open('ingredientForm');
+      await wait(220);
+      ingCatSel.value = '__custom__';
+      ingCatSel.dispatchEvent(new Event('change', { bubbles: true }));
+      await wait(60);
+      const candidateValues = Array.from(document.getElementById('ingredientCustomCategoryList').options).map((o) => o.value);
+      window.BentoModal.closeAll();
+      await wait(120);
 
       // 冰箱筛选动态胶囊
       window.switchPage('utensils');
@@ -14288,6 +14542,9 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
         kiwiEditOptionExists,
         kiwiEditPutCategory,
         riceEditValue,
+        badFallback,
+        okFallbackCategory,
+        candidateValues,
         dynamicChips,
         staticChipCount,
         fruitFilteredNames,
@@ -14308,6 +14565,19 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(res.kiwiEditOptionExists).toBe(true);
     expect(res.kiwiEditPutCategory).toBe('水果');
     expect(res.riceEditValue).toBe('宝宝辅食');
+    expect(res.badFallback).toHaveLength(5);
+    for (const entry of res.badFallback) {
+      expect(entry.ingError, `index 食材提交解析器应拒绝「${entry.bad}」`).toContain(
+        '自定义分类名',
+      );
+      expect(entry.shopError, `index 待买提交解析器应拒绝「${entry.bad}」`).toContain(
+        '自定义分类名',
+      );
+    }
+    expect(res.okFallbackCategory).toBe('水果');
+    expect(res.candidateValues).toContain('水果');
+    expect(res.candidateValues).not.toContain('ALL');
+    expect(res.candidateValues).not.toContain('__custom__');
     expect(res.staticChipCount).toBe(8);
     expect(res.dynamicChips.map((c) => c.category).sort()).toEqual(['宝宝辅食', '水果'].sort());
     expect(res.dynamicChips.find((c) => c.category === '水果')?.count).toBe('1');
@@ -14337,7 +14607,14 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     const res = await chrome!.ws.evaluate<{
       before: { category: string; stock: number };
       after: { category: string; stock: number } | null;
-      checkinCalled: boolean;
+      cardFound: boolean;
+      checkboxChecked: boolean;
+      importDisabled: boolean;
+      importText: string;
+      checkinCount: number;
+      checkinStatus: number;
+      checkinItemIds: string[];
+      shoppingId: string;
       shoppingName: string;
     }>(`(async () => {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -14368,16 +14645,44 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
       document.querySelector('#modalShoppingForm form').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
       await wait(420);
       const shoppingItem = window.BentoService.shopping.getAll().find((x) => x.name === '奇异果');
-      await window.BentoService.shopping.updateItem(shoppingItem.id, { completed: true });
-      await wait(160);
-      await Promise.resolve(window.importCheckedShoppingToPantry());
-      await wait(620);
+      // 真实点击：切到备料页 → 点卡片勾选框 → 点「买完了，放进冰箱」入库按钮
+      window.BentoModal.closeAll();
+      window.switchPage('shopping');
+      await wait(320);
+      const shopCards = Array.from(document.querySelectorAll('#shoppingListContainer .m5-shop-card'));
+      const shopCard = shopCards.find((c) => ((c.querySelector('.m5-row-title') || {}).textContent || '').indexOf('奇异果') >= 0) || null;
+      const cardFound = !!shopCard;
+      const checkbox = shopCard ? shopCard.querySelector('input[type="checkbox"]') : null;
+      let checkboxChecked = false;
+      if (checkbox) {
+        checkbox.click();
+        await wait(460);
+        const latestCard = Array.from(document.querySelectorAll('#shoppingListContainer .m5-shop-card'))
+          .find((c) => ((c.querySelector('.m5-row-title') || {}).textContent || '').indexOf('奇异果') >= 0) || null;
+        const latestCheckbox = latestCard ? latestCard.querySelector('input[type="checkbox"]') : null;
+        checkboxChecked = !!latestCheckbox && latestCheckbox.checked;
+      }
+      const importBtn = document.getElementById('btnShoppingImport');
+      const importDisabled = importBtn ? importBtn.disabled : true;
+      const importText = importBtn ? (importBtn.textContent || '').replace(/\\s+/g, ' ').trim() : '';
+      const requestsBeforeCheckin = window.__t15.state.requests.length;
+      if (importBtn) importBtn.click();
+      await wait(1000);
+      const afterRequests = window.__t15.state.requests.slice(requestsBeforeCheckin);
+      const checkinReqs = afterRequests.filter((r) => r.method === 'POST' && /\\/check-in$/.test(r.path));
+      const checkinReq = checkinReqs[0] || null;
       const latest = window.BentoService.pantry.getById(beforeItem.id) || window.BentoService.pantry.getAll().find((x) => x.name === '奇异果');
-      const checkinCalled = window.__t15.state.requests.some((r) => r.path.indexOf('/check-in') >= 0 && r.status === 200) || window.__t15.state.lists[0].version > 2;
       return {
         before: { category: beforeItem.category, stock: Number(beforeItem.stock) },
         after: latest ? { category: latest.category, stock: Number(latest.stock) } : null,
-        checkinCalled,
+        cardFound,
+        checkboxChecked,
+        importDisabled,
+        importText,
+        checkinCount: checkinReqs.length,
+        checkinStatus: checkinReq ? checkinReq.status : 0,
+        checkinItemIds: checkinReq && checkinReq.body && Array.isArray(checkinReq.body.itemIds) ? checkinReq.body.itemIds : [],
+        shoppingId: shoppingItem ? shoppingItem.id : '',
         shoppingName: shoppingItem ? shoppingItem.name : ''
       };
     })()`);
@@ -14385,7 +14690,13 @@ describe.skipIf(!enableChromiumSuite)('Chromium 窄屏安全区与主题回归',
     expect(res.after, '入库后应仍保留既有自定义分类 水果').toBeTruthy();
     expect(res.after!.category).toBe('水果');
     expect(res.after!.stock).toBe(5);
-    expect(res.checkinCalled).toBe(true);
+    expect(res.cardFound, '备料页应渲染出奇异果卡片').toBe(true);
+    expect(res.checkboxChecked, '真实点击勾选框后必须为已购态').toBe(true);
+    expect(res.importDisabled, '勾选后入库按钮必须启用').toBe(false);
+    expect(res.importText, `入库按钮文案「${res.importText}」`).toContain('买完了，放进冰箱 (1)');
+    expect(res.checkinCount, '真实点击入库按钮必须严格触发一次 POST /check-in').toBe(1);
+    expect(res.checkinStatus).toBe(200);
+    expect(res.checkinItemIds).toEqual([res.shoppingId]);
     expect(res.shoppingName).toBe('奇异果');
   }, 180000);
 

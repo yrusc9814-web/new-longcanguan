@@ -16085,7 +16085,11 @@
             if (savedDraft.unit != null && unitEl) unitEl.value = savedDraft.unit;
             if (savedDraft.category != null && shopCategorySelect) {
               const draftCategory = String(savedDraft.category || '').trim();
-              if (draftCategory) {
+              if (
+                draftCategory &&
+                (INGREDIENT_CATEGORIES.includes(draftCategory) ||
+                  isValidCustomIngredientCategoryLoose(draftCategory))
+              ) {
                 if (!INGREDIENT_CATEGORIES.includes(draftCategory)) {
                   ensureCustomSelectOption(shopCategorySelect, draftCategory);
                 }
@@ -16644,7 +16648,11 @@
             if (savedDraft.name != null) document.getElementById('formIngName').value = savedDraft.name;
             if (savedDraft.category != null && ingCategorySelect) {
               const draftCategory = String(savedDraft.category || '').trim();
-              if (draftCategory) {
+              if (
+                draftCategory &&
+                (INGREDIENT_CATEGORIES.includes(draftCategory) ||
+                  isValidCustomIngredientCategoryLoose(draftCategory))
+              ) {
                 if (!INGREDIENT_CATEGORIES.includes(draftCategory)) {
                   ensureCustomSelectOption(ingCategorySelect, draftCategory);
                 }
@@ -16938,9 +16946,26 @@
         return [];
       }
     }
+    // 自定义分类保留词（大小写不敏感）与不可见控制字符：与后端 categories.ts / adapter 完全一致
+    const CUSTOM_INGREDIENT_CATEGORY_RESERVED = new Set([
+      'all',
+      '全部',
+      '__custom__',
+      '__proto__',
+      'constructor',
+      'prototype',
+    ]);
+    const CUSTOM_INGREDIENT_CATEGORY_DANGEROUS = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e\ufeff]/;
+    function isValidCustomIngredientCategoryLoose(value) {
+      const raw = String(value == null ? '' : value).trim();
+      if (!raw || raw.length > 12) return false;
+      if (CUSTOM_INGREDIENT_CATEGORY_DANGEROUS.test(raw)) return false;
+      return !CUSTOM_INGREDIENT_CATEGORY_RESERVED.has(raw.toLowerCase());
+    }
     function rememberCustomIngredientCategory(name) {
       const text = String(name == null ? '' : name).trim();
       if (!text || INGREDIENT_CATEGORIES.includes(text)) return;
+      if (!isValidCustomIngredientCategoryLoose(text)) return;
       try {
         const list = Array.from(new Set([text, ...readCustomIngredientCategoryMemory()])).slice(0, 30);
         localStorage.setItem(CUSTOM_INGREDIENT_CATEGORY_STORAGE_KEY, JSON.stringify(list));
@@ -16950,7 +16975,14 @@
       const merged = [];
       const push = (value) => {
         const cat = String(value == null ? '' : value).trim();
-        if (cat && !INGREDIENT_CATEGORIES.includes(cat) && !merged.includes(cat)) merged.push(cat);
+        if (
+          cat &&
+          !INGREDIENT_CATEGORIES.includes(cat) &&
+          isValidCustomIngredientCategoryLoose(cat) &&
+          !merged.includes(cat)
+        ) {
+          merged.push(cat);
+        }
       };
       (BentoService.pantry.getAll ? BentoService.pantry.getAll() || [] : []).forEach((p) => push(p && p.category));
       const shoppingItems =
@@ -16975,14 +17007,12 @@
     }
     window.rememberCustomIngredientCategory = rememberCustomIngredientCategory;
     window.inferIngredientCategoryByName = inferIngredientCategoryByName;
-    /** 提交食材/待买表单前归一分类：解析「＋ 自定义分类」手输值并做 1–12 字安全校验。 */
+    /** 提交食材/待买表单前归一分类：解析「＋ 自定义分类」手输值并做 1–12 字 + 保留词/不可见字符安全校验。 */
     function resolveCustomCategoryValue(rawValue) {
       const raw = String(rawValue == null ? '' : rawValue).trim();
-      if (!raw || raw.length > 12) return '';
-      if (/[\u0000-\u001f\u007f-\u009f]/.test(raw)) return '';
-      if (raw === 'all' || raw === '全部') return '';
-      return raw;
+      return isValidCustomIngredientCategoryLoose(raw) ? raw : '';
     }
+    const CUSTOM_CATEGORY_INVALID_ERROR = '自定义分类名需为 1–12 个字符，且不能使用保留词或不可见字符';
     function resolveIngredientCategoryForSubmit() {
       const select = document.getElementById('formIngCategory');
       let category = select ? select.value : '';
@@ -16990,7 +17020,7 @@
         const custom = resolveCustomCategoryValue(
           document.getElementById('formIngCategoryCustom')?.value || ''
         );
-        if (!custom) return { error: '自定义分类名需为 1–12 个字符' };
+        if (!custom) return { error: CUSTOM_CATEGORY_INVALID_ERROR };
         category = custom;
       }
       return { category };
@@ -17011,7 +17041,7 @@
         const custom = resolveCustomCategoryValue(
           document.getElementById('formShopCategoryCustom')?.value || ''
         );
-        if (!custom) return { error: '自定义分类名需为 1–12 个字符' };
+        if (!custom) return { error: CUSTOM_CATEGORY_INVALID_ERROR };
         category = custom;
       }
       return { category };

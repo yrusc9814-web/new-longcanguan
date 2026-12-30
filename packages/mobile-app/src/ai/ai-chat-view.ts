@@ -137,6 +137,8 @@ export function createAiChatViewController(client: KitchenAiClient) {
   // 流式渲染 rAF 合并：每帧最多 parseStreamBuffer + DOM 渲染一次
   let liveRafPending = false;
   let liveRafHandle: number | null = null;
+  // 动作卡提交锁（按 card.id）：慢保存期间切会话再切回重建 DOM 时按钮仍禁用，防止重复 POST
+  const committingCardIds = new Set<string>();
 
   const configModal = createAiConfigModalController({
     client,
@@ -451,6 +453,8 @@ export function createAiChatViewController(client: KitchenAiClient) {
     hideHistoryPanel();
     refreshMessages();
     scrollToBottom();
+    // 切会话后持久化 activeId，重启仍停留在用户最后选中的会话
+    void persist();
   }
 
   function deleteConversation(id: string): void {
@@ -537,18 +541,52 @@ export function createAiChatViewController(client: KitchenAiClient) {
       .join('、');
   }
 
+  function findMountedCardNode(cardId: string): HTMLElement | null {
+    if (!cardId) return null;
+    const host = el('aiMessages');
+    if (!host) return null;
+    const nodes = host.querySelectorAll<HTMLElement>('.ai-card[data-card-id]');
+    for (const node of Array.from(nodes)) {
+      if (node.dataset.cardId === cardId) return node;
+    }
+    return null;
+  }
+
+  /** 请求落定后回写卡片 UI：来源会话已删不回写；非当前会话等切回重建；原 cardEl 脱离则按 card.id 替换或刷新当前会话。 */
+  function refreshCommittedCardNode(
+    conv: AiChatConversation,
+    card: AiActionCard,
+    cardEl: HTMLElement,
+    nextNode: () => HTMLElement,
+  ): void {
+    if (!state.conversations.includes(conv)) return;
+    if (state.activeId !== conv.id) return;
+    if (cardEl.isConnected) {
+      cardEl.replaceWith(nextNode());
+      return;
+    }
+    const mounted = findMountedCardNode(card.id);
+    if (mounted) {
+      mounted.replaceWith(nextNode());
+      return;
+    }
+    refreshMessages();
+  }
+
   async function handleCommitCard(
     conv: AiChatConversation,
     card: AiActionCard,
     btn: HTMLButtonElement,
     cardEl: HTMLElement,
   ): Promise<void> {
-    if (card.committed || generating) return;
+    if (card.committed || committingCardIds.has(card.id) || generating) return;
+    committingCardIds.add(card.id);
     btn.disabled = true;
-    const prevLabel = btn.textContent || '';
-    btn.textContent = '存入中…';
+    btn.textContent = '保存中…';
     try {
       const res = await commitActionCardToLocalApi(card);
+      // 来源会话已被删除：仅释放提交锁，不回写任何 UI/持久化
+      if (!state.conversations.includes(conv)) return;
       card.committed = true;
       card.committedSummary = res.summary;
       if (res.selection && (card.kind === 'FRIDGE_BATCH' || card.kind === 'SHOPPING_BATCH')) {
@@ -560,10 +598,12 @@ export function createAiChatViewController(client: KitchenAiClient) {
       conv.updatedAt = Date.now();
       storage.rememberCommittedCard(card, state.conversations);
       void persist();
-      const nextNode = buildCardNode(conv, card, false);
-      cardEl.replaceWith(nextNode);
+      committingCardIds.delete(card.id);
+      refreshCommittedCardNode(conv, card, cardEl, () => buildCardNode(conv, card, false));
       showToast(res.toastMessage, 'success');
     } catch (err) {
+      // 来源会话已被删除：仅释放提交锁，不回写任何 UI
+      if (!state.conversations.includes(conv)) return;
       const partialIndices = (err as { committedIndices?: unknown } | null)?.committedIndices;
       if (
         Array.isArray(partialIndices) &&
@@ -574,14 +614,17 @@ export function createAiChatViewController(client: KitchenAiClient) {
           .slice();
         conv.updatedAt = Date.now();
         void persist();
-        const nextNode = buildCardNode(conv, card, false);
-        cardEl.replaceWith(nextNode);
+        committingCardIds.delete(card.id);
+        refreshCommittedCardNode(conv, card, cardEl, () => buildCardNode(conv, card, false));
         showToast(err instanceof Error ? err.message : '部分存入失败，请重试', 'error');
         return;
       }
-      btn.disabled = false;
-      btn.textContent = prevLabel;
+      committingCardIds.delete(card.id);
+      // 失败落定后重建/还原卡片（若期间切会话导致原按钮脱离文档，按 card.id 替换或刷新当前会话）
+      refreshCommittedCardNode(conv, card, cardEl, () => buildCardNode(conv, card, false));
       showToast(err instanceof Error ? err.message : '存入失败，请重试', 'error');
+    } finally {
+      committingCardIds.delete(card.id);
     }
   }
 
@@ -599,6 +642,7 @@ export function createAiChatViewController(client: KitchenAiClient) {
           ? 'ai-card-store'
           : 'ai-card-batch';
     box.className = `ai-card ${kindCls}${committed ? ' is-committed' : ''}`;
+    box.dataset.cardId = card.id || '';
 
     const head = document.createElement('div');
     head.className = 'ai-card-head';
@@ -738,6 +782,10 @@ export function createAiChatViewController(client: KitchenAiClient) {
         if (committed) {
           btn.disabled = true;
           btn.textContent = `✓ 已存入 (${selectedCount})`;
+        } else if (committingCardIds.has(card.id)) {
+          // 慢保存期间重建 DOM（切会话再切回）：保持禁用，防止重复提交
+          btn.disabled = true;
+          btn.textContent = '保存中…';
         } else {
           const pendingCount = countPendingSelected();
           btn.textContent = `${committedSet.size > 0 ? resumeBtnLabel : baseBtnLabel} (${pendingCount})`;
@@ -765,7 +813,13 @@ export function createAiChatViewController(client: KitchenAiClient) {
         const commitBtn = document.createElement('button');
         commitBtn.type = 'button';
         commitBtn.className = 'lip-btn-primary ai-card-btn';
-        commitBtn.textContent = card.kind === 'RECIPE' ? '存入菜谱' : '存入好店';
+        if (committingCardIds.has(card.id)) {
+          // 慢保存期间重建 DOM（切会话再切回）：保持禁用，防止重复提交
+          commitBtn.disabled = true;
+          commitBtn.textContent = '保存中…';
+        } else {
+          commitBtn.textContent = card.kind === 'RECIPE' ? '存入菜谱' : '存入好店';
+        }
         commitBtn.addEventListener('click', () => {
           if (conv) void handleCommitCard(conv, card, commitBtn, box);
         });
@@ -1163,13 +1217,17 @@ export function createAiChatViewController(client: KitchenAiClient) {
       });
       return;
     }
-    const existing = currentConv();
     cancelActiveGeneration();
     hideHistoryPanel();
-    // 当前会话为空时直接复用，避免连点「+ 新对话」堆积大量空会话
-    if (existing && existing.messages.length === 0) {
+    // 复用任意已有空会话（不只在当前会话为空时），避免「A → 空 B → 切回 A → 再建空 C」交替堆积
+    const emptyConv = state.conversations.find((c) => c.messages.length === 0) ?? null;
+    if (emptyConv) {
+      state.activeId = emptyConv.id;
+      emptyConv.updatedAt = Date.now();
       clearComposer();
+      updateSendButton();
       refreshMessages();
+      scrollToBottom();
       void persist();
       return;
     }
