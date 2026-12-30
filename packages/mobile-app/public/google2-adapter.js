@@ -2050,6 +2050,8 @@
             }
           }
           fail(error);
+          // 已在本处 Toast 过的错误打标：列表页 adjustInventoryStock 的 catch 不得重复提示
+          if (error && typeof error === 'object') error._dafanToasted = true;
           throw error;
         }
       })();

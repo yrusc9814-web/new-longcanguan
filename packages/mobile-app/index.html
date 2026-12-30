@@ -17705,9 +17705,11 @@
       // T-015：统一走 adapter 的按 id 串行队列（+ 走原生目标数量增量 PUT，- 走 consume），
       // 入队不提前算死 nextVal；队列内重新读取最新缓存，保留真实 409 版本冲突诊断。
       if (typeof BentoService.pantry.adjustStock !== 'function') return;
-      Promise.resolve(BentoService.pantry.adjustStock(item.id, direction)).catch((e) =>
-        showToast(e?.message || (direction < 0 ? '扣减失败' : '增加库存失败'), 'error')
-      );
+      Promise.resolve(BentoService.pantry.adjustStock(item.id, direction)).catch((e) => {
+        // consume 内已 Toast 过的错误（_dafanToasted）不重复提示；其余失败仍由这里兜底提示
+        if (e && typeof e === 'object' && e._dafanToasted) return;
+        showToast(e?.message || (direction < 0 ? '扣减失败' : '增加库存失败'), 'error');
+      });
     }
     window.adjustInventoryStock = adjustInventoryStock;
 

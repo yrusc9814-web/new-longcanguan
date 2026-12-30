@@ -517,14 +517,6 @@ export function createAiChatStorage() {
     return true;
   }
 
-  function snapshotRank(raw: StoredChatSnapshot): number {
-    const latest = (raw.conversations || []).reduce(
-      (m, c) => Math.max(m, Number(c.updatedAt) || 0),
-      0,
-    );
-    return Math.max(Number(raw.rev) || 0, latest);
-  }
-
   async function load(ctx?: CardNormalizeContext): Promise<{
     conversations: AiChatConversation[];
     activeId: string | null;
@@ -554,15 +546,10 @@ export function createAiChatStorage() {
     let merged: StoredChatSnapshot | null = null;
     let degradedFallback = false;
     if (idbSnap && fbSnap) {
-      if (snapshotRank(fbSnap) > snapshotRank(idbSnap)) {
-        // 同时存在 IndexedDB 多会话快照与较新的 localStorage 单会话降级快照：
-        // 按 conv.id 合并（以较新快照更新当前会话），完整保留 IndexedDB 中的其他历史会话。
-        merged = mergeSnapshots(idbSnap, fbSnap);
-        degradedFallback = true;
-      } else {
-        merged = idbSnap;
-        degradedFallback = idbUnavailable;
-      }
+      // 同时存在 IndexedDB 多会话快照与 localStorage 降级快照：始终按 conv.id / msg.id 合并，
+      // 不再凭 snapshotRank 丢弃 fbSnap（系统时钟回拨时降级快照里的新增消息仍能安全并入）。
+      merged = mergeSnapshots(idbSnap, fbSnap);
+      degradedFallback = true;
     } else if (fbSnap) {
       merged = fbSnap;
       degradedFallback = true;
@@ -574,8 +561,9 @@ export function createAiChatStorage() {
     knownStorageGen = getStorageGen();
     const state = normalizeStoredState(merged, ctx) ?? { conversations: [], activeId: null };
     // 降级恢复成功写回 IndexedDB 后，再清理本次读到的过期 localStorage 降级快照；
+    // 若 idbGet() 实际失败（未读出现有 IDB），绝不把裁剪后的 fbSnap 盲写覆盖未读 IDB；
     // 若写回失败，或期间降级快照已被更新（字符串已变），保留原快照供下次启动继续恢复。
-    if (merged && degradedFallback && epoch === storageEpoch) {
+    if (merged && degradedFallback && !idbUnavailable && epoch === storageEpoch) {
       const writeBack: StoredChatSnapshot = {
         version: 1,
         gen: getStorageGen(),

@@ -35,6 +35,17 @@ import { createMiniDocument, mount, type MiniElement } from './helpers/mini-dom.
 import { createNodeSqliteDriver } from './helpers/node-sqlite-driver.js';
 
 const ADAPTER_PATH = resolve(import.meta.dirname, '..', 'public', 'google2-adapter.js');
+const INDEX_HTML_PATH = resolve(import.meta.dirname, '..', 'index.html');
+
+/** 从 index.html 精确截取指定函数源码（用于 vm/new Function 执行真实页面逻辑做单测）。 */
+function readIndexHtmlFunction(name: string): string {
+  const html = readFileSync(INDEX_HTML_PATH, 'utf8');
+  const start = html.indexOf(`    function ${name}(`);
+  if (start < 0) throw new Error(`index.html 未找到函数 ${name}`);
+  const end = html.indexOf('\n    }\n', start);
+  if (end < 0) throw new Error(`index.html 未找到函数 ${name} 的闭合位置`);
+  return html.slice(start, end + '\n    }'.length);
+}
 
 const EMPTY_CTX: KitchenContext = {
   inStock: [],
@@ -1076,6 +1087,82 @@ describe('T-015 模块 1：冰箱步进器真实 SQLite 增量批次保护', () 
       '蛋奶豆制',
     );
   }, 30000);
+
+  it('B1 减量 409 错误带 _dafanToasted 标记，列表页 adjustInventoryStock 不重复 Toast', async () => {
+    const onionId = await seedIngredient({
+      name: '洋葱',
+      category: '蔬菜',
+      unit: 'GRAM',
+      batches: [{ quantity: 200, unit: 'GRAM' }],
+    });
+    const adapter = mountAdapterWithLocalApi(harness.apiFetch);
+    const service = adapter.windowStub.BentoService as {
+      pantry: {
+        data: Array<Record<string, unknown>>;
+        reload: () => Promise<unknown>;
+        getById: (id: string) => Record<string, unknown> | undefined;
+        adjustStock: (id: string, direction: number) => Promise<Record<string, unknown>>;
+      };
+    };
+    adapter.domain.replacePantryService(service.pantry as unknown as Record<string, unknown>);
+    await service.pantry.reload();
+
+    // 外部推进版本，制造真实 409
+    const ext = await harness.apiFetch(`/api/v1/ingredients/${onionId}`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        name: '洋葱',
+        category: '蔬菜',
+        unit: 'GRAM',
+        version: 1,
+        quantity: 300,
+      }),
+    });
+    expect(ext.status).toBe(200);
+    adapter.toastSpy.mockClear();
+
+    let conflictError: unknown = null;
+    try {
+      await service.pantry.adjustStock(onionId, -1);
+    } catch (error) {
+      conflictError = error;
+    }
+    expect(conflictError).toBeTruthy();
+    expect((conflictError as { status?: number }).status).toBe(409);
+    expect((conflictError as { _dafanToasted?: boolean })._dafanToasted).toBe(true);
+    const adapterToasts = adapter.toastSpy.mock.calls.filter((call) =>
+      String(call[0]).includes('数据已在其他设备修改'),
+    );
+    expect(adapterToasts).toHaveLength(1);
+
+    // 真实页面 adjustInventoryStock（从 index.html 截取）：已标记错误不再重复 showToast
+    const adjustSource = readIndexHtmlFunction('adjustInventoryStock');
+    const pageToastSpy = vi.fn();
+    const fakePantry = {
+      getById: () => ({ id: onionId }),
+      adjustStock: vi.fn(async () => {
+        throw conflictError;
+      }),
+    };
+    const adjustInventoryStock = new Function(
+      'BentoService',
+      'showToast',
+      `${adjustSource}\nreturn adjustInventoryStock;`,
+    )({ pantry: fakePantry }, pageToastSpy) as (itemId: string, direction: number) => void;
+    adjustInventoryStock(onionId, -1);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(pageToastSpy, 'consume 已 Toast 的 409 不得在页面层重复提示').not.toHaveBeenCalled();
+
+    // 未打标错误（如 + 走 PUT 失败）仍必须由页面层提示一次
+    fakePantry.adjustStock = vi.fn(async () => {
+      throw Object.assign(new Error('网络不可用'), { status: 409 });
+    });
+    adjustInventoryStock(onionId, 1);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(pageToastSpy).toHaveBeenCalledTimes(1);
+    expect(pageToastSpy).toHaveBeenCalledWith('网络不可用', 'error');
+  }, 30000);
 });
 
 describe('T-015 模块 3：AI 推理流分流、Markdown 渲染、存储降级合并与发送前拦截', () => {
@@ -1942,5 +2029,302 @@ describe('T-015 模块 3：AI 推理流分流、Markdown 渲染、存储降级�
     expect(recovered.degradedFallback).toBe(true);
     expect(recovered.conversations.map((c) => c.id)).toEqual(['conv-fb']);
     expect(recovered.conversations[0]!.messages[0]!.text).toBe('降级消息');
+  }, 30000);
+
+  it('A1-a idbGet 读取失败时绝不盲写覆盖未读 IDB，保留 localStorage 降级快照待下次恢复', async () => {
+    let putCount = 0;
+    const makeDb = () => ({
+      objectStoreNames: { contains: () => true },
+      createObjectStore: () => ({}),
+      close: () => {},
+      transaction: () => {
+        const tx: {
+          oncomplete?: () => void;
+          onerror?: () => void;
+          onabort?: () => void;
+          objectStore: () => {
+            get: (key: string) => unknown;
+            put: (value: unknown, key: string) => void;
+          };
+        } = {
+          objectStore: () => ({
+            get: () => {
+              const req: { error?: Error; onsuccess?: () => void; onerror?: () => void } = {};
+              queueMicrotask(() => {
+                req.error = new Error('IndexedDB read failed');
+                req.onerror?.();
+              });
+              return req;
+            },
+            put: () => {
+              putCount += 1;
+            },
+          }),
+        };
+        queueMicrotask(() => tx.oncomplete?.());
+        return tx;
+      },
+    });
+    vi.stubGlobal('indexedDB', {
+      open: () => {
+        const req: {
+          result?: unknown;
+          onupgradeneeded?: () => void;
+          onsuccess?: () => void;
+          onerror?: () => void;
+        } = {};
+        req.result = makeDb();
+        queueMicrotask(() => {
+          req.onupgradeneeded?.();
+          req.onsuccess?.();
+        });
+        return req;
+      },
+      deleteDatabase: () => {
+        const req: { onsuccess?: () => void } = {};
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    });
+    const fbJson = JSON.stringify({
+      version: 1,
+      gen: 0,
+      rev: 10,
+      activeId: 'conv-fb',
+      conversations: [
+        {
+          id: 'conv-fb',
+          title: '降级快照',
+          createdAt: 1,
+          updatedAt: 50,
+          messages: [{ id: 'fb-m1', role: 'user', text: '只存在降级快照的消息', ts: 1 }],
+        },
+      ],
+    });
+    memStorage.store.set(AI_CHAT_FALLBACK_KEY, fbJson);
+
+    const res = await createAiChatStorage().load();
+    expect(res.degradedFallback).toBe(true);
+    expect(res.conversations.map((c) => c.id)).toEqual(['conv-fb']);
+    expect(res.conversations[0]!.messages[0]!.text).toBe('只存在降级快照的消息');
+    expect(putCount, 'idbGet 失败时绝不调用 idbSet 盲写覆盖未读 IDB').toBe(0);
+    expect(memStorage.store.get(AI_CHAT_FALLBACK_KEY)).toBe(fbJson);
+  }, 30000);
+
+  it('A1-b 时钟回拨（fbSnap rev/updatedAt 均小于 IDB）仍合并降级快照新增消息，写回 IDB 后清理降级快照', async () => {
+    const kv = new Map<string, unknown>();
+    let putCount = 0;
+    const makeDb = () => ({
+      objectStoreNames: { contains: () => true },
+      createObjectStore: () => ({}),
+      close: () => {},
+      transaction: () => {
+        const tx: {
+          oncomplete?: () => void;
+          onerror?: () => void;
+          onabort?: () => void;
+          objectStore: () => {
+            get: (key: string) => unknown;
+            put: (value: unknown, key: string) => void;
+          };
+        } = {
+          objectStore: () => ({
+            get: (key: string) => {
+              const req: { result?: unknown; onsuccess?: () => void } = {};
+              queueMicrotask(() => {
+                req.result = kv.get(key);
+                req.onsuccess?.();
+              });
+              return req;
+            },
+            put: (value: unknown, key: string) => {
+              putCount += 1;
+              kv.set(key, value);
+            },
+          }),
+        };
+        queueMicrotask(() => tx.oncomplete?.());
+        return tx;
+      },
+    });
+    vi.stubGlobal('indexedDB', {
+      open: () => {
+        const req: {
+          result?: unknown;
+          onupgradeneeded?: () => void;
+          onsuccess?: () => void;
+          onerror?: () => void;
+        } = {};
+        req.result = makeDb();
+        queueMicrotask(() => {
+          req.onupgradeneeded?.();
+          req.onsuccess?.();
+        });
+        return req;
+      },
+      deleteDatabase: () => {
+        const req: { onsuccess?: () => void } = {};
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      },
+    });
+
+    const primaryConv: AiChatConversation = {
+      id: 'conv-a',
+      title: 'IDB 旧会话',
+      createdAt: 1,
+      updatedAt: 1000,
+      messages: [
+        { id: 'm1', role: 'user', text: 'IDB 消息', ts: 1 },
+        { id: 'm2', role: 'assistant', text: 'IDB 回复', ts: 2 },
+      ],
+    };
+    await createAiChatStorage().save([primaryConv], 'conv-a');
+    expect(kv.size).toBe(1);
+    const putAfterSave = putCount;
+
+    // 时钟回拨：fbSnap 的 rev=1 / updatedAt=50 均远小于 IDB（rev=Date.now / updatedAt=1000），
+    // 但它带有 IDB 中不存在的新增消息 m3，必须仍被合并而不是被 snapshotRank 丢弃
+    memStorage.store.set(
+      AI_CHAT_FALLBACK_KEY,
+      JSON.stringify({
+        version: 1,
+        gen: 0,
+        rev: 1,
+        activeId: 'conv-a',
+        conversations: [
+          {
+            id: 'conv-a',
+            title: '降级快照（旧时间）',
+            createdAt: 1,
+            updatedAt: 50,
+            messages: [
+              { id: 'm1', role: 'user', text: 'IDB 消息', ts: 1 },
+              { id: 'm2', role: 'assistant', text: 'IDB 回复', ts: 2 },
+              { id: 'm3', role: 'user', text: '时钟回拨时的新增消息', ts: 3 },
+            ],
+          },
+        ],
+      }),
+    );
+
+    const merged = await createAiChatStorage().load();
+    expect(merged.degradedFallback).toBe(true);
+    expect(merged.conversations).toHaveLength(1);
+    const conv = merged.conversations[0]!;
+    expect(conv.messages.map((m) => m.id)).toEqual(['m1', 'm2', 'm3']);
+    expect(conv.messages[2]!.text).toBe('时钟回拨时的新增消息');
+    // 主快照 updatedAt 较新 → 保留主快照标题与时间
+    expect(conv.title).toBe('IDB 旧会话');
+    expect(conv.updatedAt).toBe(1000);
+    // 写回 IDB（put 增加）并清理降级快照
+    expect(putCount).toBe(putAfterSave + 1);
+    expect(memStorage.store.has(AI_CHAT_FALLBACK_KEY)).toBe(false);
+    const reloaded = await createAiChatStorage().load();
+    expect(reloaded.degradedFallback).toBe(false);
+    expect(reloaded.conversations[0]!.messages.map((m) => m.id)).toEqual(['m1', 'm2', 'm3']);
+  }, 30000);
+
+  it('B2 批量动作卡慢保存期间切会话切回后，重建的条目复选框全部保持禁用', async () => {
+    const resolvers: Array<() => void> = [];
+    const batchCardJson = JSON.stringify({
+      kind: 'FRIDGE_BATCH',
+      title: '补货入库',
+      items: [
+        { name: '番茄', qty: 2, unit: '个', daysLeft: 2, totalDays: 7, category: '蔬菜' },
+        { name: '鸡蛋', qty: 6, unit: '个', daysLeft: 4, totalDays: 10, category: '蛋奶豆制' },
+      ],
+    });
+    let holdFirst = true;
+    const requestPaths: string[] = [];
+    const fixture = createAiViewFixture({
+      configured: true,
+      request: (path) => {
+        requestPaths.push(path);
+        if (holdFirst) {
+          holdFirst = false;
+          return new Promise((resolve) => {
+            resolvers.push(() => resolve({ items: [], page: 1, totalPages: 1 }));
+          });
+        }
+        return Promise.resolve({
+          id: 'ing-new-' + requestPaths.length,
+          name: '食材',
+          version: 1,
+        });
+      },
+      streamChat: async ({ onDelta }) => {
+        onDelta?.('冰箱补货<<<ACTION_CARD>>>' + batchCardJson + '<<<END_CARD>>>');
+        return { aborted: false, text: '' };
+      },
+    });
+    const { controller, doc, requestSpy } = fixture;
+    try {
+      controller.wire();
+      await controller.whenReady();
+      await controller.sendMessage('补货');
+      let st = controller._getState();
+      const convA = st.conversations[0]!;
+      const batchCard = convA.messages.at(-1)!.cards![0]!;
+      expect(batchCard.kind).toBe('FRIDGE_BATCH');
+      expect((batchCard as { items: unknown[] }).items).toHaveLength(2);
+
+      const findCommitBtn = () =>
+        collectMini(
+          doc.getElementById('aiMessages')!,
+          (n) => n.className === 'lip-btn-primary ai-card-btn',
+        )[0] ?? null;
+      const findCheckboxes = () =>
+        collectMini(
+          doc.getElementById('aiMessages')!,
+          (n) => n.tagName === 'INPUT' && n.type === 'checkbox',
+        );
+      const btn = findCommitBtn()!;
+      expect(btn.textContent).toContain('一键存入冰箱 (2)');
+      const beforeBoxes = findCheckboxes();
+      expect(beforeBoxes).toHaveLength(2);
+      expect(beforeBoxes.every((c) => c.disabled === false)).toBe(true);
+
+      btn.click();
+      await Promise.resolve();
+      expect(requestSpy).toHaveBeenCalledTimes(1);
+      expect(btn.disabled).toBe(true);
+      expect(btn.textContent).toBe('保存中…');
+
+      // 切去新会话 B 再切回 A，触发批量卡片 DOM 重建
+      controller.newChat();
+      doc.getElementById('aiHistoryBtn')!.click();
+      const mainA = collectMini(
+        doc.getElementById('aiHistoryList')!,
+        (n) => n.className.includes('ai-history-main') && n.textContent.includes('补货'),
+      )[0]!;
+      expect(mainA, '历史面板应含批量会话').toBeTruthy();
+      mainA.click();
+      await Promise.resolve();
+      expect(controller._getState().activeId).toBe(convA.id);
+
+      const rebuiltBoxes = findCheckboxes();
+      expect(rebuiltBoxes, '切回 A 后应重建 2 个条目复选框').toHaveLength(2);
+      expect(
+        rebuiltBoxes.every((c) => c.disabled === true),
+        '保存中重建的复选框必须保持禁用',
+      ).toBe(true);
+      const rebuiltBtn = findCommitBtn()!;
+      expect(rebuiltBtn.disabled).toBe(true);
+      expect(rebuiltBtn.textContent).toBe('保存中…');
+
+      // 放行挂起的首笔请求后，后续创建请求立即完成，卡片落定为已存入
+      resolvers.shift()!();
+      await new Promise((r) => setTimeout(r, 30));
+      st = controller._getState();
+      const cardAfter = st.conversations.find((c) => c.id === convA.id)!.messages.at(-1)!
+        .cards![0]!;
+      expect(cardAfter.committed).toBe(true);
+      expect((cardAfter as { committedIndices?: number[] }).committedIndices).toEqual([0, 1]);
+      expect(findCheckboxes().every((c) => c.disabled === true)).toBe(true);
+      expect(findCommitBtn()!.textContent).toContain('已存入');
+    } finally {
+      fixture.restore();
+    }
   }, 30000);
 });

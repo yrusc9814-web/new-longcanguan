@@ -733,9 +733,11 @@ export function createAiChatViewController(client: KitchenAiClient) {
         (card.selected ?? selection).filter((sel, idx) => Boolean(sel) && !committedSet.has(idx))
           .length;
 
+      const isCommitting = committingCardIds.has(card.id);
       card.items.forEach((it, idx) => {
         const itemDone = committedSet.has(idx);
-        const disabled = committed || preview || itemDone;
+        // 保存中同样锁定勾选，避免请求在途时用户改动造成提交内容与界面不一致
+        const disabled = committed || preview || itemDone || isCommitting;
         const row = document.createElement('label');
         row.className = `ai-batch-row${disabled ? ' is-locked' : ''}`;
         const chk = document.createElement('input');
